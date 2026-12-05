@@ -1,0 +1,6 @@
+/outputs/
+/work/
+/~/
+*.exe
+*.pdb
+*.user
