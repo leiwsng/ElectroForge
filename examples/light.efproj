@@ -1,0 +1,47 @@
+{
+  "schemaVersion": 2,
+  "id": "f4aa26f5-ed55-43ac-8317-f110b061cbbe",
+  "name": "感光灯自动设计",
+  "parts": [
+    {
+      "id": "865f4c25-4ffa-450e-9ef8-e3167d15341c",
+      "kind": "voltage",
+      "designator": "V1",
+      "positiveNet": "vin",
+      "negativeNet": "0",
+      "valueSI": 5
+    },
+    {
+      "id": "cf4137ea-8d39-42fd-969e-fddcf0d764b5",
+      "kind": "resistor",
+      "designator": "R1",
+      "positiveNet": "vin",
+      "negativeNet": "led",
+      "valueSI": 220
+    },
+    {
+      "id": "7e662b26-c9ba-4ead-88c9-037eeaaaca23",
+      "kind": "led",
+      "designator": "D1",
+      "positiveNet": "led",
+      "negativeNet": "return",
+      "valueSI": 1e-20
+    },
+    {
+      "id": "98684ccb-d15b-4f4a-a3fa-8891bd91bdfc",
+      "kind": "photo_switch",
+      "designator": "R2",
+      "positiveNet": "return",
+      "negativeNet": "0",
+      "valueSI": 100
+    }
+  ],
+  "transientStopSeconds": 0.005,
+  "transientStepSeconds": 1e-05,
+  "environment": {
+    "lux": 5,
+    "tempC": 27
+  },
+  "devices": [],
+  "references": []
+}

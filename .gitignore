@@ -1,6 +1,7 @@
 /outputs/
 /work/
 /~/
+node_modules/
 *.exe
 *.pdb
 *.user

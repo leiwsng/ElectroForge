@@ -1,0 +1,18 @@
+{
+  "passed": true,
+  "planner": "离线反馈算法",
+  "trials": [
+    {
+      "brightAmps": 3.623187083690027e-09,
+      "darkAmps": 0.0561765653797257,
+      "ohms": 47,
+      "passed": false
+    },
+    {
+      "brightAmps": 3.623186199548782e-09,
+      "darkAmps": 0.012792963230719486,
+      "ohms": 220,
+      "passed": true
+    }
+  ]
+}

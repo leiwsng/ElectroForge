@@ -1,0 +1,39 @@
+{
+  "schemaVersion": 2,
+  "id": "f96a5659-f8b7-45f0-9afe-0ee3b8a41883",
+  "name": "温控风扇",
+  "parts": [
+    {
+      "id": "3d37662d-f23d-472c-9070-6e1b9e487bf6",
+      "kind": "voltage",
+      "designator": "V1",
+      "positiveNet": "vin",
+      "negativeNet": "0",
+      "valueSI": 12
+    },
+    {
+      "id": "1bae8ce9-7125-4742-94cc-806d18c75056",
+      "kind": "thermal_switch",
+      "designator": "R1",
+      "positiveNet": "vin",
+      "negativeNet": "fan",
+      "valueSI": 30
+    },
+    {
+      "id": "d52070cf-d9f7-4b39-b63c-5d82daa3bed5",
+      "kind": "resistor",
+      "designator": "R2",
+      "positiveNet": "fan",
+      "negativeNet": "0",
+      "valueSI": 20
+    }
+  ],
+  "transientStopSeconds": 0.005,
+  "transientStepSeconds": 1e-05,
+  "environment": {
+    "lux": 300,
+    "tempC": 35
+  },
+  "devices": [],
+  "references": []
+}
