@@ -1,0 +1,44 @@
+{
+  "schemaVersion": 2,
+  "id": "6b9bce45-4a14-455b-a3fc-f6842595f631",
+  "name": "5 V 低压分压监测",
+  "parts": [
+    {
+      "id": "4bb54564-47e0-4df2-be6c-e505916d5e6d",
+      "kind": "voltage",
+      "designator": "V1",
+      "positiveNet": "vin",
+      "negativeNet": "0",
+      "valueSI": 5
+    },
+    {
+      "id": "8d840455-b7e8-466d-8ae6-6894c272ab6f",
+      "kind": "resistor",
+      "designator": "R1",
+      "positiveNet": "vin",
+      "negativeNet": "out",
+      "valueSI": 1000
+    },
+    {
+      "id": "ef80103d-eead-4d41-92a6-3001d93ab1ab",
+      "kind": "resistor",
+      "designator": "R2",
+      "positiveNet": "out",
+      "negativeNet": "0",
+      "valueSI": 1000
+    }
+  ],
+  "transientStopSeconds": 0.005,
+  "transientStepSeconds": 1e-05,
+  "environment": {
+    "lux": 300,
+    "tempC": 27
+  },
+  "devices": [],
+  "references": [
+    {
+      "kind": "measurement",
+      "uri": "monitor.csv"
+    }
+  ]
+}
