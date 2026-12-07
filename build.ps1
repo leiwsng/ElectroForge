@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory = $true)]
     [string] $NgspiceRoot,
     [string] $OutputDirectory = (Join-Path $PSScriptRoot 'outputs\ElectroForge-v0.1')

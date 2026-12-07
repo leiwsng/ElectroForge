@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
@@ -12,7 +12,7 @@ namespace ElectroForge.Desktop
 {
     internal sealed partial class Workspace
     {
-        private async void OpenSimulationSettings(int? preset = null, TabPage instrumentPage = null)
+        private async void OpenSimulationSettings(int? preset = null, string instrumentId = null)
         {
             if (running || instrumentRunning) return;
             Project draft;
@@ -135,7 +135,7 @@ namespace ElectroForge.Desktop
                 };
                 mode.SelectedIndexChanged += delegate { refresh(); };
                 mode.SelectedIndex = preset ?? analysis.SelectedIndex;
-                mode.Enabled = instrumentPage == null;
+                mode.Enabled = instrumentId == null;
                 refresh();
                 if (mode.SelectedIndex == 1)
                     dialog.Shown += delegate { stopTime.Focus(); stopTime.SelectAll(); };
@@ -201,7 +201,7 @@ namespace ElectroForge.Desktop
                 }
                 finally { loading = false; }
                 Changed();
-                if (answer == DialogResult.Yes && instrumentPage != null) await RunInstrument(instrumentPage);
+                if (answer == DialogResult.Yes && instrumentId != null) await RunInstrument(instrumentId);
                 else if (answer == DialogResult.Yes) await Run(true);
                 else ShowMessage("已应用" + AnalysisNames[mode.SelectedIndex] + "设置" +
                     (mode.SelectedIndex == 1 ? " · 时长 " + Circuit.Number((double)duration.Value) + " ms · 步长 " +
@@ -231,7 +231,7 @@ namespace ElectroForge.Desktop
             if (!results.HasResult) await Run(true);
             if (!results.HasResult) return;
             var readout = results.ShowProbe(measurement);
-            details.SelectedIndex = 1;
+            ShowDetails(1);
             ShowMessage(readout ?? "当前求解结果没有这项测量。检查元件连接、分析类型或求解器提供的信号。", readout == null);
         }
 

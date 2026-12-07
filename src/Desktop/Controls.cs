@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
@@ -165,6 +165,11 @@ namespace ElectroForge.Desktop
             if (on && (Focused || isDefault) && Kind != ButtonKind.Primary) line = Theme.Accent;
             Theme.FillRounded(g, box, Radius, fill);
             if (line != fill) Theme.StrokeRounded(g, box, Radius, line);
+            if (on && Focused && Kind == ButtonKind.Primary)
+            {
+                var focus = Rectangle.Inflate(box, -3, -3);
+                if (focus.Width > 0 && focus.Height > 0) Theme.StrokeRounded(g, focus, Math.Max(0, Radius - 2), Color.White);
+            }
 
             var glyph = Kind == ButtonKind.Tinted ? Theme.Accent : ink;
             var iconSize = Math.Max(16, (int)Math.Round(16 * g.DpiX / 96));
@@ -182,6 +187,13 @@ namespace ElectroForge.Desktop
             if (string.IsNullOrEmpty(Text))
             {
                 Theme.DrawIcon(g, Icon, new RectangleF((Width - iconSize) / 2f, (Height - iconSize) / 2f, iconSize, iconSize), glyph);
+                return;
+            }
+            if (AlignLeft && Text.IndexOf('\n') >= 0)
+            {
+                Theme.Label(g, Text, Font, new Rectangle(Padding.Left, 0,
+                    Math.Max(0, Width - Padding.Horizontal), Height), ink,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis);
                 return;
             }
             var textWidth = Theme.Measure(Text, Font).Width;
@@ -473,9 +485,14 @@ namespace ElectroForge.Desktop
         private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr mask, IntPtr style);
         private TreeNode hover;
 
+        /// <summary>Diagnostic escape hatch: ELECTROFORGE_NATIVE_TREE=1 falls back to the
+        /// native tree drawing. If a visual artifact disappears in this mode it belongs to
+        /// our owner-draw; if it persists it is an external overlay (IME, drag image, DWM).</summary>
+        private static readonly bool NativeTree = Environment.GetEnvironmentVariable("ELECTROFORGE_NATIVE_TREE") == "1";
+
         internal UiTree()
         {
-            DrawMode = TreeViewDrawMode.OwnerDrawAll;
+            DrawMode = NativeTree ? TreeViewDrawMode.Normal : TreeViewDrawMode.OwnerDrawAll;
             HideSelection = false;
             BorderStyle = BorderStyle.None;
             ShowLines = false;
@@ -483,16 +500,44 @@ namespace ElectroForge.Desktop
             ShowPlusMinus = false;
             FullRowSelect = true;
             ItemHeight = 28;
-            Indent = 18;
+            Indent = 14;
             BackColor = Theme.Surface;
             ForeColor = Theme.Ink;
             Font = Theme.Body;
+        }
+
+        protected override void WndProc(ref Message message)
+        {
+            base.WndProc(ref message);
+            // WM_VSCROLL / WM_HSCROLL: owner-drawn glyphs must be repainted in full.
+            if (message.Msg == 0x0115 || message.Msg == 0x0114) Invalidate();
         }
 
         protected override void OnHandleCreated(EventArgs e)
         {
             base.OnHandleCreated(e);
             SendMessage(Handle, SetExtendedStyle, new IntPtr(NativeDoubleBuffer), new IntPtr(NativeDoubleBuffer));
+            ApplyDpi();
+        }
+
+        protected override void OnDpiChangedAfterParent(EventArgs e)
+        {
+            base.OnDpiChangedAfterParent(e);
+            ApplyDpi();
+        }
+
+        /// <summary>TreeView does not scale ItemHeight with DPI, so rows would overlap the
+        /// scaled font on 125–200% displays. Scale the row and indent explicitly.</summary>
+        private void ApplyDpi()
+        {
+            if (!IsHandleCreated) return;
+            using (var graphics = CreateGraphics())
+            {
+                var scale = graphics.DpiX / 96f;
+                ItemHeight = Math.Max(28, (int)Math.Round(28 * scale));
+                Indent = Math.Max(14, (int)Math.Round(14 * scale));
+            }
+            Invalidate();
         }
 
         protected override void OnDrawNode(DrawTreeNodeEventArgs e)
@@ -500,7 +545,14 @@ namespace ElectroForge.Desktop
             var node = e.Node;
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            var row = new Rectangle(0, node.Bounds.Top, Width, node.Bounds.Height);
+            e.DrawDefault = false;
+            // Repaint the whole invalidated strip. Using node.Bounds alone leaves the old
+            // glyphs behind when a row is scrolled or its text changed.
+            // Clamp to one row: native bounds can be taller than ItemHeight on scaled
+            // displays, which would centre the text across two rows and overlap them.
+            var bounds = e.Bounds.Height > 0 ? e.Bounds : node.Bounds;
+            var rowHeight = Math.Min(Math.Max(1, bounds.Height), ItemHeight);
+            var row = new Rectangle(0, bounds.Top, Width, rowHeight);
             var selected = node.IsSelected;
             var hot = node == hover && !selected;
             var group = node.Nodes.Count > 0;
@@ -514,25 +566,33 @@ namespace ElectroForge.Desktop
                 Theme.DrawIcon(g, node.IsExpanded ? "chevron-down" : "chevron-right", new RectangleF(glyph, middle - 7, 14, 14), Theme.Muted);
             var icon = new RectangleF(glyph + 18, middle - 9, 18, 18);
             var symbol = node.Tag as ElectroForge.Core.KiCadLibrarySymbol;
-            var color = selected ? Theme.Accent : group ? Theme.InkSoft : Theme.Muted;
-            if (symbol == null) Theme.DrawNodeIcon(g, node.Tag as string, group, icon, color);
+            var instrumentNode = node.Tag as ElectroForge.Core.SchematicInstrument;
+            var color = selected ? Theme.Accent : group ? Theme.InkSoft :
+                symbol != null && !symbol.HasSimulationModel ? Theme.Faint : Theme.Muted;
+            if (symbol == null && instrumentNode != null) Theme.DrawIcon(g, instrumentNode.IsScope ? "scope" : "op", icon, color);
+            else if (symbol == null) Theme.DrawNodeIcon(g, node.Tag as string, group, icon, color);
             else
             {
-                var saved = g.Save();
-                try
+                var drawing = symbol.Drawing ?? symbol.Preview;
+                if (drawing != null)
                 {
-                    g.TranslateTransform(icon.X + icon.Width / 2, middle);
-                    g.ScaleTransform(0.17f, 0.17f);
-                    using (var pen = new Pen(color, 5)) LibraryDrawing.Paint(g, pen, symbol.Drawing);
+                    var saved = g.Save();
+                    try
+                    {
+                        g.TranslateTransform(icon.X + icon.Width / 2, middle);
+                        g.ScaleTransform(0.17f, 0.17f);
+                        using (var pen = new Pen(color, 5)) LibraryDrawing.Paint(g, pen, drawing);
+                    }
+                    finally { g.Restore(saved); }
                 }
-                finally { g.Restore(saved); }
+                else Theme.DrawIcon(g, "dot", icon, color);
             }
             var textLeft = (int)icon.Right + 8;
             Theme.Label(g, node.Text, group ? Theme.BodyBold : Theme.Body,
                 new Rectangle(textLeft, row.Top, Math.Max(10, Width - textLeft - 6), row.Height),
-                selected ? Theme.Accent : group ? Theme.Ink : Theme.InkSoft,
-                TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
-            e.DrawDefault = false;
+                selected ? Theme.Accent : group ? Theme.Ink :
+                    symbol != null && !symbol.HasSimulationModel ? Theme.Faint : Theme.InkSoft,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
@@ -744,9 +804,9 @@ namespace ElectroForge.Desktop
             using (var fill = new LinearGradientBrush(mark, Color.FromArgb(56, 189, 248), Theme.Accent, LinearGradientMode.ForwardDiagonal))
                 g.FillPath(fill, path);
             Theme.DrawIcon(g, "bolt", new RectangleF(mark.X + 5, mark.Y + 5, 16, 16), Color.White);
-            Theme.Label(g, "ElectroForge", Theme.Title, new Rectangle(52, 0, 200, Height - 2), Theme.ChromeText,
-                TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
             var wordmark = Theme.Measure("ElectroForge", Theme.Title).Width;
+            Theme.Label(g, "ElectroForge", Theme.Title, new Rectangle(52, 0, wordmark + 6, Height - 2), Theme.ChromeText,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
             Theme.Label(g, "电路工作台", Theme.Small, new Rectangle(52 + wordmark + 12, 1, 120, Height - 2), Theme.ChromeMuted,
                 TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
 
@@ -785,17 +845,21 @@ namespace ElectroForge.Desktop
             using (var pen = new Pen(Theme.Border)) g.DrawLine(pen, 0, 0, Width, 0);
             var middle = Height / 2 + 1;
             using (var dot = new SolidBrush(Error ? Theme.Danger : Theme.Accent)) g.FillEllipse(dot, 16, middle - 3, 6, 6);
-            Theme.Label(g, Message ?? string.Empty, Theme.Body, new Rectangle(32, 1, Math.Max(40, Width - 520), Height - 1),
-                Error ? Theme.Danger : Theme.InkSoft, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
-
             var chipText = SolverReady ? "ngspice 已就绪" : "未找到求解器";
             var chipWidth = Theme.Measure(chipText, Theme.Small).Width + 30;
             var chip = new Rectangle(Width - chipWidth - 14, middle - 11, chipWidth, 22);
+            var message = Message ?? string.Empty;
+            var hintWidth = string.IsNullOrEmpty(Hint) ? 0 : Theme.Measure(Hint, Theme.Small).Width;
+            var showHint = hintWidth > 0 && chip.Left - hintWidth - 48 >= Math.Max(280, Theme.Measure(message, Theme.Body).Width);
+            var messageRight = chip.Left - (showHint ? hintWidth + 24 : 12);
+            Theme.Label(g, message, Theme.Body, new Rectangle(32, 1, Math.Max(0, messageRight - 32), Height - 1),
+                Error ? Theme.Danger : Theme.InkSoft,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
             Theme.Chip(g, chipText, Theme.Small, chip, SolverReady ? Theme.SuccessSoft : Theme.DangerSoft,
                 SolverReady ? Theme.SuccessSoft : Theme.DangerSoft, SolverReady ? Theme.Success : Theme.Danger);
             using (var dot = new SolidBrush(SolverReady ? Theme.Success : Theme.Danger)) g.FillEllipse(dot, chip.X + 9, chip.Y + 8, 6, 6);
-            if (!string.IsNullOrEmpty(Hint))
-                Theme.Label(g, Hint, Theme.Small, new Rectangle(0, 1, chip.Left - 14, Height - 1), Theme.Faint,
+            if (showHint)
+                Theme.Label(g, Hint, Theme.Small, new Rectangle(chip.Left - hintWidth - 12, 1, hintWidth, Height - 1), Theme.Faint,
                     TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
         }
     }

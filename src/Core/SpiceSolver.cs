@@ -108,7 +108,8 @@ namespace ElectroForge.Core
             Circuit.Validate(project, true);
             var builder = new StringBuilder("ElectroForge\n");
             var environment = project.Environment ?? Conditions.Default();
-            var parts = Devices.Expand(project);
+            // Virtual meters are real loads: 10 MΩ in parallel or 100 mΩ in series.
+            var parts = Devices.Expand(project).Concat(InstrumentModels.Electrical(project)).ToList();
             var motors = parts.Where(part => MotorModel.IsMotor(part.Kind)).ToList();
             if (motors.Count > 0) MotorModel.WriteDefinition(builder);
             var groundAlias = GroundAlias(parts);

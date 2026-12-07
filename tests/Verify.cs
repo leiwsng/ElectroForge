@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -87,6 +87,9 @@ internal static class Verify
         var rl = solver.Run(Samples.Create(Samples.Rl), "tran");
         Near(Sample(rl, "i(l1)", 0.001), 0.05 * (1 - Math.Exp(-1)), 0.00004, "RL at 1 ms (A)");
         VerifyAdvancedAnalyses(solver);
+        VerifyInstruments(solver);
+        VerifyWiredAmmeter(solver);
+        VerifyLibraryCatalog(solver, args.Length > 0 ? args[0] : null);
         VerifyMotorFan(solver);
         VerifyLinearDrives(solver);
         VerifyComponentLibrary(solver);
@@ -497,6 +500,39 @@ internal static class Verify
         Near(SimulationProbes.Voltage(solver.Run(wiredDivider, "op"), "out").Values[0], 2.5, 1e-8, "Visible divider loop (V)");
         var wiredRc = Samples.CreateWired(Samples.Rc);
         Near(Sample(solver.Run(wiredRc, "tran"), "v(out)", 0.001), 3.16060039, 1e-6, "Visible RC loop at 1 ms (V)");
+        var scope = SchematicConnections.PlaceOscilloscope(wiredRc, 480, 320);
+        string positive, reference;
+        if (SchematicConnections.TryGetScopeChannel(wiredRc, scope.Id, 0, out positive, out reference))
+            throw new Exception("An unwired oscilloscope must not read ground or a different input by default.");
+        var scopeNets = SchematicConnections.Resolve(wiredRc);
+        var probeOut = scopeNets.First(item => item.Value == "out").Key;
+        var probeGround = scopeNets.First(item => item.Value == "0").Key;
+        var probeInput = scopeNets.First(item => item.Value == "vin").Key;
+        var measuredRc = SchematicConnections.Connect(wiredRc, new SchematicTerminal(scope.Id, 0), probeOut);
+        measuredRc = SchematicConnections.Connect(measuredRc, new SchematicTerminal(scope.Id, 1), probeGround);
+        measuredRc = SchematicConnections.Connect(measuredRc, new SchematicTerminal(scope.Id, 2), probeOut);
+        measuredRc = SchematicConnections.Connect(measuredRc, new SchematicTerminal(scope.Id, 3), probeInput);
+        var instrumentFile = Path.Combine(Path.GetTempPath(), "electroforge-scope-" + Guid.NewGuid().ToString("N") + ".efproj");
+        try
+        {
+            ProjectStore.Save(instrumentFile, measuredRc);
+            measuredRc = ProjectStore.Load(instrumentFile);
+        }
+        finally { File.Delete(instrumentFile); }
+        if (!SchematicConnections.TryGetScopeChannel(measuredRc, scope.Id, 0, out positive, out reference) ||
+            positive != "out" || reference != "0")
+            throw new Exception("The project round trip lost the wired oscilloscope channel.");
+        var measuredResult = solver.Run(measuredRc, "tran");
+        Near(Sample(measuredResult, "v(" + positive + ")", 0.001), 3.16060039, 1e-6,
+            "Wired oscilloscope leaves RC output unchanged (V)");
+        if (!SchematicConnections.TryGetScopeChannel(measuredRc, scope.Id, 1, out positive, out reference) ||
+            positive != "out" || reference != "vin")
+            throw new Exception("The project round trip lost the differential channel.");
+        Near(SimulationProbes.ReadValue(measuredResult, SimulationProbes.Difference(measuredResult, positive, reference), 0.001),
+            -1.83939961, 1e-6, "Wired oscilloscope channel B differential (V)");
+        var withoutScope = SchematicConnections.RemoveItem(measuredRc, scope.Id);
+        if (withoutScope.Oscilloscopes.Count != 0 || withoutScope.Wires.Count != measuredRc.Wires.Count - 4)
+            throw new Exception("Removing the oscilloscope must remove only its four leads.");
         var shunt = wiredDivider.AddUnconnected(Circuit.Resistor, 1000);
         var branched = SchematicConnections.Branch(wiredDivider, wiredDivider.Wires[1].Id, 340, 62,
             new SchematicTerminal(shunt.Id, 0));
@@ -539,6 +575,217 @@ internal static class Verify
         var result = solver.Run(project, "op");
         return SimulationProbes.Difference(result, nets[new SchematicTerminal(part.Id, 0)],
             nets[new SchematicTerminal(part.Id, 1)]).Values[0];
+    }
+
+    private static void VerifyLibraryCatalog(ISolver solver, string examples)
+    {
+        var folder = examples == null ? null : Path.Combine(Path.GetDirectoryName(examples), "kicad-symbols-9.0.0");
+        if (folder == null || !Directory.Exists(folder)) { Console.WriteLine("Library catalog: skipped (no bundled symbols)"); return; }
+        var device = KiCadLibrary.Read(Path.Combine(folder, "Device.kicad_sym"));
+        if (device.Count < 100) throw new Exception("The bundled Device library should expose many symbols.");
+        if (device.Any(symbol => symbol.Preview == null || symbol.Preview.Strokes.Count == 0))
+            throw new Exception("Every bundled symbol must produce a preview.");
+        var resistor = device.Single(symbol => symbol.Id == "Device:R");
+        if (LibraryCatalog.CategoryOf(resistor.Id, resistor.Kind) != "无源元件")
+            throw new Exception("Device:R must be categorised as 无源元件.");
+        if (LibraryCatalog.ModelStatus(resistor) != "可仿真 · 电阻")
+            throw new Exception("Device:R must report a resistor model: " + LibraryCatalog.ModelStatus(resistor));
+        var multiPin = device.FirstOrDefault(symbol => symbol.Drawing == null && symbol.PinCount > 2);
+        if (multiPin == null) throw new Exception("The Device library should contain multi-pin symbols.");
+        if (LibraryCatalog.ModelStatus(multiPin) != "无仿真模型")
+            throw new Exception("A multi-pin symbol must report 无仿真模型: " + LibraryCatalog.ModelStatus(multiPin));
+        if (LibraryCatalog.CategoryOf("Amplifier_Operational:LM358", null) != "运放与模拟")
+            throw new Exception("Library name must drive the category for non-mapped symbols.");
+        if (LibraryCatalog.CategoryOf("Vendor_Unknown:XYZ", null) != LibraryCatalog.Uncategorised)
+            throw new Exception("Unknown libraries must fall into 未分类.");
+
+        // Keyword search must reach Chinese aliases, model names and descriptions.
+        var byAlias = LibraryCatalog.Search(device, "电阻");
+        if (byAlias.Count == 0 || byAlias[0].Id != "Device:R")
+            throw new Exception("Searching 电阻 must rank Device:R first.");
+        var byKeyword = LibraryCatalog.Search(device, "thermistor");
+        if (byKeyword.Count == 0) throw new Exception("Searching thermistor must find NTC symbols.");
+        var diodes = KiCadLibrary.Read(Path.Combine(folder, "Diode.kicad_sym"));
+        var hit = LibraryCatalog.Search(diodes, "1N4148").FirstOrDefault();
+        if (hit == null || !hit.Id.EndsWith(":1N4148", StringComparison.Ordinal))
+            throw new Exception("Exact model search must find Diode:1N4148.");
+        if (LibraryCatalog.Rank(hit, "1n4148") != 0)
+            throw new Exception("Model search must be case-insensitive and exact.");
+
+        // Full search → place → simulate path with a real imported symbol.
+        var circuit = Project.Create("Library placement");
+        circuit.Add(Circuit.Voltage, "vin", "0", 5);
+        var load = circuit.Add(Circuit.Resistor, "vin", "out", 1000);
+        var diode = hit.Place(circuit);
+        diode.Positive = "out";
+        diode.Negative = "0";
+        if (diode.LibrarySymbol != hit.Id || diode.ImportedSymbol == null)
+            throw new Exception("Placing a library symbol must keep its id and drawing.");
+        var op = solver.Run(circuit, "op");
+        var drop = SimulationProbes.Voltage(op, "out").Values[0];
+        if (!(drop > 0.4 && drop < 1.0)) throw new Exception("Placed 1N4148 forward drop must be 0.4–1.0 V, got " + drop);
+        Console.WriteLine("Library 1N4148 forward drop (V): " + drop.ToString("G6", CultureInfo.InvariantCulture));
+        if (load.Value != 1000) throw new Exception("Placement must not alter existing parts.");
+
+        // Favourites, recents and import history are user state, not project data.
+        var statePath = Path.Combine(Path.GetTempPath(), "electroforge-library-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            var state = new LibraryState { Favorites = new System.Collections.Generic.List<string>(),
+                Recent = new System.Collections.Generic.List<string>(), Imports = new System.Collections.Generic.List<LibraryImportRecord>() };
+            state.ToggleFavorite("Device:R");
+            state.Touch("Device:C");
+            state.Touch("Device:R");
+            state.AddImport(new LibraryImportRecord { File = "Device.kicad_sym", ImportedAt = LibraryState.Now(),
+                Symbols = 3, Added = 2, Duplicates = 1, WithoutModel = 1 });
+            state.Save(statePath);
+            var loaded = LibraryState.Load(statePath);
+            if (loaded.LoadError != null || loaded.Favorites.Count != 1 || loaded.Favorites[0] != "Device:R" ||
+                loaded.Recent[0] != "Device:R" || loaded.Imports.Count != 1 || loaded.Imports[0].Duplicates != 1)
+                throw new Exception("Library state must round-trip favourites, recents and import records.");
+        }
+        finally { File.Delete(statePath); }
+    }
+
+    private static void VerifyWiredAmmeter(ISolver solver)
+    {
+        var project = Samples.CreateWired(Samples.Divider);
+        var source = project.Parts[0];
+        var upper = project.Parts[1];
+        var bridge = project.Wires.FirstOrDefault(wire =>
+            (wire.From.Id == source.Id && wire.To.Id == upper.Id) || (wire.From.Id == upper.Id && wire.To.Id == source.Id));
+        if (bridge == null) throw new Exception("Wired divider must contain a source-to-upper wire.");
+        project = SchematicConnections.RemoveWire(project, bridge.Id);
+        project.Parts[1].Positive = "in";
+        var ammeter = SchematicConnections.PlaceInstrument(project, SchematicInstrument.Ammeter, 300, 240);
+        project = SchematicConnections.Connect(project, new SchematicTerminal(ammeter.Id, 0), new SchematicTerminal(project.Parts[0].Id, 0));
+        project = SchematicConnections.Connect(project, new SchematicTerminal(ammeter.Id, 1), new SchematicTerminal(project.Parts[1].Id, 0));
+        Console.WriteLine(SpiceSolver.CreateNetlist(project, "op"));
+        var result = solver.Run(project, "op");
+        foreach (var signal in result.Signals.Where(item => item.Unit == "A")) Console.WriteLine("signal " + signal.Name + " = " + signal.Values[0]);
+        Signal reading;
+        string target, note;
+        if (!InstrumentModels.TryRead(project, result, ammeter, out reading, out target, out note))
+            throw new Exception("Wired ammeter in a wired divider must read: " + target);
+        Console.WriteLine("wired ammeter target=" + target + " value=" + SimulationProbes.ReadValue(result, reading) + " note=" + note);
+        Near(SimulationProbes.ReadValue(result, reading), 5 / 2000.1, 1e-9, "Wired ammeter series current (A)");
+    }
+
+    private static void VerifyInstruments(ISolver solver)
+    {
+        // Voltmeter: 10 MΩ in parallel with the lower divider leg. The reading must show
+        // the loading instead of the ideal 2.5 V.
+        var divider = Samples.Create(Samples.Divider);
+        var voltmeter = SchematicConnections.PlaceInstrument(divider, SchematicInstrument.Voltmeter, 700, 200);
+        divider = SchematicConnections.Connect(divider, new SchematicTerminal(voltmeter.Id, 0),
+            new SchematicTerminal(divider.Parts[2].Id, 0));
+        divider = SchematicConnections.Connect(divider, new SchematicTerminal(voltmeter.Id, 1),
+            new SchematicTerminal(divider.Parts[2].Id, 1));
+        var op = solver.Run(divider, "op");
+        Signal voltage;
+        string target, note;
+        if (!InstrumentModels.TryRead(divider, op, voltmeter, out voltage, out target, out note))
+            throw new Exception("A wired voltmeter must produce a reading: " + target);
+        var loaded = 5 * (1000 * 1e7 / (1000 + 1e7)) / (1000 + 1000 * 1e7 / (1000 + 1e7));
+        Near(SimulationProbes.ReadValue(op, voltage), loaded, 1e-6, "Voltmeter reads loaded divider (V)");
+        if (Math.Abs(SimulationProbes.ReadValue(op, voltage) - 2.5) < 1e-9)
+            throw new Exception("The voltmeter must load the circuit through its 10 MΩ input.");
+        if (!string.Equals(note, "并联 10 MΩ · 正端 V+ 相对 V−", StringComparison.Ordinal))
+            throw new Exception("Unexpected voltmeter note: " + note);
+
+        // Ammeter: 100 mΩ inserted between the source and the upper resistor.
+        var series = Samples.Create(Samples.Divider);
+        series.Parts[1].Positive = "in";
+        var ammeter = SchematicConnections.PlaceInstrument(series, SchematicInstrument.Ammeter, 700, 200);
+        series = SchematicConnections.Connect(series, new SchematicTerminal(ammeter.Id, 0),
+            new SchematicTerminal(series.Parts[0].Id, 0));
+        series = SchematicConnections.Connect(series, new SchematicTerminal(ammeter.Id, 1),
+            new SchematicTerminal(series.Parts[1].Id, 0));
+        var seriesOp = solver.Run(series, "op");
+        if (!InstrumentModels.TryRead(series, seriesOp, ammeter, out voltage, out target, out note))
+            throw new Exception("A wired ammeter must produce a reading: " + target);
+        var expected = 5 / 2000.1;
+        Near(SimulationProbes.ReadValue(seriesOp, voltage), expected, 1e-9, "Ammeter reads series current (A)");
+        Near(SimulationProbes.Voltage(seriesOp, "out").Values[0], 5 * 1000 / 2000.1, 1e-6, "Ammeter circuit keeps divider (V)");
+
+        // Reversing the ammeter leads must reverse the sign, not the magnitude.
+        var reversed = SchematicConnections.RemoveItem(series, ammeter.Id);
+        var backMeter = SchematicConnections.PlaceInstrument(reversed, SchematicInstrument.Ammeter, 700, 260);
+        reversed = SchematicConnections.Connect(reversed, new SchematicTerminal(backMeter.Id, 0),
+            new SchematicTerminal(reversed.Parts[1].Id, 0));
+        reversed = SchematicConnections.Connect(reversed, new SchematicTerminal(backMeter.Id, 1),
+            new SchematicTerminal(reversed.Parts[0].Id, 0));
+        var backwardOp = solver.Run(reversed, "op");
+        if (!InstrumentModels.TryRead(reversed, backwardOp, backMeter, out voltage, out target, out note))
+            throw new Exception("The reversed ammeter must still read: " + target);
+        Near(SimulationProbes.ReadValue(backwardOp, voltage), -expected, 1e-9, "Reversed ammeter polarity (A)");
+
+        // Two scopes must read their own channels only.
+        var two = Samples.Create(Samples.Divider);
+        var scopeA = SchematicConnections.PlaceInstrument(two, SchematicInstrument.Scope, 700, 200);
+        var scopeB = SchematicConnections.PlaceInstrument(two, SchematicInstrument.Scope, 700, 320);
+        two = SchematicConnections.Connect(two, new SchematicTerminal(scopeA.Id, 0), new SchematicTerminal(two.Parts[2].Id, 0));
+        two = SchematicConnections.Connect(two, new SchematicTerminal(scopeA.Id, 1), new SchematicTerminal(two.Parts[2].Id, 1));
+        two = SchematicConnections.Connect(two, new SchematicTerminal(scopeB.Id, 0), new SchematicTerminal(two.Parts[0].Id, 0));
+        two = SchematicConnections.Connect(two, new SchematicTerminal(scopeB.Id, 1), new SchematicTerminal(two.Parts[0].Id, 1));
+        var twoOp = solver.Run(two, "op");
+        string positive, reference;
+        if (!SchematicConnections.TryGetScopeChannel(two, scopeA.Id, 0, out positive, out reference))
+            throw new Exception("Scope A must keep its own channel.");
+        Near(SimulationProbes.Difference(twoOp, positive, reference).Values[0], 2.5, 1e-6, "Scope A reads divider output (V)");
+        if (!SchematicConnections.TryGetScopeChannel(two, scopeB.Id, 0, out positive, out reference))
+            throw new Exception("Scope B must keep its own channel.");
+        Near(SimulationProbes.Difference(twoOp, positive, reference).Values[0], 5, 1e-6, "Scope B reads source (V)");
+        if (SchematicConnections.TryGetScopeChannel(two, scopeA.Id, 1, out positive, out reference))
+            throw new Exception("An unused scope channel must stay unwired.");
+
+        // Settings and kind survive save/reopen.
+        var liveScope = two.Oscilloscopes.Single(item => item.Id == scopeA.Id);
+        liveScope.TimebaseMsPerDiv = 2;
+        liveScope.RangeA = 0.5;
+        liveScope.CursorSeconds = 0.001;
+        liveScope.Cursor2Seconds = 0.0005;
+        var file = Path.Combine(Path.GetTempPath(), "electroforge-instruments-" + Guid.NewGuid().ToString("N") + ".efproj");
+        Project reopened;
+        try
+        {
+            ProjectStore.Save(file, two);
+            reopened = ProjectStore.Load(file);
+        }
+        finally { File.Delete(file); }
+        var loadedScope = reopened.Oscilloscopes.Single(item => item.Id == scopeA.Id);
+        if (loadedScope.EffectiveKind != SchematicInstrument.Scope || loadedScope.TimebaseMsPerDiv != 2 ||
+            loadedScope.RangeA != 0.5 || loadedScope.CursorSeconds != 0.001 || loadedScope.Cursor2Seconds != 0.0005)
+            throw new Exception("Instrument kind and settings must survive a round trip.");
+        if (reopened.Oscilloscopes.Count != 2 || reopened.Oscilloscopes[1].EffectiveKind != SchematicInstrument.Scope)
+            throw new Exception("Both scopes must survive a round trip.");
+
+        // Same-net ammeter is reported instead of silently reading zero as a valid result.
+        var shorted = Samples.Create(Samples.Divider);
+        var shortMeter = SchematicConnections.PlaceInstrument(shorted, SchematicInstrument.Ammeter, 700, 200);
+        shorted = SchematicConnections.Connect(shorted, new SchematicTerminal(shortMeter.Id, 0),
+            new SchematicTerminal(shorted.Parts[2].Id, 0));
+        shorted = SchematicConnections.Connect(shorted, new SchematicTerminal(shortMeter.Id, 1),
+            new SchematicTerminal(shorted.Parts[2].Id, 0));
+        if (InstrumentModels.TryRead(shorted, solver.Run(shorted, "op"), shortMeter, out voltage, out target, out note) ||
+            note == null)
+            throw new Exception("A shorted ammeter must be reported as invalid wiring.");
+
+        // RMS and frequency are computed from real transient samples.
+        var ac = Project.Create("AC meter definition");
+        ac.Stop = 0.04;
+        ac.Step = 0.00005;
+        ac.PreferredAnalysis = "tran";
+        ac.Add(Circuit.Sine, "vin", "0", 5);
+        ac.Add(Circuit.Resistor, "vin", "0", 1000);
+        var tran = solver.Run(ac, "tran");
+        var stats = SignalMetrics.AnalyzeLastPeriods(tran.Time, SimulationProbes.Voltage(tran, "vin"));
+        Near(stats.Rms, 5 / Math.Sqrt(2), 0.01, "AC RMS of 5 Vpk sine (V)");
+        Near(stats.FrequencyHz, 50, 0.05, "AC frequency of 50 Hz sine (Hz)");
+        Near(stats.PeakToPeak, 10, 0.02, "AC peak-to-peak of 5 Vpk sine (V)");
+        Near(stats.Mean, 0, 0.01, "AC mean of symmetric sine (V)");
+        var phasor = SignalMetrics.FromPhasor(new Signal { Name = "v(vin)", Unit = "V", Values = new System.Collections.Generic.List<double> { 5 } });
+        Near(phasor.Rms, 5 / Math.Sqrt(2), 1e-12, "Phasor RMS of 5 V amplitude (V)");
     }
 
     private static void VerifyMultisimExport(ISolver solver, Project project)

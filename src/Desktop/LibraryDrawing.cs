@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Linq;
@@ -10,6 +10,7 @@ namespace ElectroForge.Desktop
     {
         internal static void Paint(Graphics graphics, Pen outline, ImportedSymbol symbol)
         {
+            if (symbol == null || symbol.Strokes == null) return;
             foreach (var stroke in symbol.Strokes)
             {
                 var xy = stroke.XY;

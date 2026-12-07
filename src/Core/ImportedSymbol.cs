@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -64,6 +64,113 @@ namespace ElectroForge.Core
                 case "text": return stroke.XY.Length == 4 && stroke.XY[2] > 0 && stroke.XY[3] > 0 &&
                     !string.IsNullOrWhiteSpace(stroke.Text) && stroke.Text.Length <= 80 && !stroke.Text.Any(char.IsControl);
                 default: return false;
+            }
+        }
+
+        /// <summary>General symbol preview in KiCad units, normalised to a 96×96 box.
+        /// Unlike Read it accepts any pin count, so symbols without a simulation mapping
+        /// can still be previewed and inspected in the library browser.</summary>
+        internal static ImportedSymbol Preview(List<SymbolNode> body)
+        {
+            if (body == null) return null;
+            var items = body.Where(unit => unit.Tag == "symbol" &&
+                (unit.Value(0).EndsWith("_0_1", StringComparison.Ordinal) || unit.Value(0).EndsWith("_1_1", StringComparison.Ordinal) ||
+                 unit.Value(0).EndsWith("_0_0", StringComparison.Ordinal) || unit.Value(0).EndsWith("_1_0", StringComparison.Ordinal)))
+                .SelectMany(unit => unit.Children).ToList();
+            if (items.Count == 0) return null;
+            var strokes = new List<SymbolStroke>();
+            var pins = new List<string>();
+            foreach (var item in items)
+            {
+                var pinStroke = false;
+                try
+                {
+                    double[] coordinates;
+                    var shape = item.Tag;
+                    switch (shape)
+                    {
+                        case "polyline":
+                        case "bezier":
+                            coordinates = item.Child("pts") == null ? null :
+                                item.Child("pts").Children.SelectMany(node => new[] { node.Number(0), node.Number(1) }).ToArray();
+                            break;
+                        case "rectangle":
+                        case "arc":
+                            var corners = shape == "arc" ? new[] { "start", "mid", "end" } : new[] { "start", "end" };
+                            coordinates = corners.SelectMany(tag => new[] { item.Child(tag).Number(0), item.Child(tag).Number(1) }).ToArray();
+                            break;
+                        case "circle":
+                            coordinates = new[] { item.Child("center").Number(0), item.Child("center").Number(1), item.Child("radius").Number(0), 0d };
+                            break;
+                        case "text":
+                            var size = item.Child("effects") == null || item.Child("effects").Child("font") == null ? null : item.Child("effects").Child("font").Child("size");
+                            coordinates = new[] { item.Child("at").Number(0), item.Child("at").Number(1),
+                                size == null ? 50 : size.Number(0), size == null ? 50 : size.Number(1) };
+                            break;
+                        case "pin":
+                            var at = item.Child("at");
+                            var angle = at.Number(2) * Math.PI / 180;
+                            var lead = item.Child("length") == null ? 0 : item.Child("length").Number(0);
+                            coordinates = new[] { at.Number(0), at.Number(1),
+                                at.Number(0) + Math.Cos(angle) * lead, at.Number(1) + Math.Sin(angle) * lead };
+                            if (item.Child("number") != null) pins.Add(item.Child("number").Value(0));
+                            shape = "polyline";
+                            pinStroke = true;
+                            break;
+                        default: continue;
+                    }
+                    if (coordinates == null || coordinates.Length < 4) continue;
+                    var style = item.Child("stroke");
+                    var width = style == null || style.Child("width") == null ? 0 : style.Child("width").Number(0);
+                    var fill = item.Child("fill");
+                    strokes.Add(new SymbolStroke { Shape = shape, XY = coordinates, Width = width, PinIndex = pinStroke ? 1 : 0,
+                        Text = shape == "text" ? item.Value(0) : null,
+                        Fill = fill == null || fill.Child("type") == null ? null : fill.Child("type").Value(0) });
+                }
+                catch (InvalidDataException) { }
+            }
+            if (strokes.Count == 0) return null;
+            Normalise(strokes);
+            return new ImportedSymbol { Strokes = strokes, PinNumbers = pins.ToArray() };
+        }
+
+        private static void Normalise(List<SymbolStroke> strokes)
+        {
+            double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
+            Action<double, double> include = (x, y) =>
+            {
+                minX = Math.Min(minX, x);
+                minY = Math.Min(minY, y);
+                maxX = Math.Max(maxX, x);
+                maxY = Math.Max(maxY, y);
+            };
+            foreach (var stroke in strokes)
+            {
+                if (stroke.Shape == "circle" || stroke.Shape == "text") { include(stroke.XY[0], stroke.XY[1]); continue; }
+                for (var index = 0; index + 1 < stroke.XY.Length; index += 2) include(stroke.XY[index], stroke.XY[index + 1]);
+            }
+            if (minX > maxX) return;
+            var width = Math.Max(0.001, maxX - minX);
+            var height = Math.Max(0.001, maxY - minY);
+            var scale = 88 / Math.Max(width, height);
+            var offsetX = 48 - (minX + maxX) / 2 * scale;
+            var offsetY = 48 + (minY + maxY) / 2 * scale;
+            foreach (var stroke in strokes)
+            {
+                if (stroke.Shape == "circle" || stroke.Shape == "text")
+                {
+                    stroke.XY[0] = stroke.XY[0] * scale + offsetX;
+                    stroke.XY[1] = offsetY - stroke.XY[1] * scale;
+                    if (stroke.XY.Length > 2) stroke.XY[2] *= scale;
+                    if (stroke.XY.Length > 3) stroke.XY[3] *= scale;
+                }
+                else
+                    for (var index = 0; index + 1 < stroke.XY.Length; index += 2)
+                    {
+                        stroke.XY[index] = stroke.XY[index] * scale + offsetX;
+                        stroke.XY[index + 1] = offsetY - stroke.XY[index + 1] * scale;
+                    }
+                stroke.Width = Math.Max(0.8, stroke.Width * scale * 0.6);
             }
         }
 

@@ -57,6 +57,74 @@ namespace ElectroForge.Core
 
     public static class SchematicConnections
     {
+        public static SchematicInstrument PlaceInstrument(Project project, string kind, double x, double y)
+        {
+            if (Array.IndexOf(SchematicInstrument.Kinds, kind) < 0) throw new InvalidDataException("未知虚拟仪器类型。");
+            if (!Circuit.ValidPosition(x, y)) throw new InvalidDataException("仪器位置无效。");
+            if (project.Oscilloscopes == null) project.Oscilloscopes = new List<SchematicInstrument>();
+            if (project.Oscilloscopes.Count >= 32) throw new InvalidDataException("工程最多支持 32 台虚拟仪器。");
+            var instrument = new SchematicInstrument { Id = Guid.NewGuid().ToString("D"), Kind = kind, X = x, Y = y };
+            project.Oscilloscopes.Add(instrument);
+            return instrument;
+        }
+
+        public static SchematicInstrument PlaceOscilloscope(Project project, double x, double y)
+        {
+            return PlaceInstrument(project, SchematicInstrument.Scope, x, y);
+        }
+
+        /// <summary>Nets that are actually part of the circuit: a part, device or ground pin.
+        /// Instrument and junction pins alone do not make a net measurable.</summary>
+        public static HashSet<string> CircuitNets(Project project)
+        {
+            var resolved = Resolve(project);
+            var nets = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var part in project.Parts)
+            {
+                nets.Add(resolved[new SchematicTerminal(part.Id, 0)]);
+                nets.Add(resolved[new SchematicTerminal(part.Id, 1)]);
+            }
+            foreach (var device in project.Devices ?? new List<DeviceInstance>())
+                for (var pin = 0; pin < device.Nets.Count; pin++)
+                    nets.Add(resolved[new SchematicTerminal(device.Id, pin)]);
+            foreach (var ground in project.Grounds ?? new List<GroundSymbol>())
+                nets.Add(resolved[new SchematicTerminal(ground.Id, 0)]);
+            nets.Remove(null);
+            return nets;
+        }
+
+        public static bool TryGetInstrumentNets(Project project, string id, out string[] nets)
+        {
+            var instrument = (project.Oscilloscopes ?? new List<SchematicInstrument>())
+                .FirstOrDefault(item => SameId(item.Id, id));
+            nets = null;
+            if (instrument == null) return false;
+            var resolved = Resolve(project);
+            var circuit = CircuitNets(project);
+            nets = new string[instrument.PinCount];
+            var wired = true;
+            for (var pin = 0; pin < nets.Length; pin++)
+            {
+                var net = resolved[new SchematicTerminal(instrument.Id, pin)];
+                nets[pin] = circuit.Contains(net) ? net : null;
+                if (nets[pin] == null) wired = false;
+            }
+            return wired;
+        }
+
+        public static bool TryGetScopeChannel(Project project, string id, int channel, out string positive, out string reference)
+        {
+            positive = reference = null;
+            var instrument = (project.Oscilloscopes ?? new List<SchematicInstrument>())
+                .FirstOrDefault(item => SameId(item.Id, id));
+            if (instrument == null || !instrument.IsScope || channel < 0 || channel > 1) return false;
+            var nets = Resolve(project);
+            var circuit = CircuitNets(project);
+            positive = nets[new SchematicTerminal(id, channel * 2)];
+            reference = nets[new SchematicTerminal(id, channel * 2 + 1)];
+            return circuit.Contains(positive) && circuit.Contains(reference);
+        }
+
         public static string DuplicateItem(Project draft, string itemId, double x, double y)
         {
             if (!Circuit.ValidPosition(x, y)) throw new InvalidDataException("复制位置无效。");
@@ -85,7 +153,20 @@ namespace ElectroForge.Core
             }
             if ((draft.Grounds ?? new List<GroundSymbol>()).Any(item => SameId(item.Id, itemId)))
                 return PlaceGround(draft, x, y).Id;
-            throw new InvalidDataException("请选择元件、设备或接地符号。");
+            var source = (draft.Oscilloscopes ?? new List<SchematicInstrument>()).Find(item => SameId(item.Id, itemId));
+            if (source != null)
+            {
+                var copy = PlaceInstrument(draft, source.EffectiveKind, x, y);
+                copy.Rotation = source.Rotation;
+                copy.TimebaseMsPerDiv = source.TimebaseMsPerDiv;
+                copy.RangeA = source.RangeA;
+                copy.RangeB = source.RangeB;
+                copy.CursorSeconds = source.CursorSeconds;
+                copy.Cursor2Seconds = source.Cursor2Seconds;
+                copy.AcMode = source.AcMode;
+                return copy.Id;
+            }
+            throw new InvalidDataException("请选择元件、设备、接地符号或虚拟仪器。");
         }
 
         public static Dictionary<SchematicTerminal, string> Resolve(Project project)
@@ -105,6 +186,22 @@ namespace ElectroForge.Core
                     raw.Add(new SchematicTerminal(device.Id, pin), Circuit.Net(device.Nets[pin]));
             }
             var grounds = project.Grounds ?? new List<GroundSymbol>();
+            var scopes = project.Oscilloscopes ?? new List<SchematicInstrument>();
+            if (scopes.Count > 32) throw new InvalidDataException("工程最多支持 32 台虚拟仪器。");
+            foreach (var scope in scopes)
+            {
+                if (scope == null || !Circuit.ValidPosition(scope.X, scope.Y)) throw new InvalidDataException("仪器位置无效。");
+                if (Array.IndexOf(SchematicInstrument.Kinds, scope.EffectiveKind) < 0 ||
+                    scope.Rotation < 0 || scope.Rotation > 3)
+                    throw new InvalidDataException("虚拟仪器类型或方向无效。");
+                if (!Circuit.Finite(scope.TimebaseMsPerDiv) || scope.TimebaseMsPerDiv < 0 ||
+                    !Circuit.Finite(scope.RangeA) || scope.RangeA < 0 ||
+                    !Circuit.Finite(scope.RangeB) || scope.RangeB < 0)
+                    throw new InvalidDataException("仪器量程或时基无效。");
+                AddItem(items, scope.Id);
+                for (var pin = 0; pin < scope.PinCount; pin++)
+                    raw.Add(new SchematicTerminal(scope.Id, pin), null);
+            }
             var junctions = project.Junctions ?? new List<WireJunction>();
             var wires = project.Wires ?? new List<SchematicWire>();
             if (grounds.Count > 100 || junctions.Count > 500 || wires.Count > 2000)
@@ -164,8 +261,13 @@ namespace ElectroForge.Core
                     }
                 }
                 var name = connected.Select(item => raw[item]).Where(net => net != null).OrderBy(NetPriority)
-                    .ThenBy(net => net, StringComparer.Ordinal).FirstOrDefault() ??
-                    ("n_" + Guid.Parse(connected.Select(item => item.Id).OrderBy(id => id, StringComparer.Ordinal).First()).ToString("N").Substring(0, 24));
+                    .ThenBy(net => net, StringComparer.Ordinal).FirstOrDefault();
+                if (name == null)
+                {
+                    var first = connected.OrderBy(item => item.Id, StringComparer.Ordinal).ThenBy(item => item.Pin).First();
+                    name = "n_" + Guid.Parse(first.Id).ToString("N").Substring(0, 24);
+                    if (first.Pin != 0) name += "_" + first.Pin;
+                }
                 foreach (var item in connected) resolved[item] = name;
             }
             return resolved;
@@ -307,6 +409,7 @@ namespace ElectroForge.Core
             if (next.Devices != null) count += next.Devices.RemoveAll(item => SameId(item.Id, id));
             if (next.Grounds != null) count += next.Grounds.RemoveAll(item => SameId(item.Id, id));
             if (next.Junctions != null) count += next.Junctions.RemoveAll(item => SameId(item.Id, id));
+            if (next.Oscilloscopes != null) count += next.Oscilloscopes.RemoveAll(item => SameId(item.Id, id));
             if (count == 0) throw new InvalidDataException("找不到要删除的原理图元件。");
             if (next.Wires != null) next.Wires.RemoveAll(wire => SameId(wire.From.Id, id) || SameId(wire.To.Id, id));
             return next;

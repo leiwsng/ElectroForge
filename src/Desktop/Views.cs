@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -282,6 +282,7 @@ namespace ElectroForge.Desktop
             table.AccessibleName = "直流仿真结果";
             table.Columns.Add("signal", "信号");
             table.Columns.Add("value", "仿真数值");
+            table.Columns["value"].DefaultCellStyle.Alignment = DataGridViewContentAlignment.MiddleRight;
             table.Columns.Add("unit", "单位");
             var fill = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Surface };
             graphs.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
@@ -511,8 +512,9 @@ namespace ElectroForge.Desktop
         private List<double> time;
         private Signal signal, comparison;
         private float? cursor;
-        private double? pinnedTime;
+        private double? pinnedTime, pinnedTime2;
         private double? primaryScale, secondaryScale;
+        private double? scopeSpanSeconds;
         private bool scopeMode;
         private bool logAxis;
         internal bool Compact { get; set; }
@@ -528,22 +530,29 @@ namespace ElectroForge.Desktop
             cursor = null;
             Invalidate();
         }
-        internal void SetScope(List<double> times, Signal a, Signal b, double? aScale, double? bScale, double? timeSeconds)
+        internal void SetScope(List<double> times, Signal a, Signal b, double? aScale, double? bScale, double? spanSeconds)
         {
             scopeMode = true;
             SetTimeAxis();
             primaryScale = aScale;
             secondaryScale = bScale;
-            pinnedTime = timeSeconds;
+            scopeSpanSeconds = spanSeconds;
+            pinnedTime = null;
             SetSignal(times, a, b);
         }
-        internal void SetScopeCursor(double? timeSeconds)
+        internal void SetScopeCursors(double? first, double? second)
         {
-            pinnedTime = timeSeconds;
+            pinnedTime = first;
+            pinnedTime2 = second;
             Invalidate();
         }
         internal void SetTimeAxis() { xLabel = "时间 (ms)"; scale = 1000; logAxis = false; Invalidate(); }
         internal void SetAxis(string label, bool logarithmic = false) { xLabel = label; scale = 1; logAxis = logarithmic; Invalidate(); }
+
+        private double ScopeEnd()
+        {
+            return scopeSpanSeconds.HasValue ? time[0] + scopeSpanSeconds.Value : time[time.Count - 1];
+        }
 
         protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); cursor = e.X; Invalidate(); }
         protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); cursor = null; Invalidate(); }
@@ -551,14 +560,29 @@ namespace ElectroForge.Desktop
         {
             base.OnMouseClick(e);
             if (!scopeMode || e.Button != MouseButtons.Left || CursorSelected == null || time == null || time.Count < 2) return;
-            var area = PlotArea();
-            if (area.Contains(e.Location))
-                CursorSelected(time[0] + (time[time.Count - 1] - time[0]) * (e.X - area.Left) / area.Width);
+            using (var graphics = CreateGraphics())
+            {
+                var area = ScopePlotArea(MeasureScopeAxis(graphics));
+                if (area.Contains(e.Location))
+                    CursorSelected(time[0] + (ScopeEnd() - time[0]) * (e.X - area.Left) / area.Width);
+            }
+        }
+
+        private static Size MeasureScopeAxis(Graphics graphics)
+        {
+            return TextRenderer.MeasureText(graphics, "-1.234E-300 V", Theme.Small,
+                new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+        }
+
+        private RectangleF ScopePlotArea(Size label)
+        {
+            var side = label.Width + 8;
+            var top = (label.Height + 1) / 2;
+            return new RectangleF(side, top, Width - 2 * side, Height - top - 2 * label.Height - 12);
         }
 
         private RectangleF PlotArea()
         {
-            if (scopeMode) return new RectangleF(68, 9, Width - 136, Height - 42);
             return Compact ? new RectangleF(76, 24, Width - 108, Height - 61) :
                 new RectangleF(76, 38, Width - 108, Height - 88);
         }
@@ -567,9 +591,19 @@ namespace ElectroForge.Desktop
         {
             base.OnPaint(e);
             var primary = signal ?? comparison;
-            if (primary == null || time == null || time.Count < 2 || Width < 160 || Height < (scopeMode ? 57 : Compact ? 74 : 110)) return;
-            var area = PlotArea();
+            if (Width < 160 || (!scopeMode && Height < (Compact ? 74 : 110))) return;
             var g = e.Graphics;
+            if (primary == null || time == null || time.Count < 2)
+            {
+                DrawIdle(g);
+                return;
+            }
+            var scopeAxis = scopeMode ? MeasureScopeAxis(g) : Size.Empty;
+            var area = scopeMode ? ScopePlotArea(scopeAxis) : PlotArea();
+            if (area.Width < 1 || area.Height < 1) return;
+            var verticalLabelHeight = scopeMode ? scopeAxis.Height : 18;
+            var timeTickWidth = scopeMode ? scopeAxis.Width : 92;
+            var timeTickHeight = scopeMode ? scopeAxis.Height : 16;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             double min, max, bMin, bMax;
             SignalBounds(primary, scopeMode ? signal == null ? secondaryScale : primaryScale : null, scopeMode, out min, out max);
@@ -582,8 +616,14 @@ namespace ElectroForge.Desktop
                 max = bMax = Math.Max(max, comparison.Values.Max());
             }
             var first = AxisCoordinate(time[0]);
-            var last = AxisCoordinate(time[time.Count - 1]);
+            var last = AxisCoordinate(scopeMode ? ScopeEnd() : time[time.Count - 1]);
             if (last <= first) return;
+            var lastPoint = time.Count - 1;
+            if (scopeMode && scopeSpanSeconds.HasValue)
+            {
+                var index = time.BinarySearch(ScopeEnd());
+                lastPoint = Math.Min(lastPoint, index >= 0 ? index : ~index);
+            }
 
             var box = Rectangle.Round(area);
             Theme.FillRounded(g, box, 6, Theme.SurfaceAlt);
@@ -594,7 +634,9 @@ namespace ElectroForge.Desktop
                 var font = Theme.Small;
                 trace.LineJoin = secondary.LineJoin = LineJoin.Round;
                 trace.StartCap = trace.EndCap = LineCap.Round;
-                var verticalTickStep = area.Height < 36 ? 4 : area.Height < 68 ? 2 : 1;
+                if (scopeMode) secondary.DashStyle = DashStyle.Dash;
+                var denseTickHeight = scopeMode ? 4 * verticalLabelHeight : 68;
+                var verticalTickStep = area.Height < 2 * verticalLabelHeight ? 4 : area.Height < denseTickHeight ? 2 : 1;
                 for (var i = 0; i <= 4; i++)
                 {
                     var y = area.Top + area.Height * i / 4;
@@ -605,25 +647,28 @@ namespace ElectroForge.Desktop
                         g.DrawLine(grid, x, area.Top, x, area.Bottom);
                     }
                     if (i % verticalTickStep == 0 && (!scopeMode || signal != null))
-                        AxisMark(g, font, min, max, i, y, primary.Unit, new Rectangle(0, (int)y - 9, (int)area.Left - 8, 18),
+                        AxisMark(g, font, min, max, i, y, primary.Unit,
+                            new Rectangle(0, (int)y - verticalLabelHeight / 2, (int)area.Left - 8, verticalLabelHeight),
                             scopeMode ? Theme.TraceA : Theme.Muted, TextFormatFlags.Right);
                     if (i % verticalTickStep == 0 && scopeMode && comparison != null)
-                        AxisMark(g, font, bMin, bMax, i, y, comparison.Unit, new Rectangle((int)area.Right + 8, (int)y - 9, 60, 18),
+                        AxisMark(g, font, bMin, bMax, i, y, comparison.Unit,
+                            new Rectangle((int)area.Right + 8, (int)y - verticalLabelHeight / 2, scopeAxis.Width, verticalLabelHeight),
                             Theme.TraceB, TextFormatFlags.Left);
                     Theme.Label(g, (AxisValue(first + (last - first) / 4 * i) * scale).ToString("G4"), font,
-                        new Rectangle((int)x - 46, (int)area.Bottom + 7, 92, 16), Theme.Muted,
+                        new Rectangle((int)x - timeTickWidth / 2, (int)area.Bottom + (scopeMode ? 2 : 7), timeTickWidth, timeTickHeight), Theme.Muted,
                         TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine);
                 }
                 Theme.StrokeRounded(g, box, 6, Theme.Border);
-                Theme.Label(g, xLabel, font, new Rectangle((int)area.Left, (int)area.Bottom + (scopeMode ? 16 : Compact ? 19 : 26), (int)area.Width, 18), Theme.Muted,
+                Theme.Label(g, xLabel, font, new Rectangle((int)area.Left, (int)area.Bottom + (scopeMode ? timeTickHeight + 4 : Compact ? 19 : 26),
+                    (int)area.Width, verticalLabelHeight), Theme.Muted,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine);
                 Action<Signal, Pen, double, double, bool> draw = (item, pen, low, high, fill) =>
                 {
                     var points = new List<PointF>();
-                    var stride = Math.Max(1, time.Count / Math.Max(500, (int)area.Width * 3));
-                    for (var i = 0; i < time.Count - 1; i += stride)
+                    var stride = Math.Max(1, (lastPoint + 1) / Math.Max(500, (int)area.Width * 3));
+                    for (var i = 0; i < lastPoint; i += stride)
                         points.Add(Map(AxisCoordinate(time[i]), item.Values[i], first, last, low, high, area));
-                    points.Add(Map(last, item.Values[item.Values.Count - 1], first, last, low, high, area));
+                    points.Add(Map(AxisCoordinate(time[lastPoint]), item.Values[lastPoint], first, last, low, high, area));
                     if (fill && points.Count > 2)
                     {
                         var polygon = new List<PointF>(points) {
@@ -642,11 +687,28 @@ namespace ElectroForge.Desktop
 
                 if (scopeMode)
                 {
-                    if (pinnedTime.HasValue && pinnedTime.Value >= first && pinnedTime.Value <= last)
+                    Action<double?, Color, string> guide = (seconds, color, label) =>
                     {
-                        var x = Map(pinnedTime.Value, min, first, last, min, max, area).X;
-                        using (var guide = new Pen(Theme.Muted) { DashStyle = DashStyle.Dash })
-                            g.DrawLine(guide, x, area.Top, x, area.Bottom);
+                        if (!seconds.HasValue || seconds.Value < first || seconds.Value > last) return;
+                        var x = Map(seconds.Value, min, first, last, min, max, area).X;
+                        using (var pen = new Pen(color) { DashStyle = DashStyle.Dash })
+                            g.DrawLine(pen, x, area.Top + 3, x, area.Bottom - 3);
+                        var text = label + " " + (seconds.Value * scale).ToString("G5") + " ms";
+                        var width = Theme.Measure(text, font).Width + 8;
+                        var left = Math.Max(area.Left, Math.Min(area.Right - width, x - width / 2));
+                        var labelBox = new Rectangle((int)left, (int)area.Top + 3, width, 16);
+                        using (var back = new SolidBrush(Color.FromArgb(225, Theme.Surface)))
+                            g.FillRectangle(back, labelBox);
+                        Theme.Label(g, text, font, labelBox, color, TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine);
+                    };
+                    guide(pinnedTime, Theme.TraceA, "A");
+                    guide(pinnedTime2, Theme.TraceB, "B");
+                    if (pinnedTime.HasValue && pinnedTime2.HasValue)
+                    {
+                        var delta = Math.Abs(pinnedTime2.Value - pinnedTime.Value) * scale;
+                        var text = "Δt " + delta.ToString("G5") + " ms · 1/Δt " + (delta > 0 ? (1000 / delta).ToString("G5") + " Hz" : "—");
+                        Theme.Label(g, text, font, new Rectangle((int)area.Left + 4, (int)area.Bottom - 19, (int)area.Width - 8, 16),
+                            Theme.Muted, TextFormatFlags.Right | TextFormatFlags.SingleLine);
                     }
                     return;
                 }
@@ -691,6 +753,30 @@ namespace ElectroForge.Desktop
                     Readout(g, font, rows, position, area);
                 }
             }
+        }
+
+        /// <summary>Idle chart: keep the plot frame and grid visible so an empty scope reads
+        /// as "not run yet" instead of a broken white panel.</summary>
+        private void DrawIdle(Graphics g)
+        {
+            var area = scopeMode ? ScopePlotArea(MeasureScopeAxis(g)) : PlotArea();
+            if (area.Width < 40 || area.Height < 40) return;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            var box = Rectangle.Round(area);
+            Theme.FillRounded(g, box, 6, Theme.SurfaceAlt);
+            using (var grid = new Pen(Theme.ChartGrid))
+            {
+                for (var index = 1; index < 4; index++)
+                {
+                    var y = area.Top + area.Height * index / 4;
+                    var x = area.Left + area.Width * index / 4;
+                    g.DrawLine(grid, area.Left, y, area.Right, y);
+                    g.DrawLine(grid, x, area.Top, x, area.Bottom);
+                }
+            }
+            Theme.StrokeRounded(g, box, 6, Theme.Border);
+            Theme.Label(g, scopeMode ? "按 F5 或点击“运行瞬态”显示波形" : "运行仿真后显示波形", Theme.Small,
+                box, Theme.Faint, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }
 
         private double AxisCoordinate(double value) { return logAxis ? Math.Log10(value) : value; }
