@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -63,7 +63,8 @@ namespace ElectroForge.Desktop
             var resolved = SchematicConnections.Resolve(project);
             var parts = project.Parts.Select((part, index) => new LayoutItem {
                 Id = part.Id, Name = part.Designator, Kind = part.Kind, ImportedSymbol = part.ImportedSymbol,
-                Value = part.LibrarySymbol == null ? part.Value.ToString("G5", CultureInfo.InvariantCulture) + " " + Circuit.Unit(part.Kind) :
+                Value = Circuit.IsCapacitor(part.Kind) ? Capacitance(part.Value) :
+                    part.LibrarySymbol == null ? part.Value.ToString("G5", CultureInfo.InvariantCulture) + " " + Circuit.Unit(part.Kind) :
                     part.LibrarySymbol.Substring(part.LibrarySymbol.LastIndexOf(':') + 1) + " · " +
                     part.Value.ToString("G5", CultureInfo.InvariantCulture) + " " + Circuit.Unit(part.Kind),
                 Closed = part.Kind == Circuit.ManualSwitch ? part.Value == 1 :
@@ -82,6 +83,23 @@ namespace ElectroForge.Desktop
                     Center = Position(device.X, device.Y, parts.Count), NamedNets = device.Nets.Select(Circuit.Net).ToArray(),
                     Nets = Enumerable.Range(0, device.Nets.Count).Select(pin => resolved[new SchematicTerminal(device.Id, pin)]).ToArray(),
                     Ports = device.Definition.Ports.ToArray(), Device = true });
+            var numbers = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var placed in project.Oscilloscopes ?? new List<SchematicInstrument>())
+            {
+                var kind = placed.EffectiveKind;
+                int number;
+                numbers.TryGetValue(kind, out number);
+                numbers[kind] = ++number;
+                var item = InstrumentLayout(kind);
+                item.Id = placed.Id;
+                item.Name = SchematicInstrument.Label(kind) + " " + number;
+                item.Value = kind == SchematicInstrument.Scope ? "双通道" :
+                    kind == SchematicInstrument.Voltmeter ? "10 MΩ 并联" : "100 mΩ 串联";
+                item.Center = new PointF((float)placed.X, (float)placed.Y);
+                item.Nets = Enumerable.Range(0, placed.PinCount)
+                    .Select(pin => resolved[new SchematicTerminal(placed.Id, pin)]).ToArray();
+                parts.Add(item);
+            }
             foreach (var ground in project.Grounds ?? new List<GroundSymbol>())
                 parts.Add(new LayoutItem { Id = ground.Id, Name = "GND", Center = Position(ground.X, ground.Y, parts.Count),
                     Ground = true, Nets = new[] { "0" }, NamedNets = new[] { "0" } });
@@ -89,6 +107,23 @@ namespace ElectroForge.Desktop
                 parts.Add(new LayoutItem { Id = junction.Id, Center = Position(junction.X, junction.Y, parts.Count),
                     Junction = true, Nets = new[] { resolved[new SchematicTerminal(junction.Id, 0)] }, NamedNets = new string[1] });
             return parts;
+        }
+
+        internal static LayoutItem InstrumentLayout(string kind)
+        {
+            var ports = SchematicInstrument.Ports(kind);
+            return new LayoutItem { Kind = SchematicEditor.InstrumentItem(kind), Device = true,
+                Name = SchematicInstrument.Label(kind), Ports = ports, Nets = new string[ports.Length], NamedNets = new string[ports.Length] };
+        }
+
+        private static string Capacitance(double farads)
+        {
+            var magnitude = Math.Abs(farads);
+            if (magnitude >= 1 || magnitude == 0) return farads.ToString("G5", CultureInfo.InvariantCulture) + " F";
+            if (magnitude >= 1e-3) return (farads * 1e3).ToString("G5", CultureInfo.InvariantCulture) + " mF";
+            if (magnitude >= 1e-6) return (farads * 1e6).ToString("G5", CultureInfo.InvariantCulture) + " µF";
+            if (magnitude >= 1e-9) return (farads * 1e9).ToString("G5", CultureInfo.InvariantCulture) + " nF";
+            return (farads * 1e12).ToString("G5", CultureInfo.InvariantCulture) + " pF";
         }
 
         public static bool IsMirrored(Part part)
@@ -104,7 +139,27 @@ namespace ElectroForge.Desktop
 
     internal sealed class SchematicEditor : Panel
     {
+        internal const string ScopeItem = "schematic_oscilloscope";
+        internal const string VoltmeterItem = "schematic_voltmeter";
+        internal const string AmmeterItem = "schematic_ammeter";
         internal const string GroundItem = "schematic_ground";
+
+        internal static string InstrumentItem(string kind)
+        {
+            return kind == SchematicInstrument.Voltmeter ? VoltmeterItem :
+                kind == SchematicInstrument.Ammeter ? AmmeterItem : kind == SchematicInstrument.Scope ? ScopeItem : null;
+        }
+
+        internal static bool IsInstrumentItem(string kind)
+        {
+            return kind == ScopeItem || kind == VoltmeterItem || kind == AmmeterItem;
+        }
+
+        internal static string InstrumentKind(string item)
+        {
+            return item == VoltmeterItem ? SchematicInstrument.Voltmeter :
+                item == AmmeterItem ? SchematicInstrument.Ammeter : SchematicInstrument.Scope;
+        }
         internal const string LibraryDragFormat = "ElectroForge.LibraryItem";
         private readonly Drawing drawing = new Drawing();
         private Point? panStart;
@@ -132,18 +187,14 @@ namespace ElectroForge.Desktop
             drawing.ProbeCurrent += id => { if (ProbeCurrent != null) ProbeCurrent(id); };
             drawing.ProbeReference += net => { if (ProbeReference != null) ProbeReference(net); };
             drawing.SimulationSettings += () => { if (SimulationSettings != null) SimulationSettings(); };
-            drawing.BindInstrument += (instrument, reference, terminal) =>
-            {
-                if (BindInstrument != null) BindInstrument(instrument, reference, terminal);
-            };
-            drawing.BindMeterCurrent += id => { if (BindMeterCurrent != null) BindMeterCurrent(id); };
             drawing.MoveItems += positions => { if (MoveItems != null) MoveItems(positions); };
             drawing.Edit += id => { if (Edit != null) Edit(id); };
             drawing.MouseWheel += ZoomWheel;
             drawing.MouseDown += StartPan;
             drawing.MouseMove += MovePan;
             drawing.MouseUp += EndPan;
-            drawing.MouseCaptureChanged += delegate { if (!drawing.Capture) panStart = null; };
+            drawing.MouseCaptureChanged += delegate { if (!drawing.Capture) ResetPan(); };
+
         }
 
         public event Action<string, string> ProbeDifference;
@@ -164,8 +215,6 @@ namespace ElectroForge.Desktop
             add { drawing.CanvasMenu += value; }
             remove { drawing.CanvasMenu -= value; }
         }
-        internal event Action<InstrumentInput, bool, InstrumentTerminal> BindInstrument;
-        internal event Action<string> BindMeterCurrent;
         internal event Action<Project> ProjectDisplayed;
         internal Project DisplayedProject { get; private set; }
         public Project Project
@@ -199,6 +248,7 @@ namespace ElectroForge.Desktop
         internal PointF ViewCenter { get { return drawing.PlacementPoint(new Point(drawing.Width / 2, drawing.Height / 2)); } }
         internal bool HasItems { get { return drawing.HasItems; } }
         internal void SelectItem(string id) { drawing.SelectItem(id); }
+        internal void CenterOn(string id) { drawing.CenterOn(id); }
         internal void SelectItems(IEnumerable<string> ids) { drawing.SelectItems(ids); }
         internal void SelectAllItems() { drawing.SelectAllItems(); }
         internal void FitAll() { drawing.FitAll(); }
@@ -208,9 +258,18 @@ namespace ElectroForge.Desktop
             drawing.BeginPlacement(kind, symbol, commit);
         }
         internal bool CancelPlacement() { return drawing.CancelPlacement(); }
+        internal bool PlacementActive { get { return drawing.PlacementActive; } }
+        internal void CommitPlacementAt(PointF position) { drawing.CommitPlacementAt(position); }
+
+        internal void SetInstrumentMarkers(Tuple<InstrumentTerminal, string>[] markers)
+        {
+            drawing.InstrumentMarkers = markers;
+            drawing.Invalidate();
+        }
+
         internal bool ClearInteraction() { return drawing.CancelPlacement() || drawing.ClearInteraction(); }
         internal float ZoomFactor { get { return drawing.ZoomFactor; } }
-        internal float FitHeight(float height) { return Math.Min(drawing.ZoomFactor, height / drawing.ContentHeight); }
+        internal bool FitsViewport { get { return drawing.FitsViewport; } }
 
         private void ZoomWheel(object sender, MouseEventArgs e)
         {
@@ -227,7 +286,8 @@ namespace ElectroForge.Desktop
 
         private void StartPan(object sender, MouseEventArgs e)
         {
-            if (e.Button != MouseButtons.Middle || drawing.Capture) return;
+            if (e.Button != MouseButtons.Middle || panStart.HasValue || drawing.DragInProgress) return;
+            drawing.Panning = true;
             drawing.Focus();
             panStart = drawing.PointToScreen(e.Location);
             panOffset = drawing.Offset;
@@ -247,13 +307,22 @@ namespace ElectroForge.Desktop
         private void EndPan(object sender, MouseEventArgs e)
         {
             if (!panStart.HasValue || e.Button != MouseButtons.Middle) return;
-            panStart = null;
             drawing.Capture = false;
+            ResetPan();
+        }
+
+        private void ResetPan()
+        {
+            if (!drawing.Panning) return;
+            panStart = null;
+            drawing.Panning = false;
             drawing.Cursor = Cursors.Default;
         }
 
         private sealed class Drawing : Control
         {
+            internal bool Panning;
+            internal bool DragInProgress { get { return moving != null || routeHandle >= 0 || boxStart.HasValue; } }
             private List<LayoutItem> parts = new List<LayoutItem>();
             private LayoutItem moving;
             private LayoutItem hoverPart;
@@ -293,10 +362,18 @@ namespace ElectroForge.Desktop
             public event Action<string> Edit;
             public event Action SimulationSettings;
             internal event Action<ToolStripItemCollection, PointF> CanvasMenu;
-            internal event Action<InstrumentInput, bool, InstrumentTerminal> BindInstrument;
-            internal event Action<string> BindMeterCurrent;
 
-            public float ContentHeight { get { return parts.Count == 0 ? 180 : Math.Max(180, parts.Max(item => item.Body.Bottom) + 8); } }
+            internal bool FitsViewport
+            {
+                get
+                {
+                    const int labelClearance = 24;
+                    return parts.All(item => Offset.X + item.Body.Left * DocumentScale >= labelClearance &&
+                        Offset.X + item.Body.Right * DocumentScale <= ClientSize.Width - labelClearance &&
+                        Offset.Y + item.Body.Top * DocumentScale >= labelClearance &&
+                        Offset.Y + item.Body.Bottom * DocumentScale <= ClientSize.Height - labelClearance);
+                }
+            }
 
             internal void FitAll()
             {
@@ -381,6 +458,8 @@ namespace ElectroForge.Desktop
                 Invalidate();
             }
 
+            internal Tuple<InstrumentTerminal, string>[] InstrumentMarkers = new Tuple<InstrumentTerminal, string>[0];
+
             internal bool ClearInteraction()
             {
                 if (pin == null && probeStart == null && highlightedNet == null && Selection.Count == 0 &&
@@ -403,14 +482,24 @@ namespace ElectroForge.Desktop
                 hoverPin = null;
                 hoverPart = null;
                 var ground = kind == GroundItem;
-                placement = new LayoutItem { Kind = kind, ImportedSymbol = symbol, Ground = ground,
-                    Name = ground ? "GND" : Circuit.Label(kind), Nets = new string[ground ? 1 : 2] };
+                placement = IsInstrumentItem(kind) ? LayoutItem.InstrumentLayout(InstrumentKind(kind)) :
+                    new LayoutItem { Kind = kind, ImportedSymbol = symbol, Ground = ground,
+                        Name = ground ? "GND" : Circuit.Label(kind), Nets = new string[ground ? 1 : 2] };
                 commitPlacement = commit;
                 var pointer = PointToClient(Cursor.Position);
                 placementPointer = ClientRectangle.Contains(pointer) ? (Point?)pointer : null;
                 Cursor = Cursors.Cross;
                 Focus();
                 Invalidate();
+            }
+
+            internal bool PlacementActive { get { return placement != null; } }
+            internal void CommitPlacementAt(PointF position)
+            {
+                var commit = commitPlacement;
+                if (commit == null) return;
+                CancelPlacement();
+                commit(position);
             }
 
             internal bool CancelPlacement()
@@ -427,6 +516,15 @@ namespace ElectroForge.Desktop
             internal string SelectedWire { get { return routeSelection; } }
             internal bool HasItems { get { return parts.Count > 0; } }
             internal void SelectItem(string id) { SelectItems(id == null ? new string[0] : new[] { id }); }
+
+            internal void CenterOn(string id)
+            {
+                LayoutItem item;
+                if (!byId.TryGetValue(id, out item)) return;
+                Offset = new PointF(ClientSize.Width / 2f - item.Center.X * DocumentScale,
+                    ClientSize.Height / 2f - item.Center.Y * DocumentScale);
+                Invalidate();
+            }
             internal void SelectAllItems() { SelectItems(parts.Select(item => item.Id)); }
 
             internal void SelectItems(IEnumerable<string> ids)
@@ -456,9 +554,41 @@ namespace ElectroForge.Desktop
                 return new PointF(Snap(location.X), Snap(location.Y));
             }
 
+            private static Point PanDirection(Keys key)
+            {
+                switch (key)
+                {
+                    case Keys.Left: return new Point(-1, 0);
+                    case Keys.Right: return new Point(1, 0);
+                    case Keys.Up: return new Point(0, -1);
+                    case Keys.Down: return new Point(0, 1);
+                    default: return Point.Empty;
+                }
+            }
+
+            protected override bool IsInputKey(Keys keyData)
+            {
+                return !PanDirection(keyData).IsEmpty || base.IsInputKey(keyData);
+            }
+
+            protected override void OnKeyDown(KeyEventArgs e)
+            {
+                var direction = PanDirection(e.KeyData);
+                if (direction.IsEmpty || Panning || DragInProgress)
+                {
+                    base.OnKeyDown(e);
+                    return;
+                }
+                var step = 48 * dpiScale;
+                Offset = new PointF(Offset.X - direction.X * step, Offset.Y - direction.Y * step);
+                e.SuppressKeyPress = true;
+                Invalidate();
+            }
+
             protected override void OnMouseDown(MouseEventArgs e)
             {
                 base.OnMouseDown(e);
+                if (Panning) return;
                 if (placement != null && e.Button == MouseButtons.Right)
                 {
                     CancelPlacement();
@@ -520,15 +650,6 @@ namespace ElectroForge.Desktop
                             MeasureDifference(terminal, net);
                             Invalidate();
                         });
-                        var lead = new InstrumentTerminal(terminal.Item1.Id, terminal.Item2);
-                        AddInstrumentItem("接到示波器 A", InstrumentInput.ScopeA, lead);
-                        AddInstrumentItem("接到示波器 B", InstrumentInput.ScopeB, lead);
-                        AddInstrumentItem("接到万用表电压端", InstrumentInput.Meter, lead);
-                        var references = new ToolStripMenuItem("接到仪器参考端");
-                        references.DropDownItems.Add("示波器 A 参考端", null, delegate { BindLead(InstrumentInput.ScopeA, true, lead); });
-                        references.DropDownItems.Add("示波器 B 参考端", null, delegate { BindLead(InstrumentInput.ScopeB, true, lead); });
-                        references.DropDownItems.Add("万用表参考端", null, delegate { BindLead(InstrumentInput.Meter, true, lead); });
-                        menu.Items.Add(references);
                         menu.Items.Add("断开此端子", null, delegate
                         {
                             if (Disconnect != null) Disconnect(terminal.Item1.Id, terminal.Item2);
@@ -559,20 +680,17 @@ namespace ElectroForge.Desktop
                     else if (component != null && !component.Device && !component.Ground && !component.Junction)
                     {
                         menu.Items.Add("测量支路电流", null, delegate { if (ProbeCurrent != null) ProbeCurrent(component.Id); });
-                        menu.Items.Add("用万用表测支路电流", null, delegate
-                        {
-                            if (BindMeterCurrent != null) BindMeterCurrent(component.Id);
-                        });
                         menu.Items.Add("左右翻转符号", null, delegate { if (Mirror != null) Mirror(component.Id); });
                         menu.Items.Add("旋转 90°", null, delegate { if (Rotate != null) Rotate(component.Id); });
                     }
                     if (CanvasMenu != null && component != null && terminal == null && Selection.Count <= 1 &&
                         !component.Ground && !component.Junction && Edit != null)
-                        menu.Items.Add("元件属性…", null, delegate { Edit(component.Id); });
+                        menu.Items.Add(IsInstrumentItem(component.Kind) ? "打开" + component.Name + " 面板…" : "元件属性…", null,
+                            delegate { Edit(component.Id); });
                     if (CanvasMenu == null && RemoveItem != null && component != null && route == null)
                         menu.Items.Add("删除" + (component.Ground ? "接地符号" : component.Junction ? "接点" : "元件"), null, delegate
                         { if (RemoveItem != null) RemoveItem(component.Id); });
-                    if (component != null && component.Device && terminal == null && route == null)
+                    if (component != null && component.Device && !IsInstrumentItem(component.Kind) && terminal == null && route == null)
                         menu.Items.Add("查看模块内部…", null, delegate { if (InspectDevice != null) InspectDevice(component.Id); });
                     if (CanvasMenu == null && PlaceItem != null && terminal == null && component == null && route == null)
                         menu.Items.Add("放置 GND", null, delegate
@@ -665,16 +783,6 @@ namespace ElectroForge.Desktop
                 Capture = true;
             }
 
-            private void AddInstrumentItem(string label, InstrumentInput input, InstrumentTerminal terminal)
-            {
-                menu.Items.Add(label, null, delegate { BindLead(input, false, terminal); });
-            }
-
-            private void BindLead(InstrumentInput input, bool reference, InstrumentTerminal terminal)
-            {
-                if (BindInstrument != null) BindInstrument(input, reference, terminal);
-            }
-
             private void MeasureDifference(Tuple<LayoutItem, int> target, string net)
             {
                 if (probeStart == null)
@@ -691,6 +799,7 @@ namespace ElectroForge.Desktop
             protected override void OnMouseMove(MouseEventArgs e)
             {
                 base.OnMouseMove(e);
+                if (Panning) return;
                 if (placement != null)
                 {
                     Cursor = Cursors.Cross;
@@ -790,8 +899,9 @@ namespace ElectroForge.Desktop
 
             protected override void OnMouseUp(MouseEventArgs e)
             {
+                var wasPanning = Panning;
                 base.OnMouseUp(e);
-                if (e.Button != MouseButtons.Left) return;
+                if (wasPanning || e.Button != MouseButtons.Left) return;
                 Capture = false;
                 if (routeHandle >= 0 && routePreview != null)
                 {
@@ -1021,6 +1131,22 @@ namespace ElectroForge.Desktop
                             var card = Rectangle.Round(box);
                             Theme.FillRounded(g, card, 6, Theme.SurfaceAlt);
                             Theme.StrokeRounded(g, card, 6, Theme.Symbol);
+                            if (item.Kind == ScopeItem)
+                            {
+                                var x = item.Center.X;
+                                var y = item.Center.Y;
+                                g.DrawLines(highlight, new[] { new PointF(x - 12, y), new PointF(x - 6, y - 6),
+                                    new PointF(x, y), new PointF(x + 6, y + 6), new PointF(x + 12, y) });
+                            }
+                            else if (item.Kind == VoltmeterItem || item.Kind == AmmeterItem)
+                            {
+                                var x = item.Center.X;
+                                var y = item.Center.Y;
+                                g.DrawEllipse(highlight, x - 11, y - 11, 22, 22);
+                                var letter = item.Kind == VoltmeterItem ? "V" : "A";
+                                var size = g.MeasureString(letter, nameFont);
+                                g.DrawString(letter, nameFont, highlight.Brush, x - size.Width / 2, y - size.Height / 2);
+                            }
                             for (var i = 0; i < item.Nets.Length; i++)
                             {
                                 var terminal = item.Pin(i);
@@ -1033,7 +1159,22 @@ namespace ElectroForge.Desktop
                             }
                         }
                         else DrawPartSymbol(g, outline, item);
-                        if (item.Vertical)
+                        var capacitor = Circuit.IsCapacitor(item.Kind);
+                        if (capacitor && !item.Vertical)
+                        {
+                            var halfHeight = 32f;
+                            if (item.ImportedSymbol != null)
+                                foreach (var stroke in item.ImportedSymbol.Strokes.Where(stroke => stroke.PinIndex == 0))
+                                    for (var point = 1; point < stroke.XY.Length; point += 2)
+                                        halfHeight = Math.Max(halfHeight, (float)(Math.Abs(stroke.XY[point]) + stroke.Width / 2));
+                            var nameSize = g.MeasureString(item.Name, nameFont);
+                            var valueSize = g.MeasureString(item.Value, font);
+                            g.DrawString(item.Name, nameFont, ink, item.Center.X - nameSize.Width / 2,
+                                item.Center.Y - halfHeight - nameSize.Height - 4);
+                            g.DrawString(item.Value, font, muted, item.Center.X - valueSize.Width / 2,
+                                item.Center.Y + halfHeight + 4);
+                        }
+                        else if (item.Vertical)
                         {
                             g.DrawString(item.Name, nameFont, ink, box.Right + 2, item.Center.Y - 16);
                             g.DrawString(item.Value, font, muted, box.Right + 2, item.Center.Y + 2);
@@ -1056,9 +1197,11 @@ namespace ElectroForge.Desktop
                                 g.DrawEllipse(lead, terminal.X - 3.5f, terminal.Y - 3.5f, 7, 7);
                             }
                             else g.FillEllipse(node, terminal.X - 3, terminal.Y - 3, 6, 6);
+                            if (item.Kind == ScopeItem) continue;
                             var automaticNet = net.Length == 26 && net.StartsWith("n_", StringComparison.Ordinal) &&
                                 net.Skip(2).All(Uri.IsHexDigit);
                             if (automaticNet && count > 1) continue;
+                            if (capacitor && count == 1 && automaticNet) continue;
                             var label = count == 1 && automaticNet ? "未接" : net;
                             if (item.Vertical)
                                 g.DrawString(label, font, muted, terminal.X + 7, terminal.Y - 8);
@@ -1070,6 +1213,33 @@ namespace ElectroForge.Desktop
                         var target = hoverPin.Item1.Pin(hoverPin.Item2);
                         using (var ring = new Pen(Theme.Accent, 1.4f)) g.DrawEllipse(ring, target.X - 7, target.Y - 7, 14, 14);
                     }
+                    var markerTransform = g.Save();
+                    g.ResetTransform();
+                    foreach (var group in InstrumentMarkers.GroupBy(marker => new SchematicTerminal(marker.Item1.Id, marker.Item1.Pin)))
+                    {
+                        var terminal = group.First().Item1;
+                        LayoutItem item;
+                        if (!byId.TryGetValue(terminal.Id, out item) || terminal.Pin >= item.Nets.Length) continue;
+                        var pinPoint = item.Pin(terminal.Pin);
+                        var target = new PointF(Offset.X + pinPoint.X * DocumentScale, Offset.Y + pinPoint.Y * DocumentScale);
+                        if (!ClientRectangle.Contains(Point.Round(target))) continue;
+                        var label = string.Join("\n", group.Select(marker => marker.Item2));
+                        var size = g.MeasureString(label, Theme.SmallBold);
+                        var center = Offset.X + item.Center.X * DocumentScale;
+                        var x = target.X <= center ? target.X - size.Width - 16 : target.X + 12;
+                        x = Math.Max(0, Math.Min(x, Width - size.Width - 6));
+                        var y = Math.Max(0, target.Y - size.Height - 10);
+                        var box = Rectangle.Round(new RectangleF(x, y, size.Width + 6, size.Height + 4));
+                        using (var marker = new Pen(Theme.TraceB))
+                        {
+                            g.DrawEllipse(marker, target.X - 5, target.Y - 5, 10, 10);
+                            g.DrawLine(marker, target.X, target.Y, Math.Max(box.Left, Math.Min(target.X, box.Right)), box.Bottom);
+                        }
+                        Theme.FillRounded(g, box, 4, Theme.Surface);
+                        Theme.StrokeRounded(g, box, 4, Theme.Border);
+                        g.DrawString(label, Theme.SmallBold, ink, box.Left + 3, box.Top + 2);
+                    }
+                    g.Restore(markerTransform);
                     if (probeStart != null)
                     {
                         var target = probeStart.Item1.Pin(probeStart.Item2);
@@ -1095,6 +1265,7 @@ namespace ElectroForge.Desktop
                             using (var preview = new Pen(Color.FromArgb(180, Theme.Accent), 1.7f))
                             {
                                 if (placement.Ground) DrawGround(g, preview, placement.Center);
+                                else if (placement.Kind == ScopeItem) g.DrawRectangle(preview, Rectangle.Round(placement.Body));
                                 else DrawPartSymbol(g, preview, placement);
                                 for (var i = 0; i < placement.Nets.Length; i++)
                                 {

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
@@ -33,9 +33,39 @@ namespace ElectroForge.Desktop
             return plugins.Resolve<Func<ISolver>>("solver", solverExtension)();
         }
 
+        private void AddWorkbenchOverflow(ContextMenuStrip menu)
+        {
+            var sampleMenu = new ToolStripMenuItem("载入示例");
+            foreach (var item in examples.Items)
+            {
+                var sample = item;
+                sampleMenu.DropDownItems.Add(Convert.ToString(sample), null, delegate
+                {
+                    examples.SelectedItem = sample;
+                    OpenSample();
+                });
+            }
+            menu.Items.Add(sampleMenu);
+            AddMenu(menu, "仿真设置…", () => OpenSimulationSettings());
+            var realtime = new ToolStripMenuItem("实时") { CheckOnClick = false };
+            realtime.Click += delegate { live.Checked = !live.Checked; };
+            menu.Items.Add(realtime);
+            AddMenu(menu, "AI 工程助手", ToggleAgent);
+            var separator = new ToolStripSeparator();
+            menu.Items.Add(separator);
+            menu.Opening += delegate
+            {
+                var compact = !live.Visible;
+                for (var i = 0; i < 4; i++) menu.Items[i].Visible = compact;
+                separator.Visible = compact;
+                realtime.Checked = live.Checked;
+            };
+        }
+
         private UiButton MakeToolsButton()
         {
             var menu = Theme.Menu();
+            AddWorkbenchOverflow(menu);
             AddMenu(menu, "恢复上次保存的版本…", Recover);
             undoAgent = menu.Items.Add("撤销 AI 修改", null, delegate { UndoAgent(); });
             undoAgent.Enabled = false;
@@ -157,10 +187,12 @@ namespace ElectroForge.Desktop
                     var ground = (next.Grounds ?? new List<GroundSymbol>()).Find(item => item.Id == id);
                     var junction = (next.Junctions ?? new List<WireJunction>()).Find(item => item.Id == id);
                     var device = (next.Devices ?? new List<DeviceInstance>()).Find(item => item.Id == id);
+                    var scope = (next.Oscilloscopes ?? new List<SchematicInstrument>()).Find(item => item.Id == id);
                     if (part != null) { part.X = x; part.Y = y; }
                     if (ground != null) { ground.X = x; ground.Y = y; }
                     if (junction != null) { junction.X = x; junction.Y = y; }
                     if (device != null) { device.X = x; device.Y = y; }
+                    if (scope != null) { scope.X = x; scope.Y = y; }
                 }
                 ApplySchematic(next);
             }
@@ -177,7 +209,7 @@ namespace ElectroForge.Desktop
                     if (((Part)row.Tag).Kind == Circuit.Sine)
                     {
                         var draft = Snapshot();
-                        var sine = draft.Parts.Single(part => part.Id == id);
+                        var sine = draft.Parts.Single(item => item.Id == id);
                         var setting = Ask("正弦源 " + sine.Designator, "频率固定为 50 Hz。相位以度表示。", new[] {
                             Tuple.Create("峰值 (V)", Circuit.Number(sine.Value)),
                             Tuple.Create("相位 (°)", Circuit.Number(sine.PhaseDegrees))
@@ -188,13 +220,24 @@ namespace ElectroForge.Desktop
                         ApplySchematic(draft);
                         return;
                     }
-                    details.SelectedIndex = 0;
-                    circuit.CurrentCell = row.Cells[4];
-                    circuit.Focus();
-                    circuit.BeginEdit(true);
+                    var componentDraft = Snapshot();
+                    var part = componentDraft.Parts.Single(item => item.Id == id);
+                    var componentSetting = Ask("编辑元件 " + part.Designator, Circuit.Label(part.Kind), new[] {
+                        Tuple.Create("数值 (" + Circuit.Unit(part.Kind) + ")", Circuit.Number(part.Value))
+                    });
+                    if (componentSetting == null) return;
+                    var value = double.Parse(componentSetting[0], CultureInfo.InvariantCulture);
+                    if (value == part.Value) return;
+                    part.Value = value;
+                    ApplySchematic(componentDraft);
                     return;
                 }
                 var next = Snapshot();
+                if ((next.Oscilloscopes ?? new List<SchematicInstrument>()).Any(item => item.Id == id))
+                {
+                    OpenInstrumentPanel(id);
+                    return;
+                }
                 var device = (next.Devices ?? new List<DeviceInstance>()).Single(item => item.Id == id);
                 var netFields = new[] { Tuple.Create("端口 " + string.Join(", ", device.Definition.Ports), string.Join(",", device.Nets)) };
                 var fields = netFields.Concat(device.Definition.Parts.Select(part =>
@@ -642,7 +685,7 @@ namespace ElectroForge.Desktop
 
         private string[] Ask(string title, string hint, Tuple<string, string>[] fields)
         {
-            using (var dialog = Window(title, 590, Math.Min(540, 135 + fields.Length * 34)))
+            using (var dialog = Window(title, 590, Math.Min(570, 198 + fields.Length * 38)))
             {
                 dialog.Padding = new Padding(16);
                 var inputs = new List<TextBox>();

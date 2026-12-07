@@ -46,6 +46,10 @@ namespace ElectroForge.Core
         [DataMember(Name = "wires", EmitDefaultValue = false, Order = 12)] public List<SchematicWire> Wires { get; set; }
         [DataMember(Name = "grounds", EmitDefaultValue = false, Order = 13)] public List<GroundSymbol> Grounds { get; set; }
         [DataMember(Name = "junctions", EmitDefaultValue = false, Order = 14)] public List<WireJunction> Junctions { get; set; }
+        /// <summary>Placed instruments. The JSON member keeps the historical "oscilloscopes"
+        /// name so projects written before meters existed still load; a missing kind is a scope.</summary>
+        [DataMember(Name = "oscilloscopes", EmitDefaultValue = false, Order = 30)] public List<SchematicInstrument> Oscilloscopes { get; set; }
+        [IgnoreDataMember] public List<SchematicInstrument> Instruments { get { return Oscilloscopes; } }
         [DataMember(Name = "acSweep", EmitDefaultValue = false, Order = 15)] public AcSweep AcSweep { get; set; }
 
         public static Project Create(string name)

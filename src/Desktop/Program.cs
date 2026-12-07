@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Windows.Forms;
 
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
@@ -8,11 +8,14 @@ namespace ElectroForge.Desktop
     internal static class Program
     {
         [STAThread]
-        private static void Main()
+        private static int Main(string[] args)
         {
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
+            if (args.Length == 2 && args[0] == "--ui-smoke")
+                return Workspace.RunUiSmokeApp(args[1]);
             Application.Run(new Workspace());
+            return 0;
         }
     }
 }

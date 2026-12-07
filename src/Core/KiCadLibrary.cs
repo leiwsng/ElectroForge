@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -15,7 +15,23 @@ namespace ElectroForge.Core
         [DataMember(Name = "datasheet", EmitDefaultValue = false)] public string Datasheet { get; internal set; }
         [DataMember(Name = "kind", EmitDefaultValue = false)] public string Kind { get; internal set; }
         [DataMember(Name = "drawing", EmitDefaultValue = false)] public ImportedSymbol Drawing { get; internal set; }
+        /// <summary>General preview of the original KiCad drawing, normalised to 96×96.
+        /// Available for symbols that have no two-terminal simulation mapping.</summary>
+        [IgnoreDataMember] public ImportedSymbol Preview { get; internal set; }
+        [IgnoreDataMember] public string SourceFile { get; internal set; }
         internal List<SymbolNode> Geometry { get; set; }
+
+        public bool HasSimulationModel { get { return Kind != null && Drawing != null; } }
+        public int PinCount { get { return Preview == null || Preview.PinNumbers == null ? 0 : Preview.PinNumbers.Length; } }
+        public string PinSummary
+        {
+            get
+            {
+                if (Preview == null || Preview.PinNumbers == null || Preview.PinNumbers.Length == 0) return "无引脚信息";
+                return Preview.PinNumbers.Length + " 端 · " + string.Join(" ", Preview.PinNumbers.Take(8)) +
+                    (Preview.PinNumbers.Length > 8 ? " …" : "");
+            }
+        }
 
         public KiCadLibrarySymbol WithModel(string kind)
         {
@@ -87,6 +103,7 @@ namespace ElectroForge.Core
                 throw new InvalidDataException("KiCad 符号库不存在或超过 32 MiB。");
             var library = path.Directory != null && path.Directory.Extension.Equals(".kicad_symdir", StringComparison.OrdinalIgnoreCase)
                 ? Path.GetFileNameWithoutExtension(path.Directory.Name) : Path.GetFileNameWithoutExtension(path.Name);
+            var sourceFile = path.FullName;
             var source = new Tokens(File.ReadAllText(file));
             var bodies = new Dictionary<string, List<SymbolNode>>(StringComparer.Ordinal);
             if (source.Next() != "(" || source.Next() != "kicad_symbol_lib")
@@ -99,7 +116,7 @@ namespace ElectroForge.Core
                 if (name == null || name == "(" || name == ")" || name.Any(char.IsControl))
                     throw new InvalidDataException("无效的 KiCad 符号名称。");
                 var id = library + ":" + name;
-                var symbol = new KiCadLibrarySymbol { Id = id, Kind = id.Length <= 240 ? Map(library, name) : null };
+                var symbol = new KiCadLibrarySymbol { Id = id, Kind = id.Length <= 240 ? Map(library, name) : null, SourceFile = sourceFile };
                 var body = new List<SymbolNode>();
                 for (var field = source.Next(); field != ")"; field = source.Next())
                 {
@@ -135,6 +152,7 @@ namespace ElectroForge.Core
                     if (parent == null)
                     {
                         entry.Geometry = body;
+                        entry.Preview = ImportedSymbol.Preview(body);
                         if (entry.Kind != null) entry.Drawing = ImportedSymbol.Read(body, entry.Kind);
                         break;
                     }
