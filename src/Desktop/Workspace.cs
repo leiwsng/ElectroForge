@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
@@ -11,30 +11,28 @@ namespace ElectroForge.Desktop
 {
     internal sealed partial class Workspace : Form
     {
-        internal static readonly Color Ink = Color.FromArgb(22, 37, 60);
-        internal static readonly Color Muted = Color.FromArgb(72, 91, 115);
-        internal static readonly Color Accent = Color.FromArgb(39, 91, 204);
-        internal static readonly Color Paper = Color.FromArgb(239, 244, 251);
-
-        private readonly TextBox name = new TextBox { AccessibleName = "工程名称", Dock = DockStyle.Fill };
+        private static readonly string[] AnalysisNames = { "直流工作点", "瞬态", "直流扫描", "交流扫频" };
+        private static readonly string[] AnalysisModes = { "op", "tran", "dc", "ac" };
+        private readonly UiTextBox name = new UiTextBox { AccessibleName = "工程名称", Dock = DockStyle.Fill };
         private readonly DataGridView circuit = MakeGrid();
-        private readonly ComboBox examples = Picker(Samples.Names);
-        private readonly ComboBox kinds = Picker(Circuit.Kinds.Select(Circuit.Label).ToArray());
-        private readonly ComboBox analysis = Picker("直流工作点", "瞬态", "直流扫描");
+        private readonly UiPicker examples = Picker(Samples.Names);
+        private readonly UiPicker kinds = Picker(Circuit.Kinds.Select(Circuit.Label).ToArray());
+        private readonly UiPicker analysis = Picker(AnalysisNames);
         private readonly NumericUpDown duration = TimeBox("仿真时长（毫秒）", 5);
         private readonly NumericUpDown interval = TimeBox("采样步长（毫秒）", 0.01M);
-        private readonly Label message = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(16, 0, 0, 0), AutoEllipsis = true };
+        private readonly HeaderBar header = new HeaderBar();
+        private readonly StatusStrip status = new StatusStrip { Hint = "F5 运行仿真 · Ctrl+S 保存 · Ctrl+K AI 助手" };
         private readonly SchematicEditor view = new SchematicEditor();
         private readonly Results results = new Results();
-        private readonly TabControl tabs = new TabControl { Dock = DockStyle.Fill };
+        private readonly UiTabs tabs = new UiTabs { Dock = DockStyle.Fill };
         private readonly FlowLayoutPanel actions = Toolbar();
         private readonly string solverPath = SpiceSolver.Find();
         private readonly PluginRegistry plugins = new PluginRegistry();
-        private readonly CheckBox live = new CheckBox { Text = "实时", AutoSize = true, Margin = new Padding(0, 6, 4, 0) };
+        private readonly UiCheck live = new UiCheck { Text = "实时", Switch = true, AutoSize = true, Margin = new Padding(2, 1, 8, 0) };
         private readonly Timer rerun = new Timer { Interval = 350 };
-        private readonly NumericUpDown light = new NumericUpDown { AccessibleName = "光照", Maximum = 10000000, Width = 91, Value = 300 };
-        private readonly NumericUpDown temp = new NumericUpDown { AccessibleName = "温度", Minimum = -100, Maximum = 250, DecimalPlaces = 1, Width = 75, Value = 27 };
-        private readonly TabPage modelTab = new TabPage("三维预览");
+        private readonly NumericUpDown light = new UiNumeric { AccessibleName = "光照", Maximum = 10000000, Width = 96, Height = 30, Margin = new Padding(0, 1, 6, 0), Value = 300 };
+        private readonly NumericUpDown temp = new UiNumeric { AccessibleName = "温度", Minimum = -100, Maximum = 250, DecimalPlaces = 1, Width = 82, Height = 30, Margin = new Padding(0, 1, 6, 0), Value = 27 };
+        private readonly TabPage modelTab = new TabPage("三维预览") { BackColor = Theme.Surface };
         private Preview3D modelView;
         private bool modelStale = true;
         private string solverExtension;
@@ -54,63 +52,109 @@ namespace ElectroForge.Desktop
             Text = "ElectroForge";
             AccessibleName = "ElectroForge 中文电路工作台";
             StartPosition = FormStartPosition.CenterScreen;
-            MinimumSize = new Size(1050, 650);
-            Size = new Size(1260, 805);
-            BackColor = Paper;
-            ForeColor = Ink;
-            Font = new Font("Microsoft YaHei UI", 9.5f);
+            AutoScaleDimensions = new SizeF(96, 96);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            MinimumSize = new Size(860, 575);
+            Size = new Size(1380, 900);
+            Load += delegate
+            {
+                var area = Screen.FromControl(this).WorkingArea;
+                MinimumSize = new Size(Math.Min(MinimumSize.Width, area.Width), Math.Min(MinimumSize.Height, area.Height));
+                Size = new Size(Math.Min(Width, area.Width), Math.Min(Height, area.Height));
+                Location = new Point(area.Left + (area.Width - Width) / 2, area.Top + (area.Height - Height) / 2);
+            };
+            BackColor = Theme.AppBg;
+            ForeColor = Theme.Ink;
+            Font = Theme.Body;
             KeyPreview = true;
 
-            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, BackColor = Paper };
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 39));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 49));
+            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, BackColor = Theme.AppBg };
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 37));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
             Controls.Add(root);
             root.Controls.Add(Header(), 0, 0);
 
-            actions.Padding = new Padding(13, 8, 0, 0);
+            actions.Padding = new Padding(12, 8, 12, 8);
+            undoButton = Button("撤销", "undo", delegate { UndoSchematic(); });
+            redoButton = Button("重做", "redo", delegate { RedoSchematic(); });
+            undoButton.AccessibleDescription = "Ctrl+Z";
+            redoButton.AccessibleDescription = "Ctrl+Y 或 Ctrl+Shift+Z";
+            tips.SetToolTip(undoButton, "撤销 (Ctrl+Z)");
+            tips.SetToolTip(redoButton, "重做 (Ctrl+Y / Ctrl+Shift+Z)");
+            var runButton = Button("运行仿真", "play", async delegate { await RunFromWorkbench(); }, true);
+            Action updateRunLabel = delegate
+            {
+                var instrument = activeInstrumentId == null || view.DisplayedProject == null ? null :
+                    FindInstrument(view.DisplayedProject, activeInstrumentId);
+                runButton.Text = tabs.SelectedIndex == 0 && instrument != null
+                    ? (instrument.IsScope || instrument.AcMode ? "运行瞬态" : "运行工作点") : "运行仿真";
+            };
+            tabs.SelectedIndexChanged += delegate { updateRunLabel(); };
+            InstrumentChanged += updateRunLabel;
             actions.Controls.AddRange(new Control[] {
-                Button("新建", delegate { Replace(Project.Create("未命名工程"), null); }),
-                Button("打开…", delegate { Open(); }),
-                Button("保存", delegate { Save(); }),
-                BarLabel("示例"), examples, Button("载入示例", delegate { OpenSample(); }),
-                BarLabel("分析"), analysis, Button("运行仿真", async delegate { await Run(true); }, true),
-                live, MakeToolsButton(), Button("AI 工程助手", delegate { ToggleAgent(); })
+                Button("新建", "new", delegate { Replace(Project.Create("未命名工程"), null); }),
+                Button("打开…", "open", delegate { Open(); }),
+                Button("保存", "save", delegate { Save(); }),
+                undoButton, redoButton,
+                Separator(),
+                BarLabel("示例"), examples, Button("载入示例", "folder", delegate { OpenSample(); }),
+                Separator(),
+                analysis, Button("仿真设置…", "settings", delegate { OpenSimulationSettings(); }),
+                runButton,
+                Button("示波器", "scope", delegate { BeginSchematicPlacement(SchematicEditor.ScopeItem); }),
+                Button("电压表", "op", delegate { BeginSchematicPlacement(SchematicEditor.VoltmeterItem); }),
+                Button("电流表", "op", delegate { BeginSchematicPlacement(SchematicEditor.AmmeterItem); }),
+                live, Separator(),
+                MakeToolsButton(), Button("AI 工程助手", "ai", delegate { ToggleAgent(); }, false, ButtonKind.Tinted)
             });
+            actions.Dock = DockStyle.Top;
+            actions.BackColor = Theme.Surface;
+            actions.WrapContents = true;
+            actions.AutoSize = true;
+            actions.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            root.SizeChanged += delegate
+            {
+                actions.MaximumSize = new Size(root.ClientSize.Width, 0);
+            };
             root.Controls.Add(actions, 0, 1);
 
-            var connections = new TabPage("原理图") { BackColor = Color.White, Padding = new Padding(0) };
+            var connections = new TabPage("原理图") { BackColor = Theme.Surface, Padding = new Padding(0) };
             connections.Controls.Add(view);
-            var simulationTab = new TabPage("仿真结果") { BackColor = Color.White };
+            var simulationTab = new TabPage("仿真结果") { BackColor = Theme.Surface };
             simulationTab.Controls.Add(results);
             tabs.TabPages.Add(connections);
             tabs.TabPages.Add(modelTab);
-            var properties = new TabPage("元件参数") { BackColor = Color.White };
+            var properties = new TabPage("元件参数") { BackColor = Theme.Surface };
             properties.Controls.Add(Editor());
             details.TabPages.Add(properties);
             details.TabPages.Add(simulationTab);
             details.TabPages.Add(CreateDiagnosisTab());
+            AddInstruments();
             tabs.SelectedIndexChanged += delegate
             {
+                if (tabs.SelectedTab != connections) view.CancelPlacement();
                 if (tabs.SelectedTab == modelTab) Refresh3D();
             };
             root.Controls.Add(Workbench(), 0, 2);
-            root.Controls.Add(message, 0, 3);
+            root.Controls.Add(status, 0, 3);
 
-            agentPanel.ReadProject = Snapshot;
+            agentPanel.ReadProject = () => Snapshot();
             agentPanel.Solver = ActiveSolver;
             agentPanel.ReadMeasurements = () => observations == null ? null : observations.ToList();
+            agentPanel.ReadModules = AgentModules;
             agentPanel.Revision = () => revision;
             agentPanel.Analysis = CurrentAnalysis;
             agentPanel.UseResult = ApplyAgentResult;
-            SetProject(Samples.Create(Samples.Divider), null);
+            SetProject(CreateWorkspaceSample(Samples.Divider), null);
             name.TextChanged += delegate { Changed(); RefreshExplorer(); };
-            circuit.CellEndEdit += delegate { Changed(); RefreshConnections(); };
+            circuit.CellBeginEdit += BeginPartHistory;
+            circuit.CellEndEdit += EndPartHistory;
             duration.ValueChanged += delegate { Changed(); };
             interval.ValueChanged += delegate { Changed(); };
-            light.ValueChanged += delegate { Changed(); };
-            temp.ValueChanged += delegate { Changed(); };
+            light.ValueChanged += delegate { Changed(); RefreshConnections(); };
+            temp.ValueChanged += delegate { Changed(); RefreshConnections(); };
             analysis.SelectedIndexChanged += delegate
             {
                 UpdateTiming();
@@ -119,12 +163,18 @@ namespace ElectroForge.Desktop
             live.CheckedChanged += delegate { if (live.Checked) ScheduleSimulation(); else rerun.Stop(); };
             rerun.Tick += async delegate
             {
-                if (running) return;
+                if (running || instrumentRunning) return;
                 rerun.Stop();
                 if (live.Checked) await Run(false);
             };
-            view.Wire += (from, to) => ChangeSchematic(() => Devices.Join(Snapshot(), from, to));
+            view.Wire += (from, to) => ChangeSchematic(() => SchematicConnections.Connect(Snapshot(), from, to));
+            view.CanvasMenu += BuildCanvasMenu;
             view.Disconnect += (id, terminal) => ChangeSchematic(() => Devices.Disconnect(Snapshot(), id, terminal));
+            view.RemoveWire += id => ChangeSchematic(() => SchematicConnections.RemoveWire(Snapshot(), id));
+            view.EditRoute += (id, points) => ChangeSchematic(() => SchematicConnections.SetRoute(Snapshot(), id, points));
+            view.BranchWire += (id, position, from) => ChangeSchematic(() => SchematicConnections.Branch(Snapshot(), id, position.X, position.Y, from));
+            view.RemoveItem += id => ChangeSchematic(() => SchematicConnections.RemoveItem(Snapshot(), id));
+            view.PlaceItem += PlaceSchematicItem;
             view.Mirror += id => ChangeSchematic(() =>
             {
                 var next = Snapshot();
@@ -132,20 +182,36 @@ namespace ElectroForge.Desktop
                 part.Mirrored = !LayoutItem.IsMirrored(part);
                 return next;
             });
-            view.Probe += async net =>
+            view.Rotate += id => ChangeSchematic(() =>
             {
-                if (Circuit.Net(net) == "0") { ShowMessage("网络 0 · 参考电压 0 V"); return; }
-                if (!results.Probe(net)) await Run(true);
-                if (results.Probe(net)) details.SelectedIndex = 1;
+                var next = Snapshot();
+                var part = next.Parts.Single(item => item.Id == id);
+                part.Rotation = (part.Rotation + 1) % 4;
+                return next;
+            });
+            view.Probe += async net => await Probe(result => SimulationProbes.Voltage(result, net));
+            view.SimulationSettings += () => OpenSimulationSettings();
+            view.ProbeDifference += async (positive, negative) =>
+                await Probe(result => SimulationProbes.Difference(result, positive, negative));
+            view.ProbeReference += net => ShowMessage("已选正端 " + net + " · 右键选参考端，或 Ctrl+Shift 点击参考端");
+            view.ProbeCurrent += async id =>
+            {
+                try
+                {
+                    var part = Devices.Expand(Snapshot()).SingleOrDefault(item => item.Id == id);
+                    if (part != null) await Probe(result => SimulationProbes.Current(result, part));
+                }
+                catch (InvalidDataException error) { ShowMessage(error.Message, true); }
             };
-            view.MovePart += MoveOnSchematic;
+            view.MoveItems += MoveOnSchematic;
             view.Edit += EditOnSchematic;
+            view.InspectDevice += InspectModule;
             FormClosed += delegate { rerun.Dispose(); };
-            FormClosing += delegate(object _, FormClosingEventArgs e) { if (running || agentPanel.Running || !CanReplace()) e.Cancel = true; };
+            FormClosing += delegate(object _, FormClosingEventArgs e) { if (running || instrumentRunning || agentPanel.Running || !CanReplace()) e.Cancel = true; };
             KeyDown += async delegate(object _, KeyEventArgs e)
             {
                 if (running) return;
-                if (e.KeyCode == Keys.F5) { e.SuppressKeyPress = true; await Run(true); }
+                if (e.KeyCode == Keys.F5) { e.SuppressKeyPress = true; await RunFromWorkbench(); }
                 else if (e.Control && e.KeyCode == Keys.S) { e.SuppressKeyPress = true; Save(); }
                 else if (e.Control && e.KeyCode == Keys.O) { e.SuppressKeyPress = true; Open(); }
                 else if (e.Control && e.KeyCode == Keys.K) { e.SuppressKeyPress = true; ToggleAgent(); }
@@ -154,29 +220,41 @@ namespace ElectroForge.Desktop
 
         private Control Header()
         {
-            var bar = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, BackColor = Ink };
-            var wordmark = new Label { Text = "ElectroForge", Left = 17, Top = 6, AutoSize = true, ForeColor = Color.White,
-                Font = new Font("Segoe UI", 15f, FontStyle.Bold) };
-            var description = new Label { Text = "电路工作台", Left = 150, Top = 11, AutoSize = true,
-                ForeColor = Color.FromArgb(157, 213, 202), Font = new Font("Microsoft YaHei UI", 9f) };
-            bar.Controls.AddRange(new Control[] { wordmark, description });
-            return bar;
+            header.SolverReady = solverPath != null;
+            return header;
+        }
+
+        private void RefreshChrome()
+        {
+            header.ProjectName = name.Text.Trim();
+            header.Dirty = dirty;
+            header.SolverReady = solverPath != null;
+            header.Invalidate();
+            status.SolverReady = solverPath != null;
+            status.Invalidate();
         }
 
         private Control Editor()
         {
             var panel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 3,
-                BackColor = Color.White, Padding = new Padding(10, 5, 10, 5), Margin = Padding.Empty };
-            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 35));
+                BackColor = Theme.Surface, Padding = new Padding(12, 8, 12, 8), Margin = Padding.Empty };
+            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
             panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 33));
+            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
             var tools = Toolbar();
             name.Dock = DockStyle.None;
-            name.Width = 210;
-            kinds.Width = 108;
+            name.Width = 214;
+            name.Height = 30;
+            name.Margin = new Padding(0, 1, 10, 0);
+            kinds.Width = 122;
+            tools.WrapContents = true;
+            tools.AutoSize = true;
+            tools.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            panel.RowStyles[0].SizeType = SizeType.AutoSize;
             tools.Controls.AddRange(new Control[] {
                 BarLabel("工程名称"), name,
-                kinds, Button("添加元件", delegate { AddPart(); }), Button("移除选中", delegate { RemovePart(); })
+                kinds, Button("添加元件", "plus", delegate { AddPart(); }), Button("放置 GND", delegate { AddGround(); }),
+                Button("移除选中", "trash", delegate { RemovePart(); })
             });
             panel.Controls.Add(tools, 0, 0);
 
@@ -189,31 +267,35 @@ namespace ElectroForge.Desktop
             circuit.Columns.Add(new DataGridViewTextBoxColumn { Name = "negative", HeaderText = "端子 −", FillWeight = 71, SortMode = DataGridViewColumnSortMode.NotSortable });
             circuit.Columns.Add(new DataGridViewTextBoxColumn { Name = "value", HeaderText = "数值", FillWeight = 83, SortMode = DataGridViewColumnSortMode.NotSortable });
             circuit.Columns.Add(new DataGridViewTextBoxColumn { Name = "unit", HeaderText = "单位", FillWeight = 43, ReadOnly = true, SortMode = DataGridViewColumnSortMode.NotSortable });
+            circuit.ShowCellToolTips = true;
+            circuit.CellFormatting += (sender, args) =>
+            {
+                if (args.RowIndex < 0 || (args.ColumnIndex != 2 && args.ColumnIndex != 3) ||
+                    (circuit.IsCurrentCellInEditMode && circuit.CurrentCellAddress == new Point(args.ColumnIndex, args.RowIndex))) return;
+                var cell = circuit.Rows[args.RowIndex].Cells[args.ColumnIndex];
+                if (cell.ToolTipText.Length == 0 || !(cell.Tag is string)) return;
+                args.Value = cell.Tag;
+                args.FormattingApplied = true;
+            };
             panel.Controls.Add(circuit, 0, 1);
 
+            var strip = new Panel { Dock = DockStyle.Fill, BackColor = Theme.SurfaceAlt, Margin = Padding.Empty };
+            strip.Paint += delegate(object sender, PaintEventArgs e)
+            {
+                using (var pen = new Pen(Theme.Border)) e.Graphics.DrawLine(pen, 0, 0, strip.Width, 0);
+            };
             var timings = Toolbar();
+            timings.Padding = new Padding(10, 7, 0, 0);
             timings.Controls.AddRange(new Control[] { BarLabel("时长 (ms)"), duration, BarLabel("步长 (ms)"), interval,
                 BarLabel("光照 (lx)"), light, BarLabel("温度 (°C)"), temp });
-            panel.Controls.Add(timings, 0, 2);
+            strip.Controls.Add(timings);
+            panel.Controls.Add(strip, 0, 2);
             return panel;
         }
 
         internal static DataGridView MakeGrid()
         {
-            var grid = new DataGridView {
-                Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, BackgroundColor = Color.White,
-                GridColor = Color.FromArgb(224, 232, 231), RowHeadersVisible = false, AllowUserToAddRows = false,
-                AllowUserToDeleteRows = false, AllowUserToResizeRows = false, MultiSelect = false,
-                AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill, SelectionMode = DataGridViewSelectionMode.CellSelect,
-                EnableHeadersVisualStyles = false
-            };
-            grid.ColumnHeadersDefaultCellStyle.BackColor = Paper;
-            grid.ColumnHeadersDefaultCellStyle.ForeColor = Ink;
-            grid.DefaultCellStyle.ForeColor = Ink;
-            grid.DefaultCellStyle.SelectionBackColor = Color.FromArgb(211, 227, 252);
-            grid.DefaultCellStyle.SelectionForeColor = Ink;
-            grid.RowTemplate.Height = 30;
-            return grid;
+            return Theme.Grid();
         }
 
         internal static FlowLayoutPanel Toolbar()
@@ -221,40 +303,52 @@ namespace ElectroForge.Desktop
             return new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty };
         }
 
-        internal static Button Button(string text, EventHandler handler, bool primary = false)
+        internal static UiButton Button(string text, EventHandler handler, bool primary = false)
         {
-            var button = new Button { Text = text, AutoSize = true, Height = 31, MinimumSize = new Size(55, 31),
-                Padding = new Padding(6, 0, 6, 0), FlatStyle = FlatStyle.Flat, BackColor = primary ? Accent : Color.White,
-                ForeColor = primary ? Color.White : Ink, Margin = new Padding(0, 0, 7, 0) };
-            button.FlatAppearance.BorderColor = primary ? Accent : Color.FromArgb(206, 218, 234);
-            button.FlatAppearance.MouseOverBackColor = primary ? Color.FromArgb(32, 74, 175) : Color.FromArgb(224, 236, 252);
-            button.Cursor = Cursors.Hand;
-            button.EnabledChanged += delegate
-            {
-                button.BackColor = !button.Enabled ? Paper : primary ? Accent : Color.White;
-                button.ForeColor = !button.Enabled ? Muted : primary ? Color.White : Ink;
-            };
+            return Button(text, null, handler, primary, ButtonKind.Normal);
+        }
+
+        internal static UiButton Button(string text, string icon, EventHandler handler, bool primary = false)
+        {
+            return Button(text, icon, handler, primary, ButtonKind.Normal);
+        }
+
+        internal static UiButton Button(string text, string icon, EventHandler handler, bool primary, ButtonKind kind)
+        {
+            var button = new UiButton { Text = text, Icon = icon, Kind = primary ? ButtonKind.Primary : kind,
+                AutoSize = true, Margin = new Padding(0, 0, 7, 0) };
             button.Click += handler;
             return button;
         }
 
-        internal static Label BarLabel(string text)
+        internal static Control Separator()
         {
-            return new Label { Text = text, AutoSize = true, Margin = new Padding(7, 5, 6, 0), ForeColor = Muted };
+            return new Panel { Width = 1, Height = 22, BackColor = Theme.Border, Margin = new Padding(3, 5, 10, 0) };
         }
 
-        internal static ComboBox Picker(params string[] items)
+        internal static Label BarLabel(string text)
         {
-            var picker = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 123, Margin = new Padding(0, 2, 8, 0) };
+            return new Label { Text = text, AutoSize = true, Margin = new Padding(3, 8, 6, 0), ForeColor = Theme.Muted, Font = Theme.Small };
+        }
+
+        internal static UiPicker Picker(params string[] items)
+        {
+            var picker = new UiPicker { Width = 132, Margin = new Padding(0, 1, 8, 0) };
             picker.Items.AddRange(items);
+            picker.DropDown += delegate
+            {
+                var textWidth = picker.Items.Cast<object>().Select(item =>
+                    Theme.Measure(picker.GetItemText(item), picker.Font).Width).DefaultIfEmpty().Max();
+                picker.DropDownWidth = Math.Max(picker.Width, textWidth + 20 + SystemInformation.VerticalScrollBarWidth);
+            };
             if (items.Length > 0) picker.SelectedIndex = 0;
             return picker;
         }
 
         private static NumericUpDown TimeBox(string label, decimal value)
         {
-            return new NumericUpDown { AccessibleName = label, Minimum = 0.000001M, Maximum = 1000000,
-                DecimalPlaces = 6, Increment = 0.001M, Value = value, Width = 99, Margin = new Padding(0, 2, 5, 0) };
+            return new UiNumeric { AccessibleName = label, Minimum = 0.000001M, Maximum = 1000000,
+                DecimalPlaces = 6, Increment = 0.001M, Value = value, Width = 104, Height = 30, Margin = new Padding(0, 1, 6, 0) };
         }
 
         private void UpdateTiming()
@@ -265,14 +359,17 @@ namespace ElectroForge.Desktop
         private void Changed()
         {
             if (loading) return;
+            if (!schematicHistoryChange) ClearSchematicHistory();
             dirty = true;
             revision++;
             UpdateAgentActions();
             modelStale = true;
             Text = "ElectroForge · " + name.Text.Trim() + " *";
             results.ShowResult(null);
+            InvalidateInstruments();
             clearDiagnosis();
             ScheduleSimulation();
+            RefreshChrome();
         }
 
         private void ScheduleSimulation()
@@ -284,12 +381,15 @@ namespace ElectroForge.Desktop
 
         private void ShowMessage(string text, bool error = false)
         {
-            message.ForeColor = error ? Color.FromArgb(158, 46, 44) : Muted;
-            message.Text = text.Replace('\r', ' ').Replace('\n', ' ');
+            status.Message = text.Replace('\r', ' ').Replace('\n', ' ');
+            status.Error = error;
+            status.Invalidate();
         }
 
         private void SetProject(Project next, string openedPath)
         {
+            view.CancelPlacement();
+            ClearSchematicHistory();
             loading = true;
             try
             {
@@ -307,16 +407,21 @@ namespace ElectroForge.Desktop
                 var environment = next.Environment ?? Conditions.Default();
                 light.Value = (decimal)environment.Lux;
                 temp.Value = (decimal)environment.TempC;
-                analysis.SelectedIndex = next.PreferredAnalysis == "dc" ? 2 : next.PreferredAnalysis == "tran" ||
-                    (next.PreferredAnalysis == null && Devices.Expand(next).Any(p => p.Kind == Circuit.Pulse)) ? 1 : 0;
+                analysis.SelectedIndex = next.PreferredAnalysis == null
+                    ? (Devices.Expand(next).Any(p => Circuit.IsTimeSource(p.Kind)) ? 1 : 0)
+                    : Math.Max(0, Array.IndexOf(AnalysisModes, next.PreferredAnalysis));
                 UpdateTiming();
                 dirty = false;
                 Text = "ElectroForge · " + next.Name;
+                RefreshChrome();
+                InvalidateInstruments(true);
                 view.Project = next;
+                UpdateTerminalCells(next);
                 results.ShowResult(null);
                 RestoreMeasurement();
                 tabs.SelectedIndex = 0;
                 details.SelectedIndex = 0;
+                view.FitAll();
                 RefreshExplorer();
                 ShowMessage(solverPath != null ? "本机求解器已就绪 · F5 运行仿真" : "未找到 ngspice · 请检查软件旁的 solver 文件夹", solverPath == null);
             }
@@ -333,14 +438,24 @@ namespace ElectroForge.Desktop
 
         private static string Cell(DataGridViewRow row, int column) { return Convert.ToString(row.Cells[column].Value).Trim(); }
 
-        private Project Snapshot()
+        private Project Snapshot(bool validate = true)
         {
             if (!circuit.EndEdit()) throw new InvalidDataException("请先结束当前单元格编辑。");
+            return ReadProject(validate);
+        }
+
+        private Project ReadProject(bool validate)
+        {
             var snapshot = Project.Create(name.Text.Trim());
             snapshot.Id = project.Id;
             snapshot.Devices = project.Devices;
             snapshot.References = project.References;
+            snapshot.Wires = project.Wires;
+            snapshot.Grounds = project.Grounds;
+            snapshot.Junctions = project.Junctions;
+            snapshot.Oscilloscopes = project.Oscilloscopes;
             snapshot.Sweep = project.Sweep;
+            snapshot.AcSweep = project.AcSweep;
             snapshot.PreferredAnalysis = CurrentAnalysis();
             snapshot.Environment = new Conditions { Lux = (double)light.Value, TempC = (double)temp.Value };
             snapshot.Stop = (double)(duration.Value / 1000);
@@ -353,32 +468,94 @@ namespace ElectroForge.Desktop
                     throw new InvalidDataException(Cell(row, 0) + " 的数值需要使用十进制或科学计数法，例如 1000 或 1e-6。");
                 snapshot.Parts.Add(new Part { Id = source.Id, Kind = source.Kind, Designator = Cell(row, 0),
                     Positive = Circuit.Net(Cell(row, 2)), Negative = Circuit.Net(Cell(row, 3)), Value = value,
-                    X = source.X, Y = source.Y, Mirrored = source.Mirrored });
+                    X = source.X, Y = source.Y, Mirrored = source.Mirrored, Rotation = source.Rotation, LibrarySymbol = source.LibrarySymbol,
+                    PhaseDegrees = source.PhaseDegrees, FrequencyHz = source.FrequencyHz,
+                    ControlPositive = source.ControlPositive, ControlNegative = source.ControlNegative,
+                    ImportedSymbol = source.ImportedSymbol });
             }
-            Circuit.Validate(snapshot, false);
-            return snapshot;
+            if (validate) Circuit.Validate(snapshot, false);
+            return ProjectStore.Copy(snapshot);
         }
 
         private void RefreshConnections()
         {
-            try { view.Project = Snapshot(); }
-            catch (InvalidDataException error) { ShowMessage(error.Message, true); }
-        }
-
-        private void AddPart()
-        {
             try
             {
                 var next = Snapshot();
-                var kind = Circuit.Kinds[kinds.SelectedIndex];
-                var value = Circuit.DefaultValue(kind);
-                if (next.Parts.Count >= 100) throw new InvalidDataException("本预览版每个工程支持最多 100 个元件。");
-                var part = next.Add(kind, "n_" + Guid.NewGuid().ToString("N").Substring(0, 8), "0", value);
-                AddRow(part);
-                circuit.CurrentCell = circuit.Rows[circuit.Rows.Count - 1].Cells[2];
-                Changed();
-                view.Project = next;
-                circuit.Focus();
+                RefreshConnections(next);
+            }
+            catch (InvalidDataException error) { ShowMessage(error.Message, true); }
+        }
+
+        private void RefreshConnections(Project next)
+        {
+            view.Project = next;
+            UpdateTerminalCells(next);
+        }
+
+        private void UpdateTerminalCells(Project next)
+        {
+            var nets = SchematicConnections.Resolve(next);
+            var counts = nets.Values.GroupBy(net => net).ToDictionary(group => group.Key, group => group.Count());
+            foreach (DataGridViewRow row in circuit.Rows)
+                for (var index = 0; index < 2; index++)
+                {
+                    var cell = row.Cells[2 + index];
+                    var raw = Cell(row, 2 + index);
+                    var resolved = nets[new SchematicTerminal(((Part)row.Tag).Id, index)];
+                    cell.Tag = counts[resolved] == 1 && resolved.StartsWith("n_", StringComparison.Ordinal) ? "未接" : resolved;
+                    cell.ToolTipText = "端子标签 " + raw + " · 实际网络 " + resolved + " · F2 编辑标签";
+                }
+            circuit.Invalidate();
+        }
+
+        private void AddPart() { BeginSchematicPlacement(Circuit.Kinds[kinds.SelectedIndex]); }
+        private void AddGround() { BeginSchematicPlacement(SchematicEditor.GroundItem); }
+
+        private void BeginSchematicPlacement(string kind, KiCadLibrarySymbol symbol = null)
+        {
+            if (running || instrumentRunning) return;
+            var drawingSymbol = symbol ?? DefaultSchematicSymbol(kind);
+            tabs.SelectedIndex = 0;
+            view.BeginPlacement(kind, drawingSymbol == null ? null : drawingSymbol.Drawing,
+                point => AddSchematicItem(kind, point, symbol));
+        }
+
+        private void PlaceSchematicItem(string kind, PointF position)
+        {
+            KiCadLibrarySymbol symbol;
+            if (librarySymbols.TryGetValue(kind, out symbol)) AddSchematicItem(symbol.Kind, position, symbol);
+            else AddSchematicItem(kind, position);
+        }
+
+        private void AddSchematicItem(string kind, PointF position, KiCadLibrarySymbol symbol = null)
+        {
+            if (running || instrumentRunning) return;
+            try
+            {
+                var next = Snapshot();
+                string id;
+                if (SchematicEditor.IsInstrumentItem(kind))
+                {
+                    var instrument = SchematicConnections.PlaceInstrument(next, SchematicEditor.InstrumentKind(kind), position.X, position.Y);
+                    id = instrument.Id;
+                }
+                else if (kind == SchematicEditor.GroundItem) id = SchematicConnections.PlaceGround(next, position.X, position.Y).Id;
+                else
+                {
+                    var part = symbol == null ? next.AddUnconnected(kind, Circuit.DefaultValue(kind)) : symbol.Place(next);
+                    if (symbol == null) UseStandardSymbol(part);
+                    part.X = position.X;
+                    part.Y = position.Y;
+                    id = part.Id;
+                }
+                ApplySchematic(next);
+                tabs.SelectedIndex = 0;
+                view.SelectItem(id);
+                if (kind == SchematicEditor.GroundItem) ShowMessage("已放置 GND · 请将要设为参考地的端子接到接地符号");
+                else if (SchematicEditor.IsInstrumentItem(kind)) ShowMessage("已放置" + SchematicInstrument.Label(SchematicEditor.InstrumentKind(kind)) +
+                    " · 用普通导线连接端子，双击打开独立面板");
+                else ShowMessage("已放置" + Circuit.Label(kind) + " · 点击端子开始接线");
             }
             catch (Exception error) { ShowMessage(error.Message, true); }
         }
@@ -386,9 +563,8 @@ namespace ElectroForge.Desktop
         private void RemovePart()
         {
             if (circuit.CurrentRow == null) return;
-            circuit.Rows.RemoveAt(circuit.CurrentRow.Index);
-            Changed();
-            RefreshConnections();
+            var id = ((Part)circuit.CurrentRow.Tag).Id;
+            ChangeSchematic(() => SchematicConnections.RemoveItem(Snapshot(), id));
         }
 
         private bool CanReplace()
@@ -420,7 +596,7 @@ namespace ElectroForge.Desktop
                 selected == Samples.Fault ? "fault.efproj" : null;
             try
             {
-                if (fileName == null) { Replace(Samples.Create(selected), null); return; }
+                if (fileName == null) { Replace(CreateWorkspaceSample(selected), null); return; }
                 var file = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "examples", fileName);
                 var sample = ProjectStore.Load(file);
                 ResolveAssets(sample.References, file);
@@ -465,15 +641,25 @@ namespace ElectroForge.Desktop
                 path = destination;
                 dirty = false;
                 Text = "ElectroForge · " + next.Name;
+                RefreshChrome();
                 ShowMessage("已保存 · " + Path.GetFileName(destination));
                 return true;
             }
             catch (Exception error) { ShowMessage("保存失败 · " + error.Message, true); return false; }
         }
 
+        private async Task RunFromWorkbench()
+        {
+            InstrumentWindow window;
+            var instrumentFocused = tabs.SelectedIndex == 0 && activeInstrumentId != null &&
+                instrumentWindows.TryGetValue(activeInstrumentId, out window) && window.Form.ContainsFocus;
+            if (instrumentFocused) await RunInstrument(activeInstrumentId);
+            else await Run(true);
+        }
+
         private async Task Run(bool manual)
         {
-            if (running) return;
+            if (running || instrumentRunning) return;
             var currentRevision = revision;
             try
             {
@@ -491,8 +677,11 @@ namespace ElectroForge.Desktop
                 }
                 var solved = await Task.Run(() => solver.Run(next, mode));
                 if (revision != currentRevision || (!manual && !live.Checked)) return;
-                results.ShowResult(solved);
-                if (manual) details.SelectedIndex = 1;
+                ShowSimulation(solved, next);
+                if (manual)
+                {
+                    ShowDetails(1);
+                }
                 var output = solved.Analysis == "op" ? solved.Signals.FirstOrDefault(signal => signal.Name == "v(out)" || signal.Name == "v(fan)") : null;
                 var brief = output == null ? "" : " · " + output.Name + " = " + output.Values[0].ToString("G5") + " " + output.Unit;
                 ShowMessage((manual ? "仿真完成" : "实时仿真已更新") + " · " + solved.ElapsedMilliseconds + " ms" + brief +
@@ -508,7 +697,7 @@ namespace ElectroForge.Desktop
             }
         }
 
-        private string CurrentAnalysis() { return analysis.SelectedIndex == 1 ? "tran" : analysis.SelectedIndex == 2 ? "dc" : "op"; }
+        private string CurrentAnalysis() { return AnalysisModes[Math.Max(0, analysis.SelectedIndex)]; }
 
         private void UpdateAgentActions()
         {
@@ -525,16 +714,18 @@ namespace ElectroForge.Desktop
                 Changed();
                 ShowMessage("AI 草稿已应用 · Ctrl+S 保存工程");
             }
-            if (run.Simulation != null)
+            if (run.Simulation != null && (run.SimulationConditions == null ||
+                ((double)temp.Value == run.SimulationConditions.TempC && (double)light.Value == run.SimulationConditions.Lux)))
             {
-                analysis.SelectedIndex = run.Simulation.Analysis == "tran" ? 1 : run.Simulation.Analysis == "dc" ? 2 : 0;
-                results.ShowResult(run.Simulation);
-                details.SelectedIndex = 1;
+                analysis.SelectedIndex = Math.Max(0, Array.IndexOf(AnalysisModes, run.Simulation.Analysis));
+                ShowSimulation(run.Simulation, Snapshot());
+                ShowDetails(1);
                 if (run.Draft == null) ShowMessage("AI 仿真已完成 · " + run.Simulation.ElapsedMilliseconds + " ms");
             }
             if (run.Draft != null) agentAppliedRevision = revision;
-            if (run.Diagnosis != null) { showDiagnosis(run.Diagnosis); details.SelectedIndex = 2; }
+            if (run.Diagnosis != null) { showDiagnosis(run.Diagnosis); ShowDetails(2); }
             UpdateAgentActions();
+            if (run.OpenMechanicalPlayback) OpenMotorPlayback(run);
         }
 
         private void UndoAgent()

@@ -1,0 +1,261 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Runtime.Serialization;
+using System.Text;
+
+namespace ElectroForge.Core
+{
+    [DataContract]
+    public sealed class SignalSummaryRow
+    {
+        [DataMember(Name = "name")] public string Name { get; internal set; }
+        [DataMember(Name = "unit")] public string Unit { get; internal set; }
+        [DataMember(Name = "value")] public double? Value { get; internal set; }
+        [DataMember(Name = "rms", EmitDefaultValue = false)] public double? Rms { get; internal set; }
+        [DataMember(Name = "peakToPeak", EmitDefaultValue = false)] public double? PeakToPeak { get; internal set; }
+        [DataMember(Name = "mean", EmitDefaultValue = false)] public double? Mean { get; internal set; }
+        [DataMember(Name = "frequencyHz", EmitDefaultValue = false)] public double? FrequencyHz { get; internal set; }
+        [DataMember(Name = "min", EmitDefaultValue = false)] public double? Min { get; internal set; }
+        [DataMember(Name = "max", EmitDefaultValue = false)] public double? Max { get; internal set; }
+    }
+
+    [DataContract]
+    public sealed class LabReportData
+    {
+        [DataMember(Name = "projectName")] public string ProjectName { get; internal set; }
+        [DataMember(Name = "projectId")] public string ProjectId { get; internal set; }
+        [DataMember(Name = "analysis")] public string Analysis { get; internal set; }
+        [DataMember(Name = "solver")] public string Solver { get; internal set; }
+        [DataMember(Name = "elapsedMilliseconds")] public long ElapsedMilliseconds { get; internal set; }
+        [DataMember(Name = "generatedUtc")] public string GeneratedUtc { get; internal set; }
+        [DataMember(Name = "partCount")] public int PartCount { get; internal set; }
+        [DataMember(Name = "ercIssues")] public List<ElectricalIssue> ErcIssues { get; internal set; }
+        [DataMember(Name = "signals")] public List<SignalSummaryRow> Signals { get; internal set; }
+        [DataMember(Name = "dcPower", EmitDefaultValue = false)] public PowerReport DcPower { get; internal set; }
+        [DataMember(Name = "acPower", EmitDefaultValue = false)] public AcPowerReport AcPower { get; internal set; }
+        [DataMember(Name = "courseVerification", EmitDefaultValue = false)] public CourseVerificationReport CourseVerification { get; internal set; }
+        [DataMember(Name = "modelNotes")] public List<string> ModelNotes { get; internal set; }
+        [DataMember(Name = "warnings")] public List<string> Warnings { get; internal set; }
+        [DataMember(Name = "markdown")] public string Markdown { get; internal set; }
+    }
+
+    /// <summary>
+    /// Generates a structured, real-solver-backed Chinese engineering lab report (Markdown + JSON)
+    /// containing schematic BOM, simulation settings, ERC status, signal statistics, DC/AC power,
+    /// and theoretical-vs-simulated error comparison when applicable.
+    /// </summary>
+    public static class LabReport
+    {
+        public static LabReportData Generate(Project project, ISolver solver, string analysis = null, string courseKey = null)
+        {
+            Circuit.Validate(project, true);
+            var parts = Devices.Expand(project);
+            var mode = analysis ?? project.PreferredAnalysis ??
+                (parts.Any(part => Circuit.IsTimeSource(part.Kind)) ? "tran" : "op");
+            var sim = solver.Run(project, mode);
+            var erc = ElectricalRules.Check(project);
+            var rows = new List<SignalSummaryRow>();
+            foreach (var signal in sim.Signals ?? new List<Signal>())
+            {
+                if (signal == null || signal.Values == null || signal.Values.Count == 0) continue;
+                if (mode == "op")
+                {
+                    rows.Add(new SignalSummaryRow { Name = signal.Name, Unit = signal.Unit, Value = signal.Values[0] });
+                }
+                else if (mode == "tran" && sim.Time != null && sim.Time.Count == signal.Values.Count)
+                {
+                    var stats = SignalMetrics.AnalyzeLastPeriods(sim.Time, signal);
+                    rows.Add(new SignalSummaryRow
+                    {
+                        Name = signal.Name,
+                        Unit = signal.Unit,
+                        Value = signal.Values[signal.Values.Count - 1],
+                        Rms = FiniteOrNull(stats.Rms),
+                        PeakToPeak = FiniteOrNull(stats.PeakToPeak),
+                        Mean = FiniteOrNull(stats.Mean),
+                        FrequencyHz = FiniteOrNull(stats.FrequencyHz),
+                        Min = FiniteOrNull(stats.Minimum),
+                        Max = FiniteOrNull(stats.Maximum)
+                    });
+                }
+                else
+                {
+                    rows.Add(new SignalSummaryRow
+                    {
+                        Name = signal.Name,
+                        Unit = signal.Unit,
+                        Value = signal.Values[0],
+                        Min = FiniteOrNull(signal.Values.Min()),
+                        Max = FiniteOrNull(signal.Values.Max())
+                    });
+                }
+            }
+
+            PowerReport dcPower = null;
+            AcPowerReport acPower = null;
+            if (mode == "op") dcPower = PowerReport.Calculate(project, solver);
+            else if (mode == "tran" && parts.Any(part => part.Kind == Circuit.Sine))
+                acPower = PowerReport.CalculateAc(project, solver);
+
+            CourseVerificationReport course = null;
+            if (!string.IsNullOrWhiteSpace(courseKey))
+                course = CourseCases.Verify(courseKey, solver);
+            else
+            {
+                var matched = CourseCases.All.FirstOrDefault(item => string.Equals(item.Title, project.Name, StringComparison.Ordinal));
+                if (matched != null) course = CourseCases.Verify(matched.Key, solver);
+            }
+
+            var report = new LabReportData
+            {
+                ProjectName = project.Name,
+                ProjectId = project.Id,
+                Analysis = mode,
+                Solver = sim.Solver,
+                ElapsedMilliseconds = sim.ElapsedMilliseconds,
+                GeneratedUtc = DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ssZ", CultureInfo.InvariantCulture),
+                PartCount = parts.Count,
+                ErcIssues = erc,
+                Signals = rows,
+                DcPower = dcPower,
+                AcPower = acPower,
+                CourseVerification = course,
+                ModelNotes = sim.ModelNotes ?? new List<string>(),
+                Warnings = sim.Warnings ?? new List<string>()
+            };
+            report.Markdown = FormatMarkdown(project, parts, report);
+            return report;
+        }
+
+        private static string FormatMarkdown(Project project, List<Part> parts, LabReportData report)
+        {
+            var sb = new StringBuilder();
+            var env = project.Environment ?? Conditions.Default();
+            sb.AppendLine("# ElectroForge 电路仿真实验报告：" + project.Name);
+            sb.AppendLine();
+            sb.AppendLine("## 1. 仿真参数与环境记录");
+            sb.AppendLine();
+            sb.AppendLine("| 项目 | 数值 |");
+            sb.AppendLine("| --- | --- |");
+            sb.AppendLine("| 工程 ID | `" + project.Id + "` |");
+            sb.AppendLine("| 分析模式 | `" + report.Analysis + "` |");
+            sb.AppendLine("| 真实求解器 | `" + report.Solver + "`（耗时 " + report.ElapsedMilliseconds + " ms） |");
+            sb.AppendLine("| 环境条件 | 温度 " + Num(env.TempC) + " °C，光照 " + Num(env.Lux) + " lx |");
+            if (report.Analysis == "tran")
+                sb.AppendLine("| 瞬态参数 | 时长 " + Num(project.Stop * 1000) + " ms，步长 " + Num(project.Step * 1000) + " ms |");
+            else if (report.Analysis == "ac" && project.AcSweep != null)
+                sb.AppendLine("| 交流扫描 | " + project.AcSweep.Spacing + "，" + project.AcSweep.Points + " 点，" + Num(project.AcSweep.StartHz) + " Hz – " + Num(project.AcSweep.StopHz) + " Hz |");
+            sb.AppendLine("| 电气规则检查 (ERC) | " + (report.ErcIssues.Count == 0 ? "通过（0 项异常）" : report.ErcIssues.Count + " 项提示") + " |");
+            sb.AppendLine("| 生成时间 (UTC) | " + report.GeneratedUtc + " |");
+            sb.AppendLine();
+
+            sb.AppendLine("## 2. 元件参数与连接表");
+            sb.AppendLine();
+            sb.AppendLine("| 位号 | 元件类型 | 参数值 | 正端网络 | 负端网络 |");
+            sb.AppendLine("| --- | --- | --- | --- | --- |");
+            foreach (var part in parts)
+            {
+                var param = Num(part.Value) + " " + Circuit.Unit(part.Kind);
+                if (part.Kind == Circuit.Sine)
+                    param += "（" + Num(part.EffectiveFrequencyHz) + " Hz，∠" + Num(part.PhaseDegrees) + "°，" + Num(Math.Abs(part.Value) / Math.Sqrt(2)) + " Vrms）";
+                sb.AppendLine("| " + part.Designator + " | " + Circuit.Label(part.Kind) + " | " + param + " | `" + part.Positive + "` | `" + part.Negative + "` |");
+            }
+            sb.AppendLine();
+
+            sb.AppendLine("## 3. 真实求解测量数据");
+            sb.AppendLine();
+            if (report.Analysis == "op")
+            {
+                sb.AppendLine("| 信号 | 直流稳态值 | 单位 |");
+                sb.AppendLine("| --- | --- | --- |");
+                foreach (var s in report.Signals)
+                    sb.AppendLine("| `" + s.Name + "` | " + Num(s.Value) + " | " + s.Unit + " |");
+            }
+            else if (report.Analysis == "tran")
+            {
+                sb.AppendLine("| 信号 | 单位 | 有效值 (RMS) | 峰峰值 | 平均值 | 频率 (Hz) | 终值 |");
+                sb.AppendLine("| --- | --- | --- | --- | --- | --- | --- |");
+                foreach (var s in report.Signals)
+                    sb.AppendLine("| `" + s.Name + "` | " + s.Unit + " | " + Num(s.Rms) + " | " + Num(s.PeakToPeak) + " | " + Num(s.Mean) + " | " + Num(s.FrequencyHz) + " | " + Num(s.Value) + " |");
+            }
+            else
+            {
+                sb.AppendLine("| 信号 | 单位 | 最小值 | 最大值 |");
+                sb.AppendLine("| --- | --- | --- | --- |");
+                foreach (var s in report.Signals)
+                    sb.AppendLine("| `" + s.Name + "` | " + s.Unit + " | " + Num(s.Min) + " | " + Num(s.Max) + " |");
+            }
+            sb.AppendLine();
+
+            if (report.DcPower != null)
+            {
+                sb.AppendLine("## 4. 直流功率分析");
+                sb.AppendLine();
+                sb.AppendLine("总吸收功率：" + Num(report.DcPower.AbsorbedWatts) + " W；总输出功率：" + Num(report.DcPower.SuppliedWatts) + " W。");
+                sb.AppendLine();
+                sb.AppendLine("| 位号 | 压差 (V) | 支路电流 (A) | 功率 (W) |");
+                sb.AppendLine("| --- | --- | --- | --- |");
+                foreach (var b in report.DcPower.Branches)
+                    sb.AppendLine("| " + b.Part + " | " + Num(b.Volts) + " | " + Num(b.Amps) + " | " + Num(b.Watts) + " |");
+                sb.AppendLine();
+            }
+
+            if (report.AcPower != null)
+            {
+                sb.AppendLine("## 4. 交流稳态功率、功率因数与相量");
+                sb.AppendLine();
+                sb.AppendLine("基波频率：" + Num(report.AcPower.FrequencyHz) + " Hz；总吸收有功功率：" + Num(report.AcPower.AbsorbedActiveWatts) +
+                    " W；电源输出有功功率：" + Num(report.AcPower.SuppliedActiveWatts) + " W。");
+                sb.AppendLine();
+                sb.AppendLine("| 位号 | Urms (V) | ∠U (°) | Irms (A) | ∠I (°) | P (W) | Q (var) | S (VA) | 功率因数 | φ (°) | 性质 |");
+                sb.AppendLine("| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |");
+                foreach (var b in report.AcPower.Branches)
+                    sb.AppendLine("| " + b.Part + " | " + Num(b.VoltageRms) + " | " + Num(b.VoltagePhaseDegrees) + " | " +
+                        Num(b.CurrentRms) + " | " + Num(b.CurrentPhaseDegrees) + " | " +
+                        Num(b.ActiveWatts) + " | " + Num(b.ReactiveVar) + " | " + Num(b.ApparentVA) + " | " +
+                        Num(b.PowerFactor) + " | " + Num(b.PhaseDegrees) + " | " + (b.Nature ?? "—") + " |");
+                sb.AppendLine();
+            }
+
+            if (report.CourseVerification != null)
+            {
+                sb.AppendLine("## 5. 理论计算与真实仿真误差对照");
+                sb.AppendLine();
+                sb.AppendLine("| 验收指标 | 理论公式 | 理论值 | 实测值 | 相对误差 | 结论 |");
+                sb.AppendLine("| --- | --- | --- | --- | --- | --- |");
+                foreach (var c in report.CourseVerification.Checks)
+                {
+                    var unit = string.IsNullOrEmpty(c.Unit) ? "" : " " + c.Unit;
+                    var err = c.RelativeErrorPercent.HasValue
+                        ? c.RelativeErrorPercent.Value.ToString("0.000", CultureInfo.InvariantCulture) + "%"
+                        : "Δ=" + Num(c.AbsoluteError);
+                    sb.AppendLine("| " + c.Metric + " | `" + c.Formula + "` | " + Num(c.Expected) + unit + " | " + Num(c.Actual) + unit + " | " + err + " | " + (c.Passed ? "通过" : "超差") + " |");
+                }
+                sb.AppendLine();
+            }
+
+            if (report.ModelNotes.Count > 0 || report.Warnings.Count > 0)
+            {
+                sb.AppendLine("## 模型边界与求解器提示");
+                sb.AppendLine();
+                foreach (var note in report.ModelNotes) sb.AppendLine("- " + note);
+                foreach (var warn in report.Warnings) sb.AppendLine("- [ngspice] " + warn);
+                sb.AppendLine();
+            }
+            return sb.ToString();
+        }
+
+        private static double? FiniteOrNull(double value)
+        {
+            return Circuit.Finite(value) ? (double?)value : null;
+        }
+
+        private static string Num(double? value)
+        {
+            return value.HasValue && Circuit.Finite(value.Value) ? value.Value.ToString("G6", CultureInfo.InvariantCulture) : "—";
+        }
+    }
+}

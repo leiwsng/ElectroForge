@@ -1,4 +1,4 @@
-param(
+﻿param(
     [Parameter(Mandatory = $true)]
     [string] $NgspiceRoot,
     [string] $OutputDirectory = (Join-Path $PSScriptRoot 'outputs\ElectroForge-v0.1')
@@ -51,7 +51,9 @@ $wpfRoot = Join-Path (Split-Path -Parent $compiler) 'WPF'
 $wpf = 'PresentationFramework.dll', 'PresentationCore.dll', 'WindowsBase.dll', 'WindowsFormsIntegration.dll' |
     ForEach-Object { '/r:' + (Join-Path $wpfRoot $_) }
 Invoke-Compiler ($common + @('/target:winexe', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.Xaml.dll',
+    "/win32manifest:$(Join-Path $PSScriptRoot 'src\Desktop\ElectroForge.manifest')",
     "/r:$core", "/r:$stage\HelixToolkit.Wpf.dll", "/out:$stage\ElectroForge.exe") + $wpf + $desktopSources)
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'src\Desktop\ElectroForge.exe.config') -Destination $stage
 Invoke-Compiler ($common + @('/target:exe', "/r:$core", "/out:$tools\ElectroForge.Cli.exe") + (Join-Path $PSScriptRoot 'src\Cli\Program.cs'))
 Invoke-Compiler ($common + @('/target:exe', "/r:$core", "/out:$work\Verify.exe") + (Join-Path $PSScriptRoot 'tests\Verify.cs'))
 Invoke-Compiler ($common + @('/target:library', "/r:$core", "/out:$examples\ElectroForge.Workshop.dll") + (Join-Path $PSScriptRoot 'examples\workshop\Workshop.cs'))
@@ -61,6 +63,10 @@ Copy-Item -LiteralPath $core -Destination $work
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'examples\workshop\Workshop.cs') -Destination $sdk
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'examples\host\Simulate.cs') -Destination $sdk
 Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'examples') -File | Copy-Item -Destination $examples
+$courseExamples = Join-Path $PSScriptRoot 'examples\courses'
+if (Test-Path -LiteralPath $courseExamples) {
+    Copy-Item -LiteralPath $courseExamples -Destination $examples -Recurse -Force
+}
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'mcp\server.mjs'),(Join-Path $PSScriptRoot 'mcp\package.json'),
     (Join-Path $PSScriptRoot 'mcp\package-lock.json') -Destination $mcp
 
@@ -78,6 +84,8 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md') -Destination $stage
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'ROADMAP.md') -Destination $stage
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'docs') -Destination $stage -Recurse -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'third_party\licenses') -Destination $stage -Recurse -Force
+$symbolLibrary = Join-Path $PSScriptRoot 'third_party\kicad-symbols-9.0.0'
+Copy-Item -LiteralPath $symbolLibrary -Destination $stage -Recurse -Force
 $validatedSolver = Join-Path $bin 'ngspice_con.exe'
 $priorSolver = $env:ELECTROFORGE_NGSPICE
 try {

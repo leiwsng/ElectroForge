@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Drawing;
 using System.Windows.Forms;
 using ElectroForge.Core;
@@ -7,47 +7,83 @@ namespace ElectroForge.Desktop
 {
     internal sealed partial class Workspace
     {
-        private readonly TabControl details = new TabControl { Dock = DockStyle.Fill };
-        private readonly TreeView explorer = new TreeView { Dock = DockStyle.Fill, HideSelection = false,
-            BorderStyle = BorderStyle.None, AccessibleName = "工程树与元件库" };
+        private readonly UiTabs details = new UiTabs { Dock = DockStyle.Fill };
+        private readonly UiTree explorer = new UiTree { Dock = DockStyle.Fill, AccessibleName = "工程树与元件库" };
         private readonly TreeNode projectNode = new TreeNode("当前工程");
-        private ColumnStyle commandColumn;
+        private readonly ToolTip tips = Theme.Tip();
+        private ColumnStyle commandColumn, agentColumn;
         private Control instrumentRail;
         private bool agentVisible;
+        private Form detailsWindow;
 
         private Control Workbench()
         {
-            var workbench = new SplitContainer { Dock = DockStyle.Fill, Orientation = Orientation.Horizontal,
-                Margin = new Padding(12, 0, 12, 0), BackColor = Color.FromArgb(213, 226, 244), SplitterWidth = 7 };
-            var design = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, BackColor = Paper };
-            design.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 184));
+            var shell = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1,
+                Margin = new Padding(12, 10, 12, 8), BackColor = Theme.AppBg };
+            shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            agentColumn = new ColumnStyle(SizeType.Absolute, 0);
+            shell.ColumnStyles.Add(agentColumn);
+            var design = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, BackColor = Theme.AppBg };
+            design.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 216));
             design.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            commandColumn = new ColumnStyle(SizeType.Absolute, 112);
+            commandColumn = new ColumnStyle(SizeType.Absolute, 154);
             design.ColumnStyles.Add(commandColumn);
             design.Controls.Add(Explorer(), 0, 0);
+            tabs.Margin = Padding.Empty;
             design.Controls.Add(tabs, 1, 0);
-            var right = new Panel { Dock = DockStyle.Fill, Margin = new Padding(6, 2, 0, 0) };
+            var right = new Panel { Dock = DockStyle.Fill, Margin = new Padding(6, 0, 0, 0), BackColor = Theme.AppBg };
             instrumentRail = Rail();
             right.Controls.Add(instrumentRail);
-            right.Controls.Add(agentPanel);
             design.Controls.Add(right, 2, 0);
+            agentPanel.Margin = new Padding(10, 0, 0, 0);
+            shell.Controls.Add(design, 0, 0);
+            shell.Controls.Add(agentPanel, 1, 0);
             agentPanel.Visible = false;
-            workbench.Panel1.Controls.Add(design);
-            workbench.Panel2.Controls.Add(details);
-            Shown += delegate
+            detailsWindow = CreateToolWindow("工程详情", 980, 540, details);
+            return shell;
+        }
+
+        private Form CreateToolWindow(string title, int width, int height, Control content)
+        {
+            var window = Window(title, width, height);
+            window.ShowInTaskbar = true;
+            content.Dock = DockStyle.Fill;
+            window.Controls.Add(content);
+            window.FormClosing += (sender, args) =>
             {
-                if (workbench.Height < 315) return;
-                workbench.Panel1MinSize = 178;
-                workbench.Panel2MinSize = 125;
-                workbench.SplitterDistance = Math.Max(178, workbench.Height - 228);
+                if (args.CloseReason != CloseReason.UserClosing) return;
+                args.Cancel = true;
+                window.Hide();
             };
-            return workbench;
+            return window;
+        }
+
+        private void ShowDetails(int index)
+        {
+            details.SelectedIndex = index;
+            if (!detailsWindow.Visible)
+            {
+                if (detailsWindow.StartPosition != FormStartPosition.Manual)
+                {
+                    var area = Screen.FromControl(this).WorkingArea;
+                    detailsWindow.StartPosition = FormStartPosition.Manual;
+                    detailsWindow.Width = Math.Min(detailsWindow.Width, area.Width);
+                    detailsWindow.Height = Math.Min(detailsWindow.Height, area.Height);
+                    detailsWindow.Location = new Point(area.Left + (area.Width - detailsWindow.Width) / 2,
+                        area.Top + (area.Height - detailsWindow.Height) / 2);
+                }
+                detailsWindow.Show(this);
+            }
+            else detailsWindow.Activate();
         }
 
         private void ToggleAgent()
         {
             agentVisible = !agentVisible;
-            commandColumn.Width = agentVisible ? 365 : 112;
+            float scale;
+            using (var graphics = CreateGraphics()) scale = graphics.DpiX / 96f;
+            commandColumn.Width = agentVisible ? 0 : 154 * scale;
+            agentColumn.Width = agentVisible ? Math.Min(384 * scale, ClientSize.Width * 0.46f) : 0;
             instrumentRail.Visible = !agentVisible;
             agentPanel.Visible = agentVisible;
             if (agentVisible) { agentPanel.BringToFront(); agentPanel.FocusTask(); }
@@ -55,51 +91,154 @@ namespace ElectroForge.Desktop
 
         private Control Explorer()
         {
-            var panel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2,
-                Margin = new Padding(0, 0, 8, 0), BackColor = Color.White };
-            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 33));
+            var panel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5,
+                Margin = new Padding(0, 0, 10, 0), BackColor = Theme.Surface };
+            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
+            panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            panel.Controls.Add(new Label { Text = "工程浏览器", Dock = DockStyle.Fill, Padding = new Padding(10, 7, 0, 0),
-                ForeColor = Accent, Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold) }, 0, 0);
-            explorer.ItemHeight = 25;
-            explorer.ForeColor = Ink;
-            explorer.ShowNodeToolTips = true;
-            explorer.Nodes.Add(projectNode);
-            var library = explorer.Nodes.Add("元件库");
-            var sources = library.Nodes.Add("激励源");
-            AddLibrary(sources, Circuit.Voltage, Circuit.Pulse);
-            var passives = library.Nodes.Add("无源元件");
-            AddLibrary(passives, Circuit.Resistor, Circuit.Capacitor, Circuit.Inductor);
-            var sensors = library.Nodes.Add("环境与负载");
-            AddLibrary(sensors, Circuit.Led, Circuit.PhotoSwitch, Circuit.ThermalSwitch);
-            library.ExpandAll();
-            explorer.NodeMouseDoubleClick += (sender, args) =>
+            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 176));
+            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+            var head = new Panel { Dock = DockStyle.Fill, BackColor = Theme.SurfaceAlt, Margin = Padding.Empty };
+            head.Paint += delegate(object sender, PaintEventArgs e)
             {
-                var tag = args.Node.Tag as string;
-                if (tag == null || running) return;
-                if (tag == "diagram") tabs.SelectedIndex = 0;
-                else if (tag == "preview") tabs.SelectedTab = modelTab;
-                else if (tag == "components") details.SelectedIndex = 0;
-                else
-                {
-                    var index = Array.IndexOf(Circuit.Kinds, tag);
-                    if (index < 0) return;
-                    kinds.SelectedIndex = index;
-                    AddPart();
-                    details.SelectedIndex = 0;
-                }
+                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                Theme.DrawIcon(e.Graphics, "chip", new RectangleF(12, 12, 18, 18), Theme.Accent);
+                Theme.Label(e.Graphics, "工程浏览器", Theme.BodyBold, new Rectangle(38, 0, head.Width - 44, head.Height), Theme.Ink,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+                using (var pen = new Pen(Theme.Border)) e.Graphics.DrawLine(pen, 0, head.Height - 1, head.Width, head.Height - 1);
             };
-            panel.Controls.Add(explorer, 0, 1);
+            panel.Controls.Add(head, 0, 0);
+            panel.Controls.Add(librarySearch, 0, 1);
+            tips.SetToolTip(librarySearch, "按名称或型号搜索元件 (Ctrl+F)");
+            explorer.Nodes.Add(projectNode);
+            explorer.ShowNodeToolTips = true;
+            explorer.Nodes.Add(instrumentsNode);
+            explorer.Nodes.Add(kiCadNode);
+            CanvasCommand(LoadBundledLibrary);
+            var library = new TreeNode("内置仿真元件");
+            explorer.Nodes.Insert(1, library);
+            var sources = new TreeNode("电源与接地");
+            AddLibrary(sources, Circuit.Voltage, Circuit.Pulse, Circuit.Sine, Circuit.CurrentSource, Circuit.Battery);
+            var ground = sources.Nodes.Add("GND 接地");
+            ground.Tag = SchematicEditor.GroundItem;
+            library.Nodes.Add(sources);
+            AddLibraryGroup(library, "无源元件", Circuit.Resistor, Circuit.Capacitor, Circuit.PolarizedCapacitor, Circuit.Inductor);
+            AddLibraryGroup(library, "温度传感器", Circuit.NtcThermistor, Circuit.PlatinumRtd);
+            AddLibraryGroup(library, "环境与负载", Circuit.ManualSwitch, Circuit.PhotoSwitch, Circuit.ThermalSwitch);
+            AddLibraryGroup(library, "二极管", Circuit.Led, Circuit.SwitchingDiode, Circuit.RectifierDiode, Circuit.SchottkyDiode, Circuit.ZenerDiode);
+            AddLibraryGroup(library, "受控源与有源器件", Circuit.Vcvs, Circuit.Vccs, Circuit.OpAmp, Circuit.BjtNpn, Circuit.Transformer);
+            AddLibraryGroup(library, "机电元件", Circuit.DcMotor, Circuit.Conveyor, Circuit.Hoist);
+            AddLibraryGroup(library, "数字逻辑", Circuit.LogicInverter);
+            library.Expand();
+            libraryRoots = new[] { projectNode, instrumentsNode, library, kiCadNode };
+            explorer.NodeMouseDoubleClick += (sender, args) => ActivateExplorerNode(args.Node);
+            explorer.AfterSelect += delegate { UpdateLibraryDetail(); };
+            explorer.KeyDown += (sender, args) =>
+            {
+                if (args.KeyCode != Keys.Enter) return;
+                args.SuppressKeyPress = true;
+                ActivateExplorerNode(explorer.SelectedNode);
+            };
+            librarySearch.TextChanged += delegate { RefreshPartSearch(); };
+            librarySearch.KeyDown += (sender, args) =>
+            {
+                if (args.KeyCode == Keys.Escape && librarySearch.TextLength > 0) librarySearch.Clear();
+                else if (args.KeyCode == Keys.Down && searchResults.TreeView == explorer) explorer.Focus();
+                else if (args.KeyCode == Keys.Enter && searchResults.TreeView == explorer) ActivateExplorerNode(explorer.SelectedNode);
+                else return;
+                args.SuppressKeyPress = true;
+            };
+            explorer.ItemDrag += (sender, args) =>
+            {
+                var node = args.Item as TreeNode;
+                if (node == null || running || instrumentRunning) return;
+                var symbol = node.Tag as KiCadLibrarySymbol;
+                var kind = node.Tag as string;
+                if (symbol != null) kind = symbol.Id;
+                else if (kind != SchematicEditor.GroundItem && !SchematicEditor.IsInstrumentItem(kind) &&
+                    Array.IndexOf(Circuit.Kinds, kind) < 0) return;
+                tabs.SelectedIndex = 0;
+                var data = new DataObject(SchematicEditor.LibraryDragFormat, kind);
+                explorer.DoDragDrop(data, DragDropEffects.Copy);
+            };
+            var body = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Surface, Padding = new Padding(4, 6, 4, 0), Margin = Padding.Empty };
+            body.Controls.Add(explorer);
+            panel.Controls.Add(body, 0, 2);
+            libraryDetail = new LibraryDetail { Dock = DockStyle.Fill, Margin = Padding.Empty };
+            libraryDetail.PlaceRequested += PlaceFromDetail;
+            libraryDetail.MapRequested += symbol => ShowLibraryBrowser(new[] { symbol });
+            libraryDetail.FavoriteRequested += ToggleFavorite;
+            libraryDetail.Opened += delegate { ShowLibraryBrowser(librarySymbols.Values, includeBuiltIns: true); };
+            panel.Controls.Add(libraryDetail, 0, 3);
+            var hint = new Label { Dock = DockStyle.Fill, Text = "拖入画布，或双击后点击落位", ForeColor = Theme.Faint,
+                Font = Theme.Small, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(13, 0, 0, 0), BackColor = Theme.SurfaceAlt };
+            hint.Paint += delegate(object sender, PaintEventArgs e)
+            {
+                using (var pen = new Pen(Theme.Border)) e.Graphics.DrawLine(pen, 0, 0, hint.Width, 0);
+            };
+            panel.Controls.Add(hint, 0, 4);
             return panel;
         }
 
-        private static void AddLibrary(TreeNode root, params string[] entries)
+        private void ActivateExplorerNode(TreeNode node)
+        {
+            if (node == null || running || instrumentRunning) return;
+            var symbol = node.Tag as KiCadLibrarySymbol;
+            if (symbol != null)
+            {
+                if (symbol.Drawing == null)
+                {
+                    ShowMessage(symbol.Kind == null
+                        ? "“" + symbol.Id + "”没有仿真模型 · 在符号库中映射后即可放置"
+                        : "“" + symbol.Id + "”的绘制数据不可用", true);
+                    ShowLibraryBrowser(new[] { symbol });
+                    return;
+                }
+                BeginSchematicPlacement(symbol.Kind, symbol);
+                return;
+            }
+            var instrument = node.Tag as SchematicInstrument;
+            if (instrument != null)
+            {
+                LocateInstrument(instrument.Id);
+                return;
+            }
+            var tag = node.Tag as string;
+            if (SchematicEditor.IsInstrumentItem(tag))
+            {
+                BeginSchematicPlacement(tag);
+                return;
+            }
+            if (tag == "diagram") tabs.SelectedIndex = 0;
+            else if (tag == "preview") tabs.SelectedTab = modelTab;
+            else if (tag == "components") ShowDetails(0);
+            else if (tag == "search-all-symbols") CanvasCommand(() =>
+                ShowLibraryBrowser(librarySymbols.Values, initialQuery: librarySearch.Text, includeBuiltIns: true));
+            else if (tag == "import-kicad") CanvasCommand(BrowseKiCadLibrary);
+            else if (tag == "import-records") ShowImportRecords();
+            else if (tag == SchematicEditor.GroundItem) AddGround();
+            else
+            {
+                var index = Array.IndexOf(Circuit.Kinds, tag);
+                if (index < 0) return;
+                kinds.SelectedIndex = index;
+                AddPart();
+            }
+        }
+
+        private void AddLibraryGroup(TreeNode root, string label, params string[] entries)
+        {
+            var group = new TreeNode(label);
+            AddLibrary(group, entries);
+            if (group.Nodes.Count > 0) root.Nodes.Add(group);
+        }
+
+        private void AddLibrary(TreeNode root, params string[] entries)
         {
             foreach (var kind in entries)
             {
                 var node = root.Nodes.Add(Circuit.Label(kind));
                 node.Tag = kind;
-                node.ToolTipText = "双击放置 " + Circuit.Label(kind);
             }
         }
 
@@ -117,39 +256,59 @@ namespace ElectroForge.Desktop
 
         private Control Rail()
         {
-            var bar = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown,
-                WrapContents = false, AutoScroll = true, Padding = new Padding(8, 8, 0, 0), Margin = Padding.Empty, BackColor = Paper };
-            bar.Controls.Add(BarLabel("仪表工具"));
+            var viewport = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Margin = Padding.Empty, BackColor = Theme.AppBg };
+            var bar = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 1, Padding = Padding.Empty, Margin = Padding.Empty, BackColor = Theme.AppBg };
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            viewport.Controls.Add(bar);
+            bar.Controls.Add(RailSection("仪表工具"));
             var tools = new[] {
-                Button("工作点", async delegate { analysis.SelectedIndex = 0; await Run(true); }),
-                Button("示波器", async delegate { analysis.SelectedIndex = 1; await Run(true); }),
-                Button("直流扫描", async delegate { analysis.SelectedIndex = 2; await Run(true); }),
-                Button("三维视图", delegate { tabs.SelectedTab = modelTab; }),
-                Button("故障诊断", delegate { details.SelectedIndex = 2; }),
-                Button("AI 工程助手", delegate { ToggleAgent(); })
+                Tile("工作点", "op", "直流工作点设置", delegate { OpenSimulationSettings(0); }),
+                Tile("瞬态", "scope", "瞬态分析设置", delegate { OpenSimulationSettings(1); }),
+                Tile("直流扫描", "sweep", "直流电压扫描设置", delegate { OpenSimulationSettings(2); }),
+                Tile("交流扫频", "sweep", "交流扫频与波特图", delegate { OpenSimulationSettings(3); }),
+                Tile("放置示波器", "scope", "在原理图中放置示波器", delegate { BeginSchematicPlacement(SchematicEditor.ScopeItem); }),
+                Tile("放置电压表", "op", "并联电压表 · 10 MΩ", delegate { BeginSchematicPlacement(SchematicEditor.VoltmeterItem); }),
+                Tile("放置电流表", "op", "串联电流表 · 100 mΩ", delegate { BeginSchematicPlacement(SchematicEditor.AmmeterItem); }),
+                Tile("三维视图", "cube", "三维装配预览", delegate { tabs.SelectedTab = modelTab; }),
+                Tile("故障诊断", "diagnose", "测量与故障诊断", delegate { ShowDetails(2); })
             };
-            foreach (var button in tools)
-            {
-                button.Width = 92;
-                button.AutoSize = false;
-                button.Padding = Padding.Empty;
-                button.Font = new Font("Microsoft YaHei UI", 9f);
-                button.Margin = new Padding(0, 2, 0, 2);
-                bar.Controls.Add(button);
-            }
-            bar.Controls.Add(BarLabel("画布缩放"));
-            foreach (var zoom in new[] {
-                Button("放大 +", delegate { view.Zoom(0.2f); }),
-                Button("缩小 −", delegate { view.Zoom(-0.2f); }),
-                Button("100%", delegate { view.ResetZoom(); })
-            })
-            {
-                zoom.Width = 86;
-                zoom.AutoSize = false;
-                zoom.Margin = new Padding(0, 2, 0, 2);
-                bar.Controls.Add(zoom);
-            }
-            return bar;
+            bar.Controls.AddRange(tools);
+            bar.Controls.Add(new Panel { Dock = DockStyle.Top, Height = 1, BackColor = Theme.Border, Margin = new Padding(0, 1, 0, 7) });
+            bar.Controls.Add(Tile("AI 工程助手", "ai", "打开 AI 工程助手 · Ctrl+K", delegate { ToggleAgent(); }, ButtonKind.Tinted));
+            bar.Controls.Add(RailSection("画布缩放"));
+            var zoom = new FlowLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, WrapContents = false,
+                Margin = new Padding(0, 2, 0, 0), BackColor = Theme.AppBg };
+            zoom.Controls.AddRange(new Control[] {
+                Square("zoom-in", "放大画布", delegate { view.Zoom(0.2f); }),
+                Square("zoom-out", "缩小画布", delegate { view.Zoom(-0.2f); }),
+                Square("fit", "显示全部元件", delegate { view.FitAll(); })
+            });
+            bar.Controls.Add(zoom);
+            return viewport;
+        }
+
+        private UiSection RailSection(string text)
+        {
+            return new UiSection { Text = text, Dock = DockStyle.Top, Height = 24, Margin = new Padding(0, 0, 0, 4) };
+        }
+
+        private UiButton Tile(string text, string icon, string tip, EventHandler handler, ButtonKind kind = ButtonKind.Normal)
+        {
+            var button = new UiButton { Text = text, Icon = icon, Kind = kind, AlignLeft = true, Radius = 8,
+                AutoSize = true, Dock = DockStyle.Top, Height = 34, Margin = new Padding(0, 0, 0, 5), AccessibleName = tip };
+            button.Click += handler;
+            tips.SetToolTip(button, tip);
+            return button;
+        }
+
+        private UiButton Square(string icon, string tip, EventHandler handler)
+        {
+            var button = new UiButton { Icon = icon, AutoSize = false, MinimumSize = new Size(30, 30), Width = 30, Height = 30,
+                Margin = new Padding(0, 0, 4, 0), Padding = Padding.Empty, AccessibleName = tip };
+            button.Click += handler;
+            tips.SetToolTip(button, tip);
+            return button;
         }
     }
 }

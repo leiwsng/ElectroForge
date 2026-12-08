@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -62,11 +62,11 @@ namespace ElectroForge.Desktop
             g.SmoothingMode = SmoothingMode.AntiAlias;
             using (var caption = new Font("Microsoft YaHei UI", 9f))
             using (var title = new Font("Microsoft YaHei UI", 12f, FontStyle.Bold))
-            using (var ink = new SolidBrush(Workspace.Ink))
-            using (var muted = new SolidBrush(Workspace.Muted))
-            using (var node = new SolidBrush(Workspace.Accent))
-            using (var rail = new Pen(Color.FromArgb(145, 188, 181), 1.1f))
-            using (var wire = new Pen(Workspace.Ink, 1.8f))
+            using (var ink = new SolidBrush(Theme.Ink))
+            using (var muted = new SolidBrush(Theme.Muted))
+            using (var node = new SolidBrush(Theme.Wire))
+            using (var rail = new Pen(Theme.WireSoft, 1.1f))
+            using (var wire = new Pen(Theme.Symbol, 1.8f))
             {
                 g.DrawString("网络与元件", title, ink, 22, 19);
                 if (Project == null || Project.Parts.Count == 0)
@@ -108,41 +108,93 @@ namespace ElectroForge.Desktop
             }
         }
 
-        internal static void Symbol(Graphics g, Pen pen, string kind, float x, float y)
+        internal static void Symbol(Graphics g, Pen pen, string kind, float x, float y, bool closed = false)
         {
-            if (kind == Circuit.PhotoSwitch || kind == Circuit.ThermalSwitch)
+            if (kind == Circuit.Battery)
+            {
+                g.DrawLine(pen, x - 22, y, x - 5, y);
+                g.DrawLine(pen, x - 5, y - 14, x - 5, y + 14);
+                g.DrawLine(pen, x + 5, y - 8, x + 5, y + 8);
+                g.DrawLine(pen, x + 5, y, x + 22, y);
+            }
+            else if (kind == Circuit.CurrentSource)
+            {
+                g.DrawEllipse(pen, x - 13, y - 13, 26, 26);
+                g.DrawLine(pen, x - 22, y, x - 13, y);
+                g.DrawLine(pen, x + 13, y, x + 22, y);
+                g.DrawLine(pen, x - 7, y, x + 7, y);
+                g.DrawLines(pen, new[] { new PointF(x + 2, y - 4), new PointF(x + 7, y), new PointF(x + 2, y + 4) });
+            }
+            else if (kind == Circuit.PhotoSwitch || kind == Circuit.ThermalSwitch || kind == Circuit.ManualSwitch)
             {
                 g.DrawLine(pen, x - 22, y, x - 9, y);
                 g.DrawLine(pen, x + 9, y, x + 22, y);
                 g.DrawEllipse(pen, x - 10, y - 2, 4, 4);
                 g.DrawEllipse(pen, x + 6, y - 2, 4, 4);
-                g.DrawLine(pen, x - 7, y - 2, x + 6, y - 13);
+                g.DrawLine(pen, x - 6, y, x + 6, closed ? y : y - 13);
+                if (kind == Circuit.ThermalSwitch)
+                    g.DrawLines(pen, new[] { new PointF(x - 5, y + 12), new PointF(x - 1, y + 12),
+                        new PointF(x + 3, y + 6), new PointF(x + 7, y + 6) });
+                if (kind == Circuit.PhotoSwitch)
+                {
+                    Arrow(g, pen, x - 8, y - 19, x - 4, y - 11);
+                    Arrow(g, pen, x - 1, y - 21, x + 3, y - 13);
+                }
             }
-            else if (kind == Circuit.Resistor)
+            else if (kind == Circuit.Resistor || kind == Circuit.NtcThermistor || kind == Circuit.PlatinumRtd)
             {
                 g.DrawRectangle(pen, x - 20, y - 7, 40, 14);
                 g.DrawLine(pen, x - 22, y, x - 20, y);
                 g.DrawLine(pen, x + 20, y, x + 22, y);
+                if (kind != Circuit.Resistor)
+                    g.DrawLines(pen, new[] { new PointF(x - 16, y + 13), new PointF(x - 8, y + 13),
+                        new PointF(x + 10, y - 13) });
             }
-            else if (kind == Circuit.Capacitor)
+            else if (Circuit.IsCapacitor(kind))
             {
                 g.DrawLine(pen, x - 5, y - 13, x - 5, y + 13);
                 g.DrawLine(pen, x + 5, y - 13, x + 5, y + 13);
                 g.DrawLine(pen, x - 22, y, x - 5, y);
                 g.DrawLine(pen, x + 5, y, x + 22, y);
+                if (kind == Circuit.PolarizedCapacitor)
+                {
+                    g.DrawLine(pen, x - 17, y - 10, x - 9, y - 10);
+                    g.DrawLine(pen, x - 13, y - 14, x - 13, y - 6);
+                }
             }
             else if (kind == Circuit.Inductor)
             {
                 for (int i = 0; i < 4; i++) g.DrawArc(pen, x - 22 + 11 * i, y - 7, 11, 14, 180, 180);
             }
-            else if (kind == Circuit.Led)
+            else if (kind == Circuit.LogicInverter)
+            {
+                g.DrawLine(pen, x - 22, y, x - 13, y);
+                g.DrawLines(pen, new[] { new PointF(x - 13, y - 11), new PointF(x + 8, y),
+                    new PointF(x - 13, y + 11), new PointF(x - 13, y - 11) });
+                g.DrawEllipse(pen, x + 8, y - 3, 6, 6);
+                g.DrawLine(pen, x + 14, y, x + 22, y);
+            }
+            else if (Circuit.IsDiode(kind))
             {
                 g.DrawLines(pen, new[] { new PointF(x - 9, y - 9), new PointF(x + 7, y), new PointF(x - 9, y + 9), new PointF(x - 9, y - 9) });
                 g.DrawLine(pen, x + 7, y - 9, x + 7, y + 9);
                 g.DrawLine(pen, x - 22, y, x - 9, y);
                 g.DrawLine(pen, x + 7, y, x + 22, y);
-                g.DrawLines(pen, new[] { new PointF(x - 2, y - 12), new PointF(x + 4, y - 18), new PointF(x + 1, y - 18) });
-                g.DrawLines(pen, new[] { new PointF(x + 6, y - 11), new PointF(x + 12, y - 17), new PointF(x + 9, y - 17) });
+                if (kind == Circuit.Led)
+                {
+                    Arrow(g, pen, x - 4, y - 12, x + 2, y - 19);
+                    Arrow(g, pen, x + 4, y - 12, x + 10, y - 19);
+                }
+                else if (kind == Circuit.ZenerDiode)
+                {
+                    g.DrawLine(pen, x + 7, y - 9, x + 3, y - 12);
+                    g.DrawLine(pen, x + 7, y + 9, x + 11, y + 12);
+                }
+                else if (kind == Circuit.SchottkyDiode)
+                {
+                    g.DrawLines(pen, new[] { new PointF(x + 4, y - 6), new PointF(x + 4, y - 9), new PointF(x + 7, y - 9) });
+                    g.DrawLines(pen, new[] { new PointF(x + 10, y + 6), new PointF(x + 10, y + 9), new PointF(x + 7, y + 9) });
+                }
             }
             else
             {
@@ -152,6 +204,13 @@ namespace ElectroForge.Desktop
                 if (kind == Circuit.Pulse)
                     g.DrawLines(pen, new[] { new PointF(x - 7, y + 4), new PointF(x - 4, y + 4), new PointF(x - 4, y - 4),
                         new PointF(x + 4, y - 4), new PointF(x + 4, y + 4), new PointF(x + 7, y + 4) });
+                else if (kind == Circuit.Voltage)
+                    g.DrawLine(pen, x - 13, y, x + 13, y);
+                else if (kind == Circuit.Sine)
+                    g.DrawBezier(pen, x - 8, y, x - 2, y - 12, x + 2, y + 12, x + 8, y);
+                else if (MotorModel.IsMotor(kind))
+                    g.DrawLines(pen, new[] { new PointF(x - 6, y + 5), new PointF(x - 6, y - 5), new PointF(x, y + 1),
+                        new PointF(x + 6, y - 5), new PointF(x + 6, y + 5) });
                 else
                 {
                     g.DrawLine(pen, x - 9, y, x - 3, y);
@@ -160,69 +219,123 @@ namespace ElectroForge.Desktop
                 }
             }
         }
+
+        private static void Arrow(Graphics g, Pen pen, float x1, float y1, float x2, float y2)
+        {
+            using (var arrow = (Pen)pen.Clone())
+            using (var head = new AdjustableArrowCap(3, 4))
+            {
+                arrow.CustomEndCap = head;
+                g.DrawLine(arrow, x1, y1, x2, y2);
+            }
+        }
     }
 
     internal sealed class Results : UserControl
     {
-        private readonly Label status = new Label { Text = "运行仿真后将在这里显示结果。", AutoSize = true, Margin = new Padding(1, 6, 10, 0) };
-        private readonly ComboBox signals = Workspace.Picker();
-        private readonly ComboBox comparison = Workspace.Picker();
+        private readonly Label status = new Label { Text = "仿真结果", AutoSize = true, Margin = new Padding(2, 8, 12, 0),
+            Font = Theme.BodyBold, ForeColor = Theme.Ink };
+        private readonly UiPicker signals = Workspace.Picker();
+        private readonly UiPicker comparison = Workspace.Picker();
         private readonly DataGridView table = Workspace.MakeGrid();
         private readonly Waveform chart = new Waveform();
-        private readonly Button csv;
-        private readonly Button notes;
+        private readonly Waveform phaseChart = new Waveform { AccessibleName = "交流相位图" };
+        private readonly TableLayoutPanel graphs = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2 };
+        private readonly UiChip solver = new UiChip { Icon = "bolt", Fill = Theme.AccentSoft, Line = Theme.AccentSoft, Ink = Theme.Accent };
+        private readonly UiChip warnings = new UiChip { Icon = "warning", Fill = Theme.DangerSoft, Line = Theme.DangerSoft,
+            Ink = Theme.Danger, Cursor = Cursors.Hand, Margin = new Padding(0, 3, 0, 0) };
+        private readonly Panel empty = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Surface };
+        private readonly UiButton csv;
+        private readonly UiButton png;
+        private readonly UiButton notes;
         private Simulation result;
+        private List<Signal> displayedSignals = new List<Signal>();
+        private int selectedProbe = -1;
+        private bool renderPending;
+        private bool renderQueued;
 
         internal Results()
         {
             Dock = DockStyle.Fill;
-            BackColor = Color.White;
+            BackColor = Theme.Surface;
 
-            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = new Padding(12, 9, 12, 8) };
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Padding = new Padding(14, 10, 14, 10) };
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             Controls.Add(root);
             var toolbar = Workspace.Toolbar();
-            csv = Workspace.Button("导出 CSV", delegate { Export(); });
-            notes = Workspace.Button("模型与求解说明", delegate
-            {
-                if (result == null) return;
-                var lines = new[] { "求解器 · " + result.Solver }.Concat(result.ModelNotes ?? new List<string>())
-                    .Concat(result.Warnings ?? new List<string>());
-                MessageBox.Show(this, string.Join(Environment.NewLine, lines), "模型与求解说明");
-            });
+            toolbar.WrapContents = true;
+            toolbar.AutoSize = true;
+            toolbar.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            toolbar.Padding = new Padding(0, 0, 0, 6);
+            csv = Workspace.Button("导出 CSV", "export", delegate { Export(); });
+            png = Workspace.Button("导出波形 PNG", "export", delegate { ExportImage(); });
+            notes = Workspace.Button("模型与求解说明", "info", delegate { ShowNotes(); });
             signals.AccessibleName = "主曲线";
             comparison.AccessibleName = "对照曲线（同单位）";
-            comparison.Width = 150;
-            toolbar.Controls.AddRange(new Control[] { status, signals, comparison, csv, notes });
+            comparison.Width = 158;
+            solver.Margin = new Padding(0, 3, 6, 0);
+            warnings.Click += delegate { ShowNotes(); };
+            toolbar.Controls.AddRange(new Control[] { status, signals, comparison, csv, png, notes, solver, warnings });
             root.Controls.Add(toolbar, 0, 0);
 
             table.ReadOnly = true;
+            table.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
             table.AccessibleName = "直流仿真结果";
             table.Columns.Add("signal", "信号");
             table.Columns.Add("value", "仿真数值");
             table.Columns.Add("unit", "单位");
-            var fill = new Panel { Dock = DockStyle.Fill, BackColor = Color.White };
-            fill.Controls.Add(chart);
+            var fill = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Surface };
+            graphs.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            graphs.RowStyles.Add(new RowStyle(SizeType.Percent, 0));
+            graphs.Controls.Add(chart, 0, 0);
+            graphs.Controls.Add(phaseChart, 0, 1);
+            fill.Controls.Add(graphs);
             fill.Controls.Add(table);
+            fill.Controls.Add(empty);
+            empty.Paint += delegate(object sender, PaintEventArgs e)
+            {
+                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                var top = Math.Max(20, empty.Height / 2 - 62);
+                Theme.DrawIcon(e.Graphics, "scope", new RectangleF(empty.Width / 2f - 24, top, 48, 48), Theme.Faint);
+                Theme.Label(e.Graphics, "还没有仿真结果", Theme.BodyBold, new Rectangle(0, top + 60, empty.Width, 22), Theme.InkSoft,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine);
+                Theme.Label(e.Graphics, "按 F5 运行仿真，或打开「实时」在停止编辑后自动重算", Theme.Small,
+                    new Rectangle(0, top + 84, empty.Width, 20), Theme.Muted,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine);
+            };
             root.Controls.Add(fill, 0, 1);
             signals.SelectedIndexChanged += delegate
             {
-                if (result == null || signals.SelectedIndex < 0) return;
-                var trace = result.Signals[signals.SelectedIndex];
+                if (result == null || signals.SelectedIndex < 0 || signals.SelectedIndex >= displayedSignals.Count) return;
+                var trace = displayedSignals[signals.SelectedIndex];
                 comparison.Items.Clear();
                 comparison.Items.Add("添加同单位曲线");
-                comparison.Items.AddRange(result.Signals.Where(other => other != trace && other.Unit == trace.Unit)
+                comparison.Items.AddRange(displayedSignals.Where(other => other != trace && other.Unit == trace.Unit)
                     .Select(other => (object)other.Name).ToArray());
                 comparison.SelectedIndex = 0;
             };
             comparison.SelectedIndexChanged += delegate
             {
-                if (result == null || signals.SelectedIndex < 0 || comparison.SelectedIndex < 0) return;
-                var extra = comparison.SelectedIndex == 0 ? null : result.Signals.Find(item => item.Name == (string)comparison.SelectedItem);
-                if (result.Analysis == "dc") chart.SetAxis("源电压 (V)");
-                else chart.SetTimeAxis();
-                chart.SetSignal(result.Analysis == "dc" ? result.SweepVolts : result.Time, result.Signals[signals.SelectedIndex], extra);
+                if (result == null || signals.SelectedIndex < 0 || signals.SelectedIndex >= displayedSignals.Count ||
+                    comparison.SelectedIndex < 0) return;
+                var extra = comparison.SelectedIndex == 0 ? null : displayedSignals.Find(item => item.Name == (string)comparison.SelectedItem);
+                var chosen = displayedSignals[signals.SelectedIndex];
+                if (result.Analysis == "ac")
+                {
+                    chart.Compact = phaseChart.Compact = true;
+                    chart.SetAxis("频率 (Hz)", result.AcSpacing != "lin");
+                    phaseChart.SetAxis("频率 (Hz)", result.AcSpacing != "lin");
+                    chart.SetSignal(result.FrequencyHz, AcTrace(chosen, false), AcTrace(extra, false));
+                    phaseChart.SetSignal(result.FrequencyHz, AcTrace(chosen, true), AcTrace(extra, true));
+                }
+                else
+                {
+                    chart.Compact = false;
+                    if (result.Analysis == "dc") chart.SetAxis("源电压 (V)");
+                    else chart.SetTimeAxis();
+                    chart.SetSignal(result.Analysis == "dc" ? result.SweepVolts : result.Time, chosen, extra);
+                }
             };
             ShowResult(null);
         }
@@ -230,34 +343,132 @@ namespace ElectroForge.Desktop
         internal void ShowResult(Simulation value)
         {
             result = value;
+            displayedSignals = value == null ? new List<Signal>() : value.Signals.ToList();
+            selectedProbe = -1;
+            RequestRender();
+        }
+
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            QueueRender();
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            RequestRender();
+        }
+
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            renderQueued = false;
+            base.OnHandleDestroyed(e);
+        }
+
+        private void RequestRender()
+        {
+            renderPending = true;
+            QueueRender();
+        }
+
+        private void QueueRender()
+        {
+            if (!renderPending || renderQueued || !Visible || !IsHandleCreated || Disposing || IsDisposed) return;
+            // TabControl can raise VisibleChanged while propagating visibility to its children.
+            // Finish that native transition before changing child handles or the grid selection.
+            renderQueued = true;
+            BeginInvoke((MethodInvoker)delegate
+            {
+                renderQueued = false;
+                if (renderPending && Visible && IsHandleCreated && !Disposing && !IsDisposed) RenderResult();
+            });
+        }
+
+        private void RenderResult()
+        {
+            renderPending = false;
+            var value = result;
             table.Rows.Clear();
             signals.Items.Clear();
-            var plotted = value != null && (value.Analysis == "tran" || value.Analysis == "dc");
-            comparison.Visible = signals.Visible = chart.Visible = plotted;
+            comparison.Items.Clear();
+            var ac = value != null && value.Analysis == "ac";
+            var plotted = value != null && (value.Analysis == "tran" || value.Analysis == "dc" || ac);
+            var hasWarnings = value != null && value.Warnings != null && value.Warnings.Count > 0;
+            if (value != null) solver.Text = "求解器 · " + value.Solver + " · " + value.ElapsedMilliseconds + " ms";
+            if (hasWarnings) warnings.Text = value.Warnings.Count + " 条求解提示";
+            comparison.Visible = plotted;
+            signals.Visible = plotted;
+            graphs.Visible = plotted;
+            phaseChart.Visible = ac;
+            graphs.RowStyles[0].Height = ac ? 50 : 100;
+            graphs.RowStyles[1].Height = ac ? 50 : 0;
             table.Visible = value != null && !plotted;
+            empty.Visible = value == null;
             csv.Visible = notes.Visible = value != null;
-            status.Text = value == null ? "按 F5 查看仿真结果" : value.Analysis == "tran" ? "瞬态波形" :
-                value.Analysis == "dc" ? "直流扫描" : "直流工作点";
+            solver.Visible = value != null;
+            warnings.Visible = hasWarnings;
+            status.Text = value == null ? "仿真结果" : value.Analysis == "tran" ? "瞬态波形" :
+                value.Analysis == "dc" ? "直流扫描" : ac ? "交流扫频 · 波特图" : "直流工作点";
             status.AccessibleDescription = value == null || value.Warnings == null ? "" : string.Join("；", value.Warnings);
             if (value == null) return;
             if (plotted)
             {
-                signals.Items.AddRange(value.Signals.Select(signal => signal.Name + " (" + signal.Unit + ")").ToArray());
+                signals.Items.AddRange(displayedSignals.Select(signal => signal.Name + " (" + signal.Unit + ")").ToArray());
                 if (signals.Items.Count > 0)
                 {
-                    var output = value.Signals.FindIndex(s => string.Equals(s.Name, "v(out)", StringComparison.OrdinalIgnoreCase));
-                    signals.SelectedIndex = Math.Max(0, output);
+                    var output = value.Analysis == "tran" ? displayedSignals.FindIndex(s => s.Unit == "m") : -1;
+                    if (output < 0 && value.Analysis == "tran") output = displayedSignals.FindIndex(s => s.Unit == "rpm");
+                    if (output < 0) output = displayedSignals.FindIndex(s => string.Equals(s.Name, "v(out)", StringComparison.OrdinalIgnoreCase));
+                    signals.SelectedIndex = selectedProbe >= 0 ? selectedProbe : Math.Max(0, output);
                 }
             }
-            else foreach (var item in value.Signals) table.Rows.Add(item.Name, item.Values[0].ToString("G8", CultureInfo.InvariantCulture), item.Unit);
+            else
+            {
+                foreach (var item in displayedSignals) AddSignalRow(item);
+                if (selectedProbe >= 0) table.CurrentCell = table.Rows[selectedProbe].Cells[0];
+            }
+        }
+
+        private static Signal AcTrace(Signal signal, bool phase)
+        {
+            if (signal == null || signal.Real == null || signal.Imaginary == null) return null;
+            return new Signal { Name = signal.Name, Unit = phase ? "°" : "dB" + signal.Unit,
+                Values = phase ? signal.Real.Zip(signal.Imaginary, (real, imaginary) => Math.Atan2(imaginary, real) * 180 / Math.PI).ToList()
+                    : signal.Values.Select(value => 20 * Math.Log10(Math.Max(value, 1e-30))).ToList() };
+        }
+
+        private void AddSignalRow(Signal item)
+        {
+            table.Rows.Add(item.Name, item.Values[0].ToString("G8", CultureInfo.InvariantCulture), item.Unit);
+        }
+
+        private void ShowNotes()
+        {
+            if (result == null) return;
+            var lines = new[] { "求解器 · " + result.Solver }.Concat(result.ModelNotes ?? new List<string>())
+                .Concat(result.Warnings ?? new List<string>());
+            MessageBox.Show(this, string.Join(Environment.NewLine, lines), "模型与求解说明");
         }
 
         private void Export()
         {
-            if (result == null) return;
-            using (var dialog = new SaveFileDialog { Filter = "CSV 文件 (*.csv)|*.csv", DefaultExt = "csv", FileName = "electroforge.csv" })
+            if (result != null) ExportCsv(this, result, displayedSignals.ToList(), "electroforge.csv");
+        }
+
+        private void ExportImage()
+        {
+            if (result == null || result.Analysis == "op") return;
+            using (var save = new SaveFileDialog { Filter = "PNG 图片 (*.png)|*.png", FileName = "electroforge-waveform.png" })
+                if (save.ShowDialog(this) == DialogResult.OK)
+                    chart.ExportPng(save.FileName);
+        }
+
+        internal static void ExportCsv(IWin32Window owner, Simulation result, List<Signal> signals, string name)
+        {
+            using (var dialog = new SaveFileDialog { Filter = "CSV 文件 (*.csv)|*.csv", DefaultExt = "csv", FileName = name })
             {
-                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                if (dialog.ShowDialog(owner) != DialogResult.OK) return;
                 try
                 {
                     using (var output = new StreamWriter(dialog.FileName, false, new UTF8Encoding(true)))
@@ -265,31 +476,43 @@ namespace ElectroForge.Desktop
                         if (result.Analysis == "op")
                         {
                             output.WriteLine("signal,value,unit");
-                            foreach (var signal in result.Signals)
+                            foreach (var signal in signals)
                                 output.WriteLine(signal.Name + "," + Circuit.Number(signal.Values[0]) + "," + signal.Unit);
                         }
                         else
                         {
-                            var axis = result.Analysis == "dc" ? result.SweepVolts : result.Time;
-                            output.WriteLine((result.Analysis == "dc" ? "sweep_V," : "time_s,") + string.Join(",", result.Signals.Select(s => s.Name + "_" + s.Unit)));
+                            var ac = result.Analysis == "ac";
+                            var axis = ac ? result.FrequencyHz : result.Analysis == "dc" ? result.SweepVolts : result.Time;
+                            var columns = ac ? signals.SelectMany(s => new[] { s, AcTrace(s, false), AcTrace(s, true) }).Where(s => s != null).ToList() : signals;
+                            output.WriteLine((ac ? "frequency_Hz," : result.Analysis == "dc" ? "sweep_V," : "time_s,") +
+                                string.Join(",", columns.Select(s => s.Name + "_" + (s.Unit == "°" ? "deg" : s.Unit))));
                             for (var n = 0; n < axis.Count; n++)
-                                output.WriteLine(Circuit.Number(axis[n]) + "," + string.Join(",", result.Signals.Select(s => Circuit.Number(s.Values[n]))));
+                                output.WriteLine(Circuit.Number(axis[n]) + "," + string.Join(",", columns.Select(s => Circuit.Number(s.Values[n]))));
                         }
                     }
                 }
-                catch (Exception error) { MessageBox.Show(this, error.Message, "CSV 导出失败"); }
+                catch (Exception error) { MessageBox.Show(owner, error.Message, "CSV 导出失败"); }
             }
         }
 
-        internal bool Probe(string net)
+        internal bool HasResult { get { return result != null; } }
+
+        internal string ShowProbe(Func<Simulation, Signal> measure)
         {
-            if (result == null) return false;
-            var signalName = "v(" + Circuit.Net(net) + ")";
-            var index = result.Signals.FindIndex(item => string.Equals(item.Name, signalName, StringComparison.OrdinalIgnoreCase));
-            if (index < 0) return false;
-            if (result.Analysis == "op") table.CurrentCell = table.Rows[index].Cells[0];
-            else signals.SelectedIndex = index;
-            return true;
+            if (result == null) return null;
+            var signal = measure(result);
+            if (signal == null || signal.Values.Count == 0) return null;
+            var index = displayedSignals.FindIndex(item => string.Equals(item.Name, signal.Name, StringComparison.OrdinalIgnoreCase));
+            if (index < 0)
+            {
+                index = displayedSignals.Count;
+                displayedSignals.Add(signal);
+            }
+            selectedProbe = index;
+            RequestRender();
+            if (result.Analysis == "op")
+                return signal.Name + " = " + signal.Values[0].ToString("G6", CultureInfo.InvariantCulture) + " " + signal.Unit;
+            return "已选中曲线 " + signal.Name + " (" + signal.Unit + ")";
         }
     }
 
@@ -298,9 +521,16 @@ namespace ElectroForge.Desktop
         private List<double> time;
         private Signal signal, comparison;
         private float? cursor;
+        private double? pinnedTime, pinnedTime2;
+        private double? primaryScale, secondaryScale;
+        private double? scopeSpanSeconds;
+        private bool scopeMode;
+        private bool logAxis;
+        internal bool Compact { get; set; }
         private string xLabel = "时间 (ms)";
         private double scale = 1000;
-        internal Waveform() { Dock = DockStyle.Fill; DoubleBuffered = true; BackColor = Color.White; AccessibleName = "仿真波形图"; }
+        internal event Action<double> CursorSelected;
+        internal Waveform() { Dock = DockStyle.Fill; DoubleBuffered = true; BackColor = Theme.Surface; AccessibleName = "仿真波形图"; }
         internal void SetSignal(List<double> times, Signal value, Signal extra = null)
         {
             time = times;
@@ -309,68 +539,293 @@ namespace ElectroForge.Desktop
             cursor = null;
             Invalidate();
         }
-        internal void SetTimeAxis() { xLabel = "时间 (ms)"; scale = 1000; Invalidate(); }
-        internal void SetAxis(string label) { xLabel = label; scale = 1; Invalidate(); }
+        internal void SetScope(List<double> times, Signal a, Signal b, double? aScale, double? bScale, double? spanSeconds)
+        {
+            scopeMode = true;
+            SetTimeAxis();
+            primaryScale = aScale;
+            secondaryScale = bScale;
+            scopeSpanSeconds = spanSeconds;
+            pinnedTime = null;
+            SetSignal(times, a, b);
+        }
+        internal void SetScopeCursors(double? first, double? second)
+        {
+            pinnedTime = first;
+            pinnedTime2 = second;
+            Invalidate();
+        }
+        internal void SetTimeAxis() { xLabel = "时间 (ms)"; scale = 1000; logAxis = false; Invalidate(); }
+        internal void SetAxis(string label, bool logarithmic = false) { xLabel = label; scale = 1; logAxis = logarithmic; Invalidate(); }
+
+        private double ScopeEnd()
+        {
+            return scopeSpanSeconds.HasValue ? time[0] + scopeSpanSeconds.Value : time[time.Count - 1];
+        }
 
         protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); cursor = e.X; Invalidate(); }
         protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); cursor = null; Invalidate(); }
+        protected override void OnMouseClick(MouseEventArgs e)
+        {
+            base.OnMouseClick(e);
+            if (!scopeMode || e.Button != MouseButtons.Left || CursorSelected == null || time == null || time.Count < 2) return;
+            using (var graphics = CreateGraphics())
+            {
+                var area = ScopePlotArea(MeasureScopeAxis(graphics));
+                if (area.Contains(e.Location))
+                    CursorSelected(time[0] + (ScopeEnd() - time[0]) * (e.X - area.Left) / area.Width);
+            }
+        }
+
+        private static Size MeasureScopeAxis(Graphics graphics)
+        {
+            return TextRenderer.MeasureText(graphics, "-1.234E-300 V", Theme.Small,
+                new Size(int.MaxValue, int.MaxValue), TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
+        }
+
+        private Size exportSize;
+        private int RenderWidth { get { return exportSize.Width > 0 ? exportSize.Width : Width; } }
+        private int RenderHeight { get { return exportSize.Height > 0 ? exportSize.Height : Height; } }
+
+        internal void ExportPng(string path, int width = 1400, int height = 760)
+        {
+            var previous = exportSize;
+            exportSize = new Size(width, height);
+            try
+            {
+                using (var bitmap = new Bitmap(width, height))
+                using (var g = Graphics.FromImage(bitmap))
+                {
+                    g.Clear(Color.White);
+                    OnPaint(new PaintEventArgs(g, new Rectangle(0, 0, width, height)));
+                    bitmap.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+                }
+            }
+            finally { exportSize = previous; }
+        }
+
+        private RectangleF ScopePlotArea(Size label)
+        {
+            var side = label.Width + 8;
+            var top = (label.Height + 1) / 2;
+            return new RectangleF(side, top, RenderWidth - 2 * side, RenderHeight - top - 2 * label.Height - 6);
+        }
+
+        private RectangleF PlotArea()
+        {
+            return Compact ? new RectangleF(76, 24, RenderWidth - 108, RenderHeight - 61) :
+                new RectangleF(76, 38, RenderWidth - 108, RenderHeight - 88);
+        }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
-            if (signal == null || time == null || time.Count < 2 || Width < 130 || Height < 100) return;
-            var area = new RectangleF(74, 26, Width - 103, Height - 73);
+            var primary = signal ?? comparison;
+            if (primary == null || time == null || time.Count < 2 || RenderWidth < 160 || (!scopeMode && RenderHeight < (Compact ? 74 : 110))) return;
             var g = e.Graphics;
+            var scopeAxis = scopeMode ? MeasureScopeAxis(g) : Size.Empty;
+            var area = scopeMode ? ScopePlotArea(scopeAxis) : PlotArea();
+            if (area.Width < 1 || area.Height < 1) return;
+            var verticalLabelHeight = scopeMode ? scopeAxis.Height : 18;
+            var timeTickWidth = scopeMode ? scopeAxis.Width : 92;
+            var timeTickHeight = scopeMode ? scopeAxis.Height : 16;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            double min = signal.Values.Min(), max = signal.Values.Max(), first = time[0], last = time[time.Count - 1];
-            if (comparison != null) { min = Math.Min(min, comparison.Values.Min()); max = Math.Max(max, comparison.Values.Max()); }
-            if (max == min) { max += 1; min -= 1; }
-            if (last <= first) return;
-
-            using (var grid = new Pen(Color.FromArgb(216, 228, 242)))
-            using (var trace = new Pen(Workspace.Accent, 2.4f))
-            using (var secondary = new Pen(Color.FromArgb(151, 73, 171), 2f))
-            using (var label = new SolidBrush(Workspace.Muted))
-            using (var font = new Font("Segoe UI", 9f))
+            double min, max, bMin, bMax;
+            SignalBounds(primary, scopeMode ? signal == null ? secondaryScale : primaryScale : null, scopeMode, out min, out max);
+            bMin = min;
+            bMax = max;
+            if (scopeMode && comparison != null) SignalBounds(comparison, secondaryScale, true, out bMin, out bMax);
+            else if (comparison != null)
             {
-                g.FillRectangle(Brushes.WhiteSmoke, area);
+                min = bMin = Math.Min(min, comparison.Values.Min());
+                max = bMax = Math.Max(max, comparison.Values.Max());
+            }
+            var first = AxisCoordinate(time[0]);
+            var last = AxisCoordinate(scopeMode ? ScopeEnd() : time[time.Count - 1]);
+            if (last <= first) return;
+            var lastPoint = time.Count - 1;
+            if (scopeMode && scopeSpanSeconds.HasValue)
+            {
+                var index = time.BinarySearch(ScopeEnd());
+                lastPoint = Math.Min(lastPoint, index >= 0 ? index : ~index);
+            }
+
+            var box = Rectangle.Round(area);
+            Theme.FillRounded(g, box, 6, Theme.SurfaceAlt);
+            using (var grid = new Pen(Theme.ChartGrid))
+            using (var trace = new Pen(Theme.TraceA, 2.2f))
+            using (var secondary = new Pen(Theme.TraceB, 2f))
+            {
+                var font = Theme.Small;
+                trace.LineJoin = secondary.LineJoin = LineJoin.Round;
+                trace.StartCap = trace.EndCap = LineCap.Round;
+                if (scopeMode) secondary.DashStyle = DashStyle.Dash;
+                var denseTickHeight = scopeMode ? 4 * verticalLabelHeight : 68;
+                var verticalTickStep = area.Height < 2 * verticalLabelHeight ? 4 : area.Height < denseTickHeight ? 2 : 1;
                 for (var i = 0; i <= 4; i++)
                 {
                     var y = area.Top + area.Height * i / 4;
                     var x = area.Left + area.Width * i / 4;
-                    g.DrawLine(grid, area.Left, y, area.Right, y);
-                    g.DrawLine(grid, x, area.Top, x, area.Bottom);
-                    g.DrawString((max - (max - min) * i / 4).ToString("G4") + " " + signal.Unit, font, label, 1, y - 7);
-                    g.DrawString(((first + (last - first) / 4 * i) * scale).ToString("G4"), font, label, x - 10, area.Bottom + 4);
+                    if (i > 0 && i < 4)
+                    {
+                        g.DrawLine(grid, area.Left, y, area.Right, y);
+                        g.DrawLine(grid, x, area.Top, x, area.Bottom);
+                    }
+                    if (i % verticalTickStep == 0 && (!scopeMode || signal != null))
+                        AxisMark(g, font, min, max, i, y, primary.Unit,
+                            new Rectangle(0, (int)y - verticalLabelHeight / 2, (int)area.Left - 8, verticalLabelHeight),
+                            scopeMode ? Theme.TraceA : Theme.Muted, TextFormatFlags.Right);
+                    if (i % verticalTickStep == 0 && scopeMode && comparison != null)
+                        AxisMark(g, font, bMin, bMax, i, y, comparison.Unit,
+                            new Rectangle((int)area.Right + 8, (int)y - verticalLabelHeight / 2, scopeAxis.Width, verticalLabelHeight),
+                            Theme.TraceB, TextFormatFlags.Left);
+                    Theme.Label(g, (AxisValue(first + (last - first) / 4 * i) * scale).ToString("G4"), font,
+                        new Rectangle((int)x - timeTickWidth / 2, (int)area.Bottom + (scopeMode ? 2 : 7), timeTickWidth, timeTickHeight), Theme.Muted,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine);
                 }
-                g.DrawString(xLabel, font, label, area.Left + area.Width / 2 - 23, area.Bottom + 26);
-                Action<Signal, Pen> draw = (item, pen) =>
+                Theme.StrokeRounded(g, box, 6, Theme.Border);
+                Theme.Label(g, xLabel, font, new Rectangle((int)area.Left, (int)area.Bottom + (scopeMode ? timeTickHeight + 4 : Compact ? 19 : 26),
+                    (int)area.Width, verticalLabelHeight), Theme.Muted,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine);
+                Action<Signal, Pen, double, double, bool> draw = (item, pen, low, high, fill) =>
                 {
                     var points = new List<PointF>();
-                    var stride = Math.Max(1, time.Count / Math.Max(500, (int)area.Width * 3));
-                    for (var i = 0; i < time.Count - 1; i += stride)
-                        points.Add(Map(time[i], item.Values[i], first, last, min, max, area));
-                    points.Add(Map(last, item.Values[item.Values.Count - 1], first, last, min, max, area));
+                    var stride = Math.Max(1, (lastPoint + 1) / Math.Max(500, (int)area.Width * 3));
+                    for (var i = 0; i < lastPoint; i += stride)
+                        points.Add(Map(AxisCoordinate(time[i]), item.Values[i], first, last, low, high, area));
+                    points.Add(Map(AxisCoordinate(time[lastPoint]), item.Values[lastPoint], first, last, low, high, area));
+                    if (fill && points.Count > 2)
+                    {
+                        var polygon = new List<PointF>(points) {
+                            new PointF(points[points.Count - 1].X, area.Bottom), new PointF(points[0].X, area.Bottom) };
+                        using (var brush = new LinearGradientBrush(area, Color.FromArgb(42, Theme.TraceA),
+                            Color.FromArgb(0, Theme.TraceA), LinearGradientMode.Vertical))
+                            g.FillPolygon(brush, polygon.ToArray());
+                    }
                     g.DrawLines(pen, points.ToArray());
                 };
-                draw(signal, trace);
-                if (comparison != null) draw(comparison, secondary);
+                var clip = g.Save();
+                g.SetClip(area, CombineMode.Intersect);
+                if (signal != null) draw(signal, trace, min, max, !scopeMode);
+                if (comparison != null) draw(comparison, secondary, bMin, bMax, false);
+                g.Restore(clip);
+
+                if (scopeMode)
+                {
+                    Action<double?, Color, string> guide = (seconds, color, label) =>
+                    {
+                        if (!seconds.HasValue || seconds.Value < first || seconds.Value > last) return;
+                        var x = Map(seconds.Value, min, first, last, min, max, area).X;
+                        using (var pen = new Pen(color) { DashStyle = DashStyle.Dash })
+                            g.DrawLine(pen, x, area.Top + 3, x, area.Bottom - 3);
+                        var text = label + " " + (seconds.Value * scale).ToString("G5") + " ms";
+                        var width = Theme.Measure(text, font).Width + 8;
+                        var left = Math.Max(area.Left, Math.Min(area.Right - width, x - width / 2));
+                        var labelBox = new Rectangle((int)left, (int)area.Top + 3, width, 16);
+                        using (var back = new SolidBrush(Color.FromArgb(225, Theme.Surface)))
+                            g.FillRectangle(back, labelBox);
+                        Theme.Label(g, text, font, labelBox, color, TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine);
+                    };
+                    guide(pinnedTime, Theme.TraceA, "A");
+                    guide(pinnedTime2, Theme.TraceB, "B");
+                    if (pinnedTime.HasValue && pinnedTime2.HasValue)
+                    {
+                        var delta = Math.Abs(pinnedTime2.Value - pinnedTime.Value) * scale;
+                        var text = "Δt " + delta.ToString("G5") + " ms · 1/Δt " + (delta > 0 ? (1000 / delta).ToString("G5") + " Hz" : "—");
+                        Theme.Label(g, text, font, new Rectangle((int)area.Left + 4, (int)area.Bottom - 19, (int)area.Width - 8, 16),
+                            Theme.Muted, TextFormatFlags.Right | TextFormatFlags.SingleLine);
+                    }
+                    return;
+                }
+
+                var legendX = area.Left;
+                Action<string, Color> legend = (name, color) =>
+                {
+                    if (string.IsNullOrEmpty(name)) return;
+                    using (var dot = new SolidBrush(color)) g.FillEllipse(dot, legendX, 11, 8, 8);
+                    var width = Theme.Measure(name, font).Width;
+                    Theme.Label(g, name, font, new Rectangle((int)legendX + 13, 6, width + 4, 18), Theme.InkSoft,
+                        TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+                    legendX += width + 34;
+                };
+                legend(signal.Name, Theme.TraceA);
+                if (comparison != null) legend(comparison.Name, Theme.TraceB);
+
                 if (cursor.HasValue && cursor >= area.Left && cursor <= area.Right)
                 {
-                    var axisValue = first + (last - first) * (cursor.Value - area.Left) / area.Width;
+                    var axisValue = AxisValue(first + (last - first) * (cursor.Value - area.Left) / area.Width);
                     var index = time.BinarySearch(axisValue);
                     if (index < 0) index = Math.Min(time.Count - 1, ~index);
-                    var position = Map(time[index], signal.Values[index], first, last, min, max, area);
-                    g.DrawLine(Pens.SlateGray, position.X, area.Top, position.X, area.Bottom);
+                    var position = Map(AxisCoordinate(time[index]), signal.Values[index], first, last, min, max, area);
+                    using (var guide = new Pen(Theme.Muted) { DashStyle = DashStyle.Dash })
+                        g.DrawLine(guide, position.X, area.Top + 3, position.X, area.Bottom - 3);
+                    using (var halo = new SolidBrush(Color.White)) g.FillEllipse(halo, position.X - 6, position.Y - 6, 12, 12);
                     g.FillEllipse(trace.Brush, position.X - 4, position.Y - 4, 8, 8);
-                    var text = (time[index] * scale).ToString("G5") + " · " + signal.Name + " " + signal.Values[index].ToString("G5") + " " + signal.Unit;
-                    if (comparison != null) text += " · " + comparison.Name + " " + comparison.Values[index].ToString("G5") + " " + comparison.Unit;
-                    g.DrawString(text, font, label, area.Left, 4);
+                    var open = xLabel.IndexOf('(');
+                    var axisName = open > 0 ? xLabel.Substring(0, open).Trim() : xLabel;
+                    var axisUnit = open > 0 && xLabel.EndsWith(")") ? xLabel.Substring(open + 1, xLabel.Length - open - 2) : "";
+                    var rows = new List<Tuple<string, string, Color>> {
+                        Tuple.Create(axisName, (time[index] * scale).ToString("G5") + (axisUnit.Length > 0 ? " " + axisUnit : ""), Theme.Muted),
+                        Tuple.Create(signal.Name ?? "信号", signal.Values[index].ToString("G5") + " " + signal.Unit, Theme.TraceA)
+                    };
+                    if (comparison != null)
+                    {
+                        var second = Map(AxisCoordinate(time[index]), comparison.Values[index], first, last, min, max, area);
+                        using (var halo = new SolidBrush(Color.White)) g.FillEllipse(halo, second.X - 6, second.Y - 6, 12, 12);
+                        g.FillEllipse(secondary.Brush, second.X - 4, second.Y - 4, 8, 8);
+                        rows.Add(Tuple.Create(comparison.Name ?? "对照", comparison.Values[index].ToString("G5") + " " + comparison.Unit, Theme.TraceB));
+                    }
+                    Readout(g, font, rows, position, area);
                 }
-                else
-                {
-                    g.DrawString(signal.Name + (comparison == null ? "" : "   /   " + comparison.Name), font, label, area.Left, 4);
-                }
+            }
+        }
+
+        private double AxisCoordinate(double value) { return logAxis ? Math.Log10(value) : value; }
+        private double AxisValue(double coordinate) { return logAxis ? Math.Pow(10, coordinate) : coordinate; }
+
+        private static void SignalBounds(Signal item, double? voltsPerDivision, bool includeZero, out double min, out double max)
+        {
+            if (voltsPerDivision.HasValue)
+            {
+                max = voltsPerDivision.Value * 2;
+                min = -max;
+                return;
+            }
+            min = item.Values.Min();
+            max = item.Values.Max();
+            if (includeZero) { min = Math.Min(0, min); max = Math.Max(0, max); }
+            if (min == max) { min -= 1; max += 1; }
+        }
+
+        private static void AxisMark(Graphics g, Font font, double min, double max, int index, float y, string unit,
+            Rectangle bounds, Color color, TextFormatFlags align)
+        {
+            Theme.Label(g, (max - (max - min) * index / 4).ToString("G4") + " " + unit, font, bounds, color,
+                align | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        }
+
+        private static void Readout(Graphics g, Font font, List<Tuple<string, string, Color>> rows, PointF anchor, RectangleF area)
+        {
+            var width = 0f;
+            foreach (var row in rows)
+                width = Math.Max(width, Theme.Measure(row.Item1, font).Width + Theme.Measure(row.Item2, font).Width + 40);
+            var height = rows.Count * 20 + 12;
+            var x = anchor.X + 14;
+            if (x + width > area.Right) x = anchor.X - 14 - width;
+            x = Math.Max(area.Left + 4, x);
+            var y = Math.Max(area.Top + 6, Math.Min(anchor.Y - height / 2f, area.Bottom - height - 6));
+            var box = new Rectangle((int)x, (int)y, (int)width, (int)height);
+            Theme.Shadow(g, box, 6, 4);
+            Theme.FillRounded(g, box, 6, Theme.Surface);
+            Theme.StrokeRounded(g, box, 6, Theme.Border);
+            for (var i = 0; i < rows.Count; i++)
+            {
+                var top = box.Top + 6 + i * 20;
+                using (var dot = new SolidBrush(rows[i].Item3)) g.FillEllipse(dot, box.Left + 10, top + 6, 8, 8);
+                Theme.Label(g, rows[i].Item1, font, new Rectangle(box.Left + 24, top, box.Width / 2, 20), Theme.Muted,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+                Theme.Label(g, rows[i].Item2, font, new Rectangle(box.Left + 24, top, box.Width - 34, 20), Theme.Ink,
+                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
             }
         }
 

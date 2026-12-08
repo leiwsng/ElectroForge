@@ -16,6 +16,19 @@ namespace ElectroForge.Core
         [DataMember(Name = "name")] public string Name { get; set; }
         [DataMember(Name = "unit")] public string Unit { get; set; }
         [DataMember(Name = "values")] public List<double> Values { get; set; }
+        [DataMember(Name = "real", EmitDefaultValue = false)] public List<double> Real { get; set; }
+        [DataMember(Name = "imaginary", EmitDefaultValue = false)] public List<double> Imaginary { get; set; }
+
+        internal void AddPhasor(double real, double imaginary)
+        {
+            if (!Circuit.Finite(real) || !Circuit.Finite(imaginary)) throw new InvalidDataException("交流信号超出数值范围。");
+            var scale = Math.Max(Math.Abs(real), Math.Abs(imaginary));
+            var magnitude = scale == 0 ? 0 : scale * Math.Sqrt(Math.Pow(real / scale, 2) + Math.Pow(imaginary / scale, 2));
+            if (!Circuit.Finite(magnitude)) throw new InvalidDataException("交流信号超出数值范围。");
+            Real.Add(real);
+            Imaginary.Add(imaginary);
+            Values.Add(magnitude);
+        }
     }
 
     [DataContract]
@@ -29,6 +42,8 @@ namespace ElectroForge.Core
         [DataMember(Name = "warnings")] public List<string> Warnings { get; set; }
         [DataMember(Name = "modelNotes")] public List<string> ModelNotes { get; set; }
         [DataMember(Name = "sweepVolts", EmitDefaultValue = false)] public List<double> SweepVolts { get; set; }
+        [DataMember(Name = "frequencyHz", EmitDefaultValue = false)] public List<double> FrequencyHz { get; set; }
+        [DataMember(Name = "acSpacing", EmitDefaultValue = false)] public string AcSpacing { get; set; }
     }
 
     [DataContract]
@@ -41,9 +56,13 @@ namespace ElectroForge.Core
 
         public void Validate()
         {
-            if (!Circuit.Finite(Start) || !Circuit.Finite(Stop) || !Circuit.Finite(Step) || Math.Abs(Start) > 10000 ||
-                Math.Abs(Stop) > 10000 || Step <= 0 || Stop - Start < Step || (Stop - Start) / Step > 2000)
-                throw new InvalidDataException("直流扫描需从低到高，以正步长计算 2–2,001 个采样点，范围为 ±10 kV。");
+            if (!Circuit.Finite(Start) || !Circuit.Finite(Stop) || Math.Abs(Start) > 10000 || Math.Abs(Stop) > 10000)
+                throw new InvalidDataException("直流扫描的起始与终止电压须在 ±10 kV 内。");
+            if (Stop <= Start) throw new InvalidDataException("终止电压须大于起始电压。");
+            if (!Circuit.Finite(Step) || Step <= 0 || Step > Stop - Start)
+                throw new InvalidDataException("电压步长须大于零，且不能超过起止电压差。");
+            if ((Stop - Start) / Step > 2000)
+                throw new InvalidDataException("直流扫描最多 2,001 个采样点。请增大步长或缩小范围。");
         }
 
         public static DcSweep Default(Part source)
@@ -84,47 +103,166 @@ namespace ElectroForge.Core
 
         public static string CreateNetlist(Project project, string analysis)
         {
-            if (analysis != "op" && analysis != "tran" && analysis != "dc") throw new ArgumentException("支持 op、tran 和 dc 分析。");
+            if (analysis != "op" && analysis != "tran" && analysis != "dc" && analysis != "ac")
+                throw new ArgumentException("支持 op、tran、dc 和 ac 分析。");
             Circuit.Validate(project, true);
             var builder = new StringBuilder("ElectroForge\n");
             var environment = project.Environment ?? Conditions.Default();
-            var parts = Devices.Expand(project);
+            // Virtual meters are real loads: 10 MΩ in parallel or 100 mΩ in series.
+            var parts = Devices.Expand(project).Concat(InstrumentModels.Electrical(project)).ToList();
+            var motors = parts.Where(part => MotorModel.IsMotor(part.Kind)).ToList();
+            if (motors.Count > 0) MotorModel.WriteDefinition(builder);
+            var groundAlias = GroundAlias(parts);
+            var ac = analysis == "ac" ? project.AcSweep ?? AcSweep.Default() : null;
+            Part excitation = null;
+            if (ac != null)
+            {
+                excitation = parts.FirstOrDefault(part => Circuit.Prefix(part.Kind) == "V" &&
+                    (string.IsNullOrEmpty(ac.Source) || string.Equals(ac.Source, part.Designator, StringComparison.OrdinalIgnoreCase)));
+                if (excitation == null) throw new InvalidDataException("交流扫描需要选择一个独立电压源。");
+            }
             foreach (var part in parts)
             {
                 var value = Circuit.Number(part.Value);
-                if (part.Kind == Circuit.Pulse)
+                if (part.Kind == Circuit.Vcvs)
+                {
+                    var outP = SpiceNode(part.Positive, groundAlias);
+                    var outN = SpiceNode(part.Negative, groundAlias);
+                    var ctrlP = SpiceNode(part.ControlPositive, groundAlias);
+                    var ctrlN = SpiceNode(part.ControlNegative, groundAlias);
+                    builder.AppendLine(string.Join(" ", part.Designator, outP, outN, ctrlP, ctrlN, value));
+                    builder.AppendLine("Rin_" + part.Designator + " " + ctrlP + " " + ctrlN + " 1e9");
+                    continue;
+                }
+                if (part.Kind == Circuit.Vccs)
+                {
+                    var outP = SpiceNode(part.Positive, groundAlias);
+                    var outN = SpiceNode(part.Negative, groundAlias);
+                    var ctrlP = SpiceNode(part.ControlPositive, groundAlias);
+                    var ctrlN = SpiceNode(part.ControlNegative, groundAlias);
+                    builder.AppendLine(string.Join(" ", part.Designator, outP, outN, ctrlP, ctrlN, value));
+                    builder.AppendLine("Rin_" + part.Designator + " " + ctrlP + " " + ctrlN + " 1e9");
+                    continue;
+                }
+                if (part.Kind == Circuit.OpAmp)
+                {
+                    var inP = SpiceNode(part.Positive, groundAlias);
+                    var inN = SpiceNode(part.Negative, groundAlias);
+                    var output = SpiceNode(part.ControlPositive, groundAlias);
+                    builder.AppendLine(string.Join(" ", part.Designator, output, "0", inP, inN, value));
+                    builder.AppendLine("Rin_" + part.Designator + " " + inP + " " + inN + " 1e7");
+                    continue;
+                }
+                if (part.Kind == Circuit.BjtNpn)
+                {
+                    var nc = SpiceNode(part.Positive, groundAlias);
+                    var nb = SpiceNode(part.Negative, groundAlias);
+                    var ne = SpiceNode(part.ControlPositive, groundAlias);
+                    var model = "ef_npn_" + part.Designator;
+                    builder.AppendLine(".model " + model + " NPN(IS=1e-14 BF=" + value + " VAF=100)");
+                    builder.AppendLine(string.Join(" ", part.Designator, nc, nb, ne, model));
+                    continue;
+                }
+                if (part.Kind == Circuit.Transformer)
+                {
+                    var pp = SpiceNode(part.Positive, groundAlias);
+                    var pn = SpiceNode(part.Negative, groundAlias);
+                    var sp = SpiceNode(part.ControlPositive, groundAlias);
+                    var sn = SpiceNode(part.ControlNegative, groundAlias);
+                    var ratio = part.Value;
+                    var lp = 10.0;
+                    var ls = lp * ratio * ratio;
+                    var pInt = "ef_xf_" + part.Designator.ToLowerInvariant() + "_p";
+                    builder.AppendLine("Rp_" + part.Designator + " " + pp + " " + pInt + " 0.01");
+                    builder.AppendLine("Lp_" + part.Designator + " " + pInt + " " + pn + " " + Circuit.Number(lp));
+                    builder.AppendLine("Ls_" + part.Designator + " " + sp + " " + sn + " " + Circuit.Number(ls));
+                    builder.AppendLine("K_" + part.Designator + " Lp_" + part.Designator + " Ls_" + part.Designator + " 0.9999");
+                    continue;
+                }
+                if (part.Kind == Circuit.LogicInverter)
+                {
+                    var input = SpiceNode(part.Positive, groundAlias);
+                    var output = SpiceNode(part.Negative, groundAlias);
+                    var inputVoltage = input == "0" ? "0" : "v(" + input + ")";
+                    builder.AppendLine(part.Designator + " " + output + " 0 V={" + Circuit.Number(part.Value / 2) +
+                        "*(1-tanh((" + inputVoltage + "-" + Circuit.Number(part.Value / 2) + ")/" +
+                        Circuit.Number(part.Value / 50) + "))}");
+                    continue;
+                }
+                if (MotorModel.IsMotor(part.Kind)) value = MotorModel.InstanceValue(part);
+                else if (part.Kind == Circuit.Pulse)
                 {
                     var rise = Circuit.Number(Math.Min(project.Step / 50, 1e-9));
                     value = "PULSE(0 " + value + " 0 " + rise + " " + rise + " " +
                         Circuit.Number(project.Stop * 2) + " " + Circuit.Number(project.Stop * 4) + ")";
                 }
-                else if (part.Kind == Circuit.Led)
+                else if (part.Kind == Circuit.Sine)
+                    value = "SIN(0 " + value + " " + Circuit.Number(part.EffectiveFrequencyHz) + " 0 0 " + Circuit.Number(part.PhaseDegrees) + ")";
+                else if (Circuit.IsDiode(part.Kind))
                 {
-                    var model = "efled_" + part.Designator;
-                    builder.AppendLine(".model " + model + " D(Is=" + value + " N=2 Rs=2)");
-                    value = model;
+                    var model = "ef_diode_" + part.Designator;
+                    builder.AppendLine(".model " + model + " D(" + DiodeModels.Parameters(part) + ")");
+                    value = part.Kind == Circuit.Led ? model : model + " area=" + value;
+                }
+                else if (part.Kind == Circuit.ManualSwitch) value = part.Value == 0 ? "1e9" : "0.01";
+                else if (Circuit.IsTemperatureSensor(part.Kind))
+                {
+                    var resistance = Circuit.TemperatureResistance(part, environment.TempC);
+                    if (!Circuit.Finite(resistance) || resistance <= 0)
+                        throw new InvalidDataException(part.Designator + " 在当前温度下的等效电阻超出求解范围。");
+                    value = Circuit.Number(resistance);
                 }
                 else if (part.Kind == Circuit.PhotoSwitch || part.Kind == Circuit.ThermalSwitch)
                 {
                     var closed = part.Kind == Circuit.PhotoSwitch ? environment.Lux < part.Value : environment.TempC >= part.Value;
                     value = closed ? "0.25" : "1e9";
                 }
-                builder.AppendLine(string.Join(" ", part.Designator, Circuit.Net(part.Positive), Circuit.Net(part.Negative), value));
+                if (part == excitation) value += " AC 1";
+                builder.AppendLine(string.Join(" ", part.Designator, SpiceNode(part.Positive, groundAlias),
+                    SpiceNode(part.Negative, groundAlias), value));
             }
+            if (analysis == "tran")
+                foreach (var hoist in motors.Where(part => part.Kind == Circuit.Hoist))
+                    builder.AppendLine(".ic v(" + hoist.Designator.ToLowerInvariant() + ".speed)=0");
             builder.AppendLine(".temp " + Circuit.Number(environment.TempC));
             if (analysis == "dc")
             {
                 var sweep = project.Sweep;
-                var source = parts.FirstOrDefault(part => part.Kind == Circuit.Voltage && (sweep == null ||
+                var source = parts.FirstOrDefault(part => Circuit.IsDcVoltage(part.Kind) && (sweep == null ||
                     string.Equals(sweep.Source, part.Designator, StringComparison.OrdinalIgnoreCase)));
                 if (source == null) throw new InvalidDataException("直流扫描需要选择一个独立直流电压源，可在工具菜单设置。");
                 if (sweep == null) sweep = DcSweep.Default(source);
                 builder.AppendLine(string.Join(" ", ".dc", source.Designator, Circuit.Number(sweep.Start), Circuit.Number(sweep.Stop), Circuit.Number(sweep.Step)));
             }
+            else if (ac != null)
+                builder.AppendLine(string.Join(" ", ".ac", ac.Spacing, ac.Points.ToString(CultureInfo.InvariantCulture),
+                    Circuit.Number(ac.StartHz), Circuit.Number(ac.StopHz)));
             else builder.AppendLine(analysis == "op" ? ".op" :
                     ".tran " + Circuit.Number(project.Step) + " " + Circuit.Number(project.Stop) + " 0 " + Circuit.Number(project.Step));
-            builder.Append(".control\nset filetype=ascii\nset numdgt=15\nrun\nwrite result.raw\nquit\n.endc\n.end\n");
+            builder.Append(".control\nset filetype=ascii\nset numdgt=15\n");
+            var currents = parts.Where(part => Circuit.Prefix(part.Kind) != "V" && part.Kind != Circuit.Inductor &&
+                part.Kind != Circuit.LogicInverter && !MotorModel.IsMotor(part.Kind) && !Circuit.IsMultiTerminal(part.Kind))
+                .Select(part => "@" + part.Designator + (Circuit.IsDiode(part.Kind) ? "[id]" :
+                     part.Kind == Circuit.CurrentSource ? "[current]" : "[i]")).ToArray();
+            if (ac == null && currents.Length > 0) builder.AppendLine("save all " + string.Join(" ", currents));
+            builder.Append("run\nwrite result.raw\nquit\n.endc\n.end\n");
             return builder.ToString();
+        }
+
+        private static string GroundAlias(IEnumerable<Part> parts)
+        {
+            var names = new HashSet<string>(parts.SelectMany(part => Enumerable.Range(0, Circuit.PinCount(part.Kind))
+                .Select(pin => Circuit.Net(part.GetNet(pin)))));
+            if (!names.Contains("gnd")) return null;
+            var alias = "ef_net_gnd";
+            for (var index = 2; names.Contains(alias); index++) alias = "ef_net_gnd" + index;
+            return alias;
+        }
+
+        private static string SpiceNode(string node, string groundAlias)
+        {
+            node = Circuit.Net(node);
+            return node == "gnd" ? groundAlias : node;
         }
 
         public Simulation Run(Project project, string analysis)
@@ -162,13 +300,48 @@ namespace ElectroForge.Core
                         throw new InvalidOperationException("求解失败。\n" + string.Join("\n", (failures.Length > 0 ? failures : log).Take(8)));
                     if (raw.Length > 48 * 1024 * 1024) throw new InvalidDataException("仿真数据超过 48 MiB。");
                     var result = ReadRaw(raw.FullName, analysis);
-                    var kinds = Devices.Expand(project).Select(p => p.Kind).Distinct().ToArray();
+                    if (analysis == "ac") result.AcSpacing = (project.AcSweep ?? AcSweep.Default()).Spacing;
+                    var parts = Devices.Expand(project);
+                    var groundAlias = GroundAlias(parts);
+                    if (groundAlias != null)
+                    {
+                        var groundNamedSignal = result.Signals.Find(signal => signal.Name == "v(" + groundAlias + ")");
+                        if (groundNamedSignal != null) groundNamedSignal.Name = "v(gnd)";
+                    }
+                    if (analysis == "ac")
+                        foreach (var part in parts.Where(part => part.Kind == Circuit.Resistor || Circuit.IsCapacitor(part.Kind) ||
+                            Circuit.IsTemperatureSensor(part.Kind)))
+                        {
+                            var equivalent = Circuit.IsTemperatureSensor(part.Kind) ? new Part { Kind = Circuit.Resistor,
+                                Designator = part.Designator, Positive = part.Positive, Negative = part.Negative,
+                                Value = Circuit.TemperatureResistance(part, (project.Environment ?? Conditions.Default()).TempC) } : part;
+                            var current = SimulationProbes.Current(result, equivalent);
+                            if (current != null) result.Signals.Add(current);
+                        }
+                    var kinds = parts.Select(p => p.Kind).Distinct().ToArray();
                     result.ModelNotes = new List<string>();
+                    foreach (var motor in parts.Where(part => MotorModel.IsMotor(part.Kind))) MotorModel.ReadSignals(result, motor);
+                    if (kinds.Any(MotorModel.IsMotor)) result.ModelNotes.Add(MotorModel.Note);
+                    if (kinds.Any(MotorModel.HasLinearMotion)) result.ModelNotes.Add(MotorModel.DriveNote);
+                    if (kinds.Contains(Circuit.OpAmp))
+                        result.ModelNotes.Add("理想运算放大器采用高开环增益受控源模型（输入阻抗 10 MΩ），未模拟电源轨饱和与压摆率。");
+                    if (kinds.Contains(Circuit.BjtNpn))
+                        result.ModelNotes.Add("NPN 三极管采用通用 Gummel–Poon 直流模型（IS=1e-14 A，VAF=100 V，可调 β），未模拟高频结电容。");
+                    if (kinds.Contains(Circuit.Transformer))
+                        result.ModelNotes.Add("理想变压器采用高耦合度双绕组电感模型（k=0.9999，原边微阻 10 mΩ，Lp=10 H），适用于交流与暂态变压。");
+                    if (kinds.Contains(Circuit.LogicInverter))
+                        result.ModelNotes.Add("反相器为接地参考的行为模型，阈值为高电平的一半。未建模电源引脚、传播延时及数字事件。");
                     if (kinds.Contains(Circuit.Led)) result.ModelNotes.Add("LED 使用通用 SPICE 二极管模型，未做实物校准。");
+                    if (kinds.Any(kind => Circuit.IsDiode(kind) && kind != Circuit.Led)) result.ModelNotes.Add(DiodeModels.Note);
                     if (kinds.Contains(Circuit.PhotoSwitch) || kinds.Contains(Circuit.ThermalSwitch))
                         result.ModelNotes.Add("环境开关按阈值选择 0.25 Ω 或 1 GΩ，环境在单次仿真中保持恒定。");
-                    if (project.Name == Samples.Fan)
-                        result.ModelNotes.Add("风扇为等效电阻负载，结果表示电气开关状态。");
+                    if (kinds.Any(Circuit.IsTemperatureSensor))
+                        result.ModelNotes.Add("温度传感器按工程环境温度计算电阻（NTC：B = 3950 K，铂电阻：Callendar–Van Dusen），未模拟自热。");
+                    if (kinds.Contains(Circuit.PolarizedCapacitor))
+                        result.ModelNotes.Add("有极性电容使用理想电容模型，未模拟反接失效、漏电或 ESR。");
+                    if (project.Name == Samples.Fan || (project.Devices ?? new List<DeviceInstance>()).Any(device =>
+                        string.Equals(device.Definition.Id, Devices.FanLoadId, StringComparison.OrdinalIgnoreCase)))
+                        result.ModelNotes.Add(Devices.FanModelNote);
                     result.Solver = Path.GetFileNameWithoutExtension(binary);
                     result.ElapsedMilliseconds = watch.ElapsedMilliseconds;
                     result.Warnings = log.Where(line => line.IndexOf("warning", StringComparison.OrdinalIgnoreCase) >= 0)
@@ -203,30 +376,42 @@ namespace ElectroForge.Core
             {
                 var result = new Simulation { Analysis = analysis, Time = new List<double>(), Signals = new List<Signal>() };
                 int count = 0, points = 0;
-                bool values = false, real = false;
+                bool values = false;
+                var ac = analysis == "ac";
+                string flags = null;
                 string plot = null, line;
                 while ((line = input.ReadLine()) != null)
                 {
                     if (line.StartsWith("Plotname:")) plot = line.Substring(9).Trim();
-                    else if (line.StartsWith("Flags:")) real = Tokens(line).Contains("real");
+                    else if (line.StartsWith("Flags:")) flags = line;
                     else if (line.StartsWith("No. Variables:")) int.TryParse(line.Substring(14).Trim(), out count);
                     else if (line.StartsWith("No. Points:")) int.TryParse(line.Substring(11).Trim(), out points);
                     else if (line.Trim() == "Variables:")
                     {
-                        if (count <= 0 || count > 500) throw new InvalidDataException("求解结果的变量数无效。");
+                        if (count <= 0 || count > 1200) throw new InvalidDataException("求解结果的变量数无效。");
                         for (var i = 0; i < count; i++)
                         {
                             var fields = Tokens(ReadNonEmpty(input));
-                            if (fields.Length != 3) throw new InvalidDataException("求解器变量定义无效。");
-                            var unit = fields[2] == "voltage" ? "V" : fields[2] == "current" ? "A" : fields[2] == "time" ? "s" : "";
-                            result.Signals.Add(new Signal { Name = fields[1], Unit = unit, Values = new List<double>() });
+                            if (fields.Length < 3) throw new InvalidDataException("求解器变量定义无效。");
+                            var unit = fields[2] == "voltage" ? "V" : fields[2] == "current" ? "A" :
+                                fields[2] == "time" ? "s" : fields[2] == "frequency" ? "Hz" : "";
+                            var signalName = fields[1];
+                            if (unit == "A" && signalName.StartsWith("i(@", StringComparison.Ordinal))
+                            {
+                                var attribute = signalName.IndexOf('[', 3);
+                                if (attribute > 3) signalName = "i(" + signalName.Substring(3, attribute - 3) + ")";
+                            }
+                            result.Signals.Add(new Signal { Name = signalName, Unit = unit, Values = new List<double>(),
+                                Real = ac ? new List<double>() : null, Imaginary = ac ? new List<double>() : null });
                         }
                     }
                     else if (line.Trim() == "Values:") { values = true; break; }
                 }
 
-                var expectedPlot = analysis == "op" ? "Operating Point" : analysis == "dc" ? "DC transfer characteristic" : "Transient Analysis";
-                if (!values || !real || !string.Equals(plot, expectedPlot, StringComparison.OrdinalIgnoreCase) ||
+                var expectedPlot = analysis == "op" ? "Operating Point" : analysis == "dc" ? "DC transfer characteristic" :
+                    ac ? "AC Analysis" : "Transient Analysis";
+                if (!values || flags == null || !Tokens(flags).Contains(ac ? "complex" : "real") ||
+                    !string.Equals(plot, expectedPlot, StringComparison.OrdinalIgnoreCase) ||
                     points <= 0 || points > 100000 || result.Signals.Count != count)
                     throw new InvalidDataException("求解器返回了无效或不匹配的分析结果。");
                 for (var point = 0; point < points; point++)
@@ -234,11 +419,17 @@ namespace ElectroForge.Core
                     {
                         var fields = Tokens(ReadNonEmpty(input));
                         var expected = variable == 0 ? 2 : 1;
-                        double number;
-                        if (fields.Length != expected || !double.TryParse(fields[expected - 1], NumberStyles.Float,
-                            CultureInfo.InvariantCulture, out number) || !Circuit.Finite(number))
+                        if (fields.Length != expected)
                             throw new InvalidDataException("求解器返回了无效的采样值。");
-                        result.Signals[variable].Values.Add(number);
+                        var sample = fields[expected - 1];
+                        var signal = result.Signals[variable];
+                        if (ac)
+                        {
+                            var pair = sample.Split(',');
+                            if (pair.Length != 2) throw new InvalidDataException("求解器返回了无效的复数采样值。");
+                            signal.AddPhasor(ReadSample(pair[0]), ReadSample(pair[1]));
+                        }
+                        else signal.Values.Add(ReadSample(sample));
                     }
                 if (analysis != "op")
                 {
@@ -246,6 +437,14 @@ namespace ElectroForge.Core
                     {
                         if (result.Signals[0].Unit != "s") throw new InvalidDataException("瞬态结果缺少时间坐标。");
                         result.Time = result.Signals[0].Values;
+                    }
+                    else if (ac)
+                    {
+                        var frequency = result.Signals[0];
+                        if (frequency.Unit != "Hz" || frequency.Real[0] <= 0 ||
+                            frequency.Real.Zip(frequency.Real.Skip(1), (left, right) => left < right).Any(ascending => !ascending))
+                            throw new InvalidDataException("交流结果缺少递增的频率坐标。");
+                        result.FrequencyHz = frequency.Real;
                     }
                     else
                     {
@@ -256,6 +455,14 @@ namespace ElectroForge.Core
                 }
                 return result;
             }
+        }
+
+        private static double ReadSample(string text)
+        {
+            double value;
+            if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out value) || !Circuit.Finite(value))
+                throw new InvalidDataException("求解器返回了无效的采样值。");
+            return value;
         }
     }
 }

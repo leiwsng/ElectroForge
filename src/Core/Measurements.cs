@@ -91,15 +91,7 @@ namespace ElectroForge.Core
         {
             var signal = result.Signals.FirstOrDefault(item => string.Equals(item.Name, signalName, StringComparison.OrdinalIgnoreCase));
             if (signal == null || signal.Unit != unit) throw new InvalidDataException("仿真结果缺少信号或单位不匹配：" + signalName);
-            if (!time.HasValue && result.Analysis == "op") return signal.Values[0];
-            if (!time.HasValue || result.Analysis != "tran" || result.Time.Count == 0 ||
-                time.Value < result.Time[0] || time.Value > result.Time[result.Time.Count - 1])
-                throw new InvalidDataException("测量时间超出仿真范围：" + signalName);
-            var at = result.Time.BinarySearch(time.Value);
-            if (at >= 0) return signal.Values[at];
-            var next = ~at;
-            var fraction = (time.Value - result.Time[next - 1]) / (result.Time[next] - result.Time[next - 1]);
-            return signal.Values[next - 1] + fraction * (signal.Values[next] - signal.Values[next - 1]);
+            return SimulationProbes.ReadValue(result, signal, time);
         }
 
         public static Project Inject(Project source, string partId, string fault)

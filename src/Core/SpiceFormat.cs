@@ -31,6 +31,8 @@ namespace ElectroForge.Core
                 }
             }
             if (project.Parts.Count == 0) throw new InvalidDataException("网表没有可导入的元件。");
+            if (project.PreferredAnalysis == "ac" && project.AcSweep.Source == null)
+                throw new InvalidDataException("交流网表需要一个带 AC 1 的独立电压源。");
             Circuit.Validate(project, false);
             return project;
         }
@@ -50,6 +52,20 @@ namespace ElectroForge.Core
                         project.Sweep = new DcSweep { Source = fields[1], Start = ParseValue(fields[2]),
                             Stop = ParseValue(fields[3]), Step = ParseValue(fields[4]) };
                         project.PreferredAnalysis = "dc";
+                        return;
+                    }
+                    break;
+                case ".ac":
+                    int points;
+                    if (fields.Length == 5 && int.TryParse(fields[2], NumberStyles.None, CultureInfo.InvariantCulture, out points))
+                    {
+                        var ac = project.AcSweep ?? AcSweep.Default();
+                        ac.Spacing = fields[1].ToLowerInvariant();
+                        ac.Points = points;
+                        ac.StartHz = ParseValue(fields[3]);
+                        ac.StopHz = ParseValue(fields[4]);
+                        project.AcSweep = ac;
+                        project.PreferredAnalysis = "ac";
                         return;
                     }
                     break;
@@ -74,11 +90,31 @@ namespace ElectroForge.Core
                 case 'C': kind = Circuit.Capacitor; break;
                 case 'L': kind = Circuit.Inductor; break;
                 case 'V': kind = Circuit.Voltage; break;
-                default: throw new InvalidDataException("当前支持 R、C、L 与直流 V 元件。");
+                case 'I': kind = Circuit.CurrentSource; break;
+                default: throw new InvalidDataException("当前支持 R、C、L、直流电压源 V 和直流电流源 I。");
             }
-            var last = kind == Circuit.Voltage && fields.Length == 5 && fields[3].Equals("DC", StringComparison.OrdinalIgnoreCase) ? 4 : 3;
-            if (fields.Length != last + 1) throw new InvalidDataException("元件含有当前不支持的参数。");
-            var part = project.Add(kind, Circuit.Net(fields[1]), Circuit.Net(fields[2]), ParseValue(fields[last]));
+            var source = kind == Circuit.Voltage || kind == Circuit.CurrentSource;
+            var valueIndex = source && fields[3].Equals("DC", StringComparison.OrdinalIgnoreCase) ? 4 : 3;
+            var acIndex = fields.Length - 2;
+            var hasAc = kind == Circuit.Voltage && acIndex >= 3 && fields[acIndex].Equals("AC", StringComparison.OrdinalIgnoreCase);
+            double value;
+            if (hasAc && acIndex == 3)
+                value = 0;
+            else
+            {
+                if ((hasAc ? acIndex : fields.Length) != valueIndex + 1)
+                    throw new InvalidDataException("元件含有当前不支持的参数。");
+                value = ParseValue(fields[valueIndex]);
+            }
+            if (hasAc)
+            {
+                var ac = project.AcSweep ?? AcSweep.Default();
+                if (ParseValue(fields[acIndex + 1]) != 1 || ac.Source != null)
+                    throw new InvalidDataException("当前只支持一个幅值为 1 V、相位为 0° 的交流激励。");
+                ac.Source = refName;
+                project.AcSweep = ac;
+            }
+            var part = project.Add(kind, Circuit.Net(fields[1]), Circuit.Net(fields[2]), value);
             part.Designator = refName;
         }
 
@@ -105,9 +141,39 @@ namespace ElectroForge.Core
 
         public void Save(string path, Project project)
         {
-            var mode = project.PreferredAnalysis ?? (Devices.Expand(project).Exists(part => part.Kind == Circuit.Pulse) ? "tran" : "op");
+            var mode = project.PreferredAnalysis ?? (Devices.Expand(project).Exists(part => Circuit.IsTimeSource(part.Kind)) ? "tran" : "op");
             var deck = SpiceSolver.CreateNetlist(project, mode);
             File.WriteAllText(path, deck.Substring(0, deck.IndexOf(".control", StringComparison.Ordinal)) + ".end\n", Encoding.ASCII);
+        }
+
+        public void SaveForMultisim(string path, Project project)
+        {
+            Circuit.Validate(project, false);
+            var parts = Devices.Expand(project);
+            if (parts.Count == 0) throw new InvalidDataException("工程没有可导出到 Multisim 的元件。");
+
+            var deck = new StringBuilder("ElectroForge Multisim export\n");
+            foreach (var part in parts)
+            {
+                switch (part.Kind)
+                {
+                    case Circuit.Voltage:
+                    case Circuit.Battery:
+                    case Circuit.CurrentSource:
+                    case Circuit.Resistor:
+                    case Circuit.Capacitor:
+                    case Circuit.PolarizedCapacitor:
+                    case Circuit.Inductor:
+                        break;
+                    default:
+                        throw new InvalidDataException(part.Designator + "（" + Circuit.Label(part.Kind) +
+                            "）超出 Multisim 基础网表的导出范围。请改用通用 SPICE 导出并检查模型兼容性。");
+                }
+                deck.AppendLine(string.Join(" ", part.Designator, Circuit.Net(part.Positive), Circuit.Net(part.Negative),
+                    Circuit.Number(part.Value)));
+            }
+            deck.AppendLine(".END");
+            File.WriteAllText(path, deck.ToString(), Encoding.ASCII);
         }
     }
 }

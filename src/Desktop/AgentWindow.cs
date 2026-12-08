@@ -12,12 +12,12 @@ namespace ElectroForge.Desktop
     {
         internal Project Approved { get; private set; }
         private readonly ISolver solver;
-        private readonly CheckBox useModel = new CheckBox { Text = "使用我的模型接口", AutoSize = true };
-        private readonly TextBox endpoint = new TextBox { AccessibleName = "模型端点", Dock = DockStyle.Fill };
-        private readonly TextBox model = new TextBox { AccessibleName = "模型 ID", Dock = DockStyle.Fill };
-        private readonly TextBox key = new TextBox { AccessibleName = "API 密钥", Dock = DockStyle.Fill, UseSystemPasswordChar = true };
-        private readonly NumericUpDown rounds = new NumericUpDown { AccessibleName = "最大修改次数", Minimum = 0, Maximum = 6, Value = 4 };
-        private readonly NumericUpDown tokens = new NumericUpDown { AccessibleName = "单次输出 token", Minimum = 64, Maximum = 512, Value = 128, Increment = 64 };
+        private readonly UiCheck useModel = new UiCheck { Text = "使用我的模型接口", AutoSize = true, Switch = true };
+        private readonly UiTextBox endpoint = new UiTextBox { AccessibleName = "模型端点", Dock = DockStyle.Fill };
+        private readonly UiTextBox model = new UiTextBox { AccessibleName = "模型 ID", Dock = DockStyle.Fill };
+        private readonly UiTextBox key = new UiTextBox { AccessibleName = "API 密钥", Dock = DockStyle.Fill, UseSystemPasswordChar = true };
+        private readonly UiNumeric rounds = new UiNumeric { AccessibleName = "最大修改次数", Minimum = 0, Maximum = 6, Value = 4, TextAlign = HorizontalAlignment.Left };
+        private readonly UiNumeric tokens = new UiNumeric { AccessibleName = "单次输出 token", Minimum = 64, Maximum = 512, Value = 128, Increment = 64, TextAlign = HorizontalAlignment.Left };
         private bool busy;
 
         internal AgentWindow(ISolver solver)
@@ -26,18 +26,21 @@ namespace ElectroForge.Desktop
             Text = "Agent 自动设计 5 V 感光灯";
             Size = new Size(640, 540);
             StartPosition = FormStartPosition.CenterParent;
-            Font = new Font("Microsoft YaHei UI", 10);
+            Font = Theme.Body;
+            BackColor = Theme.Surface;
+            ForeColor = Theme.Ink;
             ShowInTaskbar = false;
             MaximizeBox = MinimizeBox = false;
 
-            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 10, Padding = new Padding(12) };
+            var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 10, Padding = new Padding(18, 14, 18, 14) };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 155));
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            for (var i = 0; i < 8; i++) root.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
+            for (var i = 0; i < 8; i++) root.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 43));
             Controls.Add(root);
-            var instruction = Workspace.BarLabel("验收目标：暗态 8–15 mA，亮态不超过 0.1 mA。");
+            var instruction = new IconLabel { Text = "验收目标：暗态 8–15 mA，亮态不超过 0.1 mA。", Icon = "info",
+                Dock = DockStyle.Fill, AutoSize = false, ForeColor = Theme.InkSoft };
             root.SetColumnSpan(instruction, 2);
             root.Controls.Add(instruction, 0, 0);
             root.SetColumnSpan(useModel, 2);
@@ -47,19 +50,21 @@ namespace ElectroForge.Desktop
             Input(root, "API 密钥（可选）", key, 4);
             Input(root, "最大修改次数", rounds, 5);
             Input(root, "单次输出 token", tokens, 6);
-            var notice = Workspace.BarLabel("默认离线运行；模型模式仅发送仿真数值和阻值约束。");
+            var notice = new IconLabel { Text = "默认离线运行；模型模式仅发送仿真数值和阻值约束。", Icon = "info",
+                Dock = DockStyle.Fill, AutoSize = false, ForeColor = Theme.Muted, Font = Theme.Small };
             root.SetColumnSpan(notice, 2);
             root.Controls.Add(notice, 0, 7);
-            var log = new TextBox { Dock = DockStyle.Fill, ReadOnly = true, Multiline = true, ScrollBars = ScrollBars.Vertical,
-                AccessibleName = "Agent 仿真和修改记录" };
+            var log = new UiTextBox { Dock = DockStyle.Fill, ReadOnly = true, Multiline = true, ScrollBars = ScrollBars.Vertical,
+                BackColor = Theme.SurfaceAlt, ForeColor = Theme.InkSoft, Font = Theme.Small, AccessibleName = "Agent 仿真和修改记录" };
             root.SetColumnSpan(log, 2);
             root.Controls.Add(log, 0, 8);
             var bar = Workspace.Toolbar();
+            bar.Padding = new Padding(0, 6, 0, 0);
             root.SetColumnSpan(bar, 2);
             root.Controls.Add(bar, 0, 9);
-            var apply = Workspace.Button("应用通过验收的工程", delegate { DialogResult = DialogResult.OK; });
+            var apply = Workspace.Button("应用通过验收的工程", "check", delegate { DialogResult = DialogResult.OK; });
             apply.Enabled = false;
-            var start = Workspace.Button("设计并验证", async delegate
+            var start = Workspace.Button("设计并验证", "play", async delegate
             {
                 busy = true;
                 foreach (Control control in bar.Controls) control.Enabled = false;

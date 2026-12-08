@@ -63,21 +63,32 @@ const editShape = {
   target: z.string().min(1).max(40),
 }
 
-async function edit({ project, output, ...fields }, operation) {
-  const input = await readPath(project, ".efproj")
-  const target = await newFile(output, ".efproj")
+async function withRequest(data, handler) {
   const scratch = await mkdtemp(join(tmpdir(), "electroforge-mcp-"))
-  const batch = join(scratch, "edit.json")
+  const batch = join(scratch, "request.json")
   try {
-    await writeFile(batch, JSON.stringify({ expectedRevision: 0, operation, ...fields }), { flag: "wx" })
-    await writeFile(target, "", { flag: "wx" })
-    try { await command(["edit", input, batch, target]) }
-    catch (error) { await unlink(target); throw error }
-    return JSON.parse(await command(["read", target]))
+    await writeFile(batch, JSON.stringify(data), { flag: "wx" })
+    return await handler(batch)
   } finally {
     await unlink(batch).catch(error => { if (error.code !== "ENOENT") throw error })
     await rmdir(scratch)
   }
+}
+
+async function writeProject(output, handler) {
+  const target = await newFile(output, ".efproj")
+  await writeFile(target, "", { flag: "wx" })
+  try { return await handler(target) }
+  catch (error) { await unlink(target); throw error }
+}
+
+async function edit({ project, output, deviceFile, ...fields }, operation) {
+  const input = await readPath(project, ".efproj")
+  const definition = deviceFile === undefined ? [] : [await readPath(deviceFile, ".efdevice")]
+  return withRequest({ expectedRevision: 0, operation, ...fields }, batch => writeProject(output, async target => {
+    await command(["edit", input, batch, target, ...definition])
+    return JSON.parse(await command(["read", target]))
+  }))
 }
 
 const server = new McpServer({ name: "electroforge", version: "0.1.0" })
@@ -92,13 +103,62 @@ function tool(id, description, inputSchema, handler) {
   })
 }
 
+const copyShape = { project: projectArg, output: projectArg }
+const kind = z.enum(["voltage", "pulse", "sine", "resistor", "capacitor", "inductor", "led", "diode_1n4148",
+  "diode_1n4007", "diode_1n5819", "diode_bzx55c5v1", "manual_switch", "photo_switch", "thermal_switch", "battery", "current_source",
+  "dc_motor", "conveyor_drive", "hoist_drive", "logic_inverter", "polarized_capacitor", "ntc_thermistor", "platinum_rtd",
+  "vcvs", "vccs", "opamp", "bjt_npn", "transformer"])
+const net = z.string().min(1).max(31).regex(/^(?:0|[A-Za-z][A-Za-z0-9_]{0,30})$/)
+const terminal = z.object({ id: z.string().uuid(), pin: z.number().int().min(0).max(31) })
+const position = z.number().finite().min(-10000000).max(10000000)
+const measurement = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("voltage"), positive: net }),
+  z.object({ kind: z.literal("difference"), positive: net, negative: net }),
+  z.object({ kind: z.literal("current"), target: z.string().min(1).max(40) }),
+])
+const environment = {
+  tempC: z.number().finite().min(-100).max(250).optional(),
+  lux: z.number().finite().min(0).max(10_000_000).optional(),
+}
+
+async function measure(project, request) {
+  const input = await readPath(project, ".efproj")
+  return withRequest(request, async batch => JSON.parse(await command(["measure", input, batch])))
+}
+
 tool("read_project", "Read a local ElectroForge project using the common engineering model", { project: projectArg },
   async ({ project }) => JSON.parse(await command(["read", await readPath(project, ".efproj")])))
 tool("validate_project", "Validate topology and parameters without running SPICE", { project: projectArg },
   async ({ project }) => ({ valid: true, message: await command(["validate", await readPath(project, ".efproj")]) }))
+tool("power_report", "Calculate DC branch voltages, currents and absorbed or supplied power", { project: projectArg },
+  async ({ project }) => JSON.parse(await command(["power", await readPath(project, ".efproj")])))
+tool("ac_power_report", "Calculate steady-state AC RMS voltage/current, active/reactive/apparent power (P/Q/S), power factor and phase angle from real ngspice transient simulation", { project: projectArg },
+  async ({ project }) => JSON.parse(await command(["ac-power", await readPath(project, ".efproj")])))
+tool("list_course_cases", "List the 10 built-in Chinese university Circuits course acceptance experiments with theoretical summaries", {},
+  async () => ({ cases: JSON.parse(await command(["course-list"])) }))
+tool("verify_course_case", "Run real ngspice verification for one course case key or 'all' and return actual vs theoretical error comparison", {
+  key: z.string().min(1).max(64),
+}, async ({ key }) => {
+  const parsed = JSON.parse(await command(["course-verify", key]))
+  return Array.isArray(parsed) ? { reports: parsed } : parsed
+})
+tool("generate_lab_report", "Run real ngspice and generate a structured Chinese lab report (JSON + Markdown) with BOM, simulation settings, measurements, DC/AC power and course error comparison", {
+  project: projectArg,
+  analysis: z.enum(["op", "tran", "dc", "ac"]).optional(),
+  output: projectArg.optional(),
+}, async ({ project, analysis, output }) => {
+  const input = await readPath(project, ".efproj")
+  const data = JSON.parse(await command(["report", input, ...(analysis ? [analysis] : [])]))
+  if (output !== undefined) {
+    const destination = await newFile(output, ".md")
+    await writeFile(destination, data.markdown, { flag: "wx", encoding: "utf8" })
+    return { ...data, file: relative(root, destination) }
+  }
+  return data
+})
 tool("add_part", "Add an electrical component to a new copy of the project", {
-  ...editShape, kind: z.enum(["voltage", "pulse", "resistor", "capacitor", "inductor", "led", "photo_switch", "thermal_switch"]),
-  positive: z.string().max(31), negative: z.string().max(31), value: z.number().finite(),
+  ...editShape, target: editShape.target.optional(), kind,
+  positive: net.optional(), negative: net.optional(), value: z.number().finite(),
 }, args => edit(args, "add_part"))
 tool("connect_ports", "Set the two network names for a component in a new copy", {
   ...editShape, positive: z.string().max(31), negative: z.string().max(31),
@@ -109,9 +169,88 @@ tool("set_parameter", "Set a component's SI value in a new project copy", {
 tool("inject_fault", "Create a separate circuit with a bounded resistor fault", {
   ...editShape, kind: z.enum(["open", "short", "high", "low"]),
 }, args => edit(args, "inject_fault"))
+tool("resolve_nets", "Resolve every top-level component, module, and GND terminal to its electrical net", { project: projectArg },
+  async ({ project }) => ({ terminals: JSON.parse(await command(["resolve-nets", await readPath(project, ".efproj")])) }))
+tool("place_ground", "Place an independent one-terminal GND symbol in a new project copy", {
+  ...copyShape, x: position, y: position,
+}, args => edit(args, "place_ground"))
+tool("connect_wire", "Wire two schematic terminals by stable item ID and zero-based pin index", {
+  ...copyShape, from: terminal, to: terminal,
+}, args => edit(args, "connect_wire"))
+tool("remove_wire", "Remove a schematic wire by ID and recalculate affected nets", {
+  ...copyShape, target: z.string().uuid(),
+}, args => edit(args, "remove_wire"))
+tool("branch_wire", "Split a wire at an explicit junction and optionally connect a terminal to that junction", {
+  ...copyShape, target: z.string().uuid(), x: position, y: position, from: terminal.optional(),
+}, args => edit(args, "branch_wire"))
+tool("disconnect_terminal", "Remove attached wires and named binding from a terminal", {
+  ...copyShape, from: terminal,
+}, args => edit(args, "disconnect_terminal"))
+tool("remove_schematic_item", "Remove a part, module, or GND by ID and remove any attached wires", {
+  ...copyShape, target: z.string().uuid(),
+}, args => edit(args, "remove_item"))
+tool("list_modules", "List built-ins, the project's module definitions, and an optional explicitly selected device file", {
+  project: projectArg, deviceFile: projectArg.optional(),
+}, async ({ project, deviceFile }) => ({ modules: JSON.parse(await command(["list-modules",
+  await readPath(project, ".efproj"), ...(deviceFile === undefined ? [] : [await readPath(deviceFile, ".efdevice")])])) }))
+tool("place_module", "Place a registered module by definition ID and optionally bind its ordered ports to named nets", {
+  ...copyShape, definitionId: z.string().uuid(), deviceFile: projectArg.optional(),
+  x: position, y: position, nets: z.array(net).min(1).max(32).optional(),
+}, ({ definitionId, ...args }) => edit({ ...args, kind: definitionId }, "place_module"))
+tool("bind_module_port", "Bind a named module port to a net in a fresh project copy", {
+  ...editShape, port: net, net,
+}, args => edit(args, "bind_port"))
+tool("assemble_thermal_fan", "Assemble the built-in fan in a new project copy and verify its supply in two temperature conditions", copyShape,
+  async ({ project, output }) => {
+    const input = await readPath(project, ".efproj")
+    return writeProject(output, async target => ({
+      file: relative(root, target), measurements: JSON.parse(await command(["assemble-fan", input, target])),
+    }))
+  })
+tool("assemble_motor_fan", "Assemble a thermal switch, supply and electromechanical DC motor fan in a new project and verify startup speed, current and torque", copyShape,
+  async ({ project, output }) => {
+    const input = await readPath(project, ".efproj")
+    return writeProject(output, async target => ({
+      file: relative(root, target), measurements: JSON.parse(await command(["assemble-motor-fan", input, target])),
+    }))
+  })
+tool("assemble_linear_drive", "Assemble and simulate a geared conveyor or hoist in a fresh project", {
+  ...copyShape, kind: z.enum(["conveyor_drive", "hoist_drive"]),
+}, async ({ project, output, kind }) => {
+  const input = await readPath(project, ".efproj")
+  return writeProject(output, async target => ({
+    file: relative(root, target), measurements: JSON.parse(await command(["assemble-drive", input, target, kind])),
+  }))
+})
+tool("read_multimeter", "Run a DC operating point and return a voltage difference, node voltage, or branch current in SI units", {
+  project: projectArg, ...environment, probe: measurement,
+}, ({ project, probe, ...conditions }) => measure(project, {
+  ...conditions, analysis: "op", channels: [{ ...probe, label: "meter" }],
+}))
+tool("read_oscilloscope", "Run transient analysis and read two voltage channels at a shared time cursor", {
+  project: projectArg, ...environment,
+  channelA: z.object({ positive: net, reference: net.optional() }),
+  channelB: z.object({ positive: net, reference: net.optional() }),
+  timeSeconds: z.number().finite().nonnegative().optional(), includeWaveforms: z.boolean().default(false),
+}, ({ project, channelA, channelB, ...rest }) => measure(project, {
+  ...rest, analysis: "tran", channels: [["A", channelA], ["B", channelB]].map(([label, { positive, reference }]) =>
+    ({ label, kind: reference === undefined ? "voltage" : "difference", positive, negative: reference })),
+}))
 tool("simulate", "Run real ngspice and return calculated simulation vectors with units", {
-  project: projectArg, analysis: z.enum(["op", "tran", "dc"]),
+  project: projectArg, analysis: z.enum(["op", "tran", "dc", "ac"]),
 }, async ({ project, analysis }) => JSON.parse(await command(["simulate", await readPath(project, ".efproj"), analysis])))
+const operatingSweep = {
+  project: projectArg, start: z.number().finite(), stop: z.number().finite(), step: z.number().finite(),
+}
+tool("sweep_parameter", "Compare DC operating points while varying the value of a top-level component", {
+  ...operatingSweep, part: z.string().min(1).max(36),
+}, async ({ project, part, start, stop, step }) => JSON.parse(await command([
+  "sweep-parameter", await readPath(project, ".efproj"), "op", part, String(start), String(stop), String(step),
+])))
+tool("sweep_temperature", "Compare DC operating points at different temperatures in Celsius", operatingSweep,
+  async ({ project, start, stop, step }) => JSON.parse(await command([
+    "sweep-temperature", await readPath(project, ".efproj"), "op", String(start), String(stop), String(step),
+  ])))
 tool("diagnose", "Compare actual ngspice candidates with a local measurement CSV", {
   project: projectArg, measurements: projectArg, part: z.string().max(31).optional(),
 }, async ({ project, measurements, part }) => JSON.parse(await command([

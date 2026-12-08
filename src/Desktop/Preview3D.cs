@@ -20,13 +20,23 @@ namespace ElectroForge.Desktop
             Dock = System.Windows.Forms.DockStyle.Fill;
             viewport.ShowCoordinateSystem = true;
             viewport.ShowViewCube = true;
-            viewport.Background = new SolidColorBrush(Color.FromRgb(229, 241, 241));
+            viewport.Background = new LinearGradientBrush(Color.FromRgb(247, 249, 252), Color.FromRgb(226, 233, 242),
+                new System.Windows.Point(0, 0), new System.Windows.Point(0, 1));
             viewport.Camera = new PerspectiveCamera(new Point3D(6, -11, 10), new Vector3D(-6, 11, -8),
                 new Vector3D(0, 0, 1), 42);
             Controls.Add(new ElementHost { Dock = System.Windows.Forms.DockStyle.Fill, Child = viewport, AccessibleName = "三维装配预览" });
-            Controls.Add(new System.Windows.Forms.Label { Dock = System.Windows.Forms.DockStyle.Top, Height = 27,
-                Text = "根据原理图生成的布局示意 · 右键拖动旋转，滚轮缩放",
-                TextAlign = System.Drawing.ContentAlignment.MiddleLeft });
+            var bar = new System.Windows.Forms.Panel { Dock = System.Windows.Forms.DockStyle.Top, Height = 34, BackColor = Theme.SurfaceAlt };
+            bar.Paint += delegate(object sender, System.Windows.Forms.PaintEventArgs e)
+            {
+                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                Theme.DrawIcon(e.Graphics, "cube", new System.Drawing.RectangleF(14, 9, 16, 16), Theme.Accent);
+                Theme.Label(e.Graphics, "根据原理图生成的布局示意 · 右键拖动旋转，滚轮缩放", Theme.Small,
+                    new System.Drawing.Rectangle(38, 0, bar.Width - 44, bar.Height), Theme.Muted,
+                    System.Windows.Forms.TextFormatFlags.VerticalCenter | System.Windows.Forms.TextFormatFlags.SingleLine);
+                using (var pen = new System.Drawing.Pen(Theme.Border))
+                    e.Graphics.DrawLine(pen, 0, bar.Height - 1, bar.Width, bar.Height - 1);
+            };
+            Controls.Add(bar);
         }
 
         public void Render(Project project)

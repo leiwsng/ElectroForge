@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
+using System.Linq;
+using System.Runtime.Serialization;
 using System.Text;
 using ElectroForge.Core;
 
@@ -10,7 +13,8 @@ namespace ElectroForge.Cli
     {
         private static readonly Dictionary<string, string> SamplesByKey = new Dictionary<string, string> {
             { "divider", Samples.Divider }, { "rc", Samples.Rc }, { "rl", Samples.Rl },
-            { "light", Samples.Lamp }, { "fan", Samples.Fan }, { "fault", Samples.Fault }
+            { "light", Samples.Lamp }, { "fan", Samples.Fan }, { "fault", Samples.Fault }, { "rectifier", Samples.Rectifier },
+            { "three-phase", Samples.ThreePhase }
         };
 
         private static int Main(string[] args)
@@ -32,20 +36,130 @@ namespace ElectroForge.Cli
                         Require(args, 3);
                         Emit(solver.Run(ProjectStore.Load(args[1]), args[2]));
                         break;
+                    case "logic-capture":
+                        Require(args, 4);
+                        Emit(LogicCapture.FromTransient(solver.Run(ProjectStore.Load(args[1]), "tran"),
+                            args[2].Split(','), ParseNumber(args[3])));
+                        break;
+                    case "monte-carlo":
+                        Require(args, 6);
+                        Emit(MonteCarlo.Run(solver, ProjectStore.Load(args[1]), args[2],
+                            int.Parse(args[3], CultureInfo.InvariantCulture), int.Parse(args[4], CultureInfo.InvariantCulture),
+                            ParseNumber(args[5])));
+                        break;
+                    case "sweep-parameter":
+                        Require(args, 7);
+                        Emit(SimulationSweeps.Parameter(solver, ProjectStore.Load(args[1]), args[2], args[3],
+                            ParseNumber(args[4]), ParseNumber(args[5]), ParseNumber(args[6])));
+                        break;
+                    case "sweep-temperature":
+                        Require(args, 6);
+                        Emit(SimulationSweeps.Temperature(solver, ProjectStore.Load(args[1]), args[2],
+                            ParseNumber(args[3]), ParseNumber(args[4]), ParseNumber(args[5])));
+                        break;
                     case "validate":
                         Require(args, 2);
                         Circuit.Validate(ProjectStore.Load(args[1]), true);
                         Console.WriteLine("工程已通过校验。");
+                        break;
+                    case "erc":
+                        Require(args, 2);
+                        var issues = ElectricalRules.Check(ProjectStore.Load(args[1]));
+                        Emit(issues);
+                        return issues.Any(issue => issue.Severity == "error") ? 1 : 0;
+                    case "power":
+                        Require(args, 2);
+                        Emit(PowerReport.Calculate(ProjectStore.Load(args[1]), solver));
+                        break;
+                    case "ac-power":
+                        Require(args, 2);
+                        Emit(PowerReport.CalculateAc(ProjectStore.Load(args[1]), solver));
+                        break;
+                    case "course-list":
+                        Emit(CourseCases.All);
+                        break;
+                    case "course-export":
+                        Require(args, 3);
+                        ProjectStore.Save(args[2], CourseCases.Create(args[1]));
+                        break;
+                    case "course-verify":
+                        Require(args, 2);
+                        if (string.Equals(args[1], "all", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var allReports = CourseCases.VerifyAll(solver);
+                            Emit(allReports);
+                            return allReports.All(r => r.Passed) ? 0 : 1;
+                        }
+                        var singleReport = CourseCases.Verify(args[1], solver);
+                        Emit(singleReport);
+                        return singleReport.Passed ? 0 : 1;
+                    case "report":
+                        if (args.Length < 2 || args.Length > 3) throw new ArgumentException("用法：report <工程> [分析模式]");
+                        Emit(LabReport.Generate(ProjectStore.Load(args[1]), solver, args.Length == 3 ? args[2] : null));
+                        break;
+                    case "export-report":
+                        if (args.Length < 3 || args.Length > 4) throw new ArgumentException("用法：export-report <工程> <输出.md> [分析模式]");
+                        var mdReport = LabReport.Generate(ProjectStore.Load(args[1]), solver, args.Length == 4 ? args[3] : null);
+                        File.WriteAllText(args[2], mdReport.Markdown, new UTF8Encoding(true));
+                        break;
+                    case "list-kicad-symbols":
+                        Require(args, 2);
+                        Emit(KiCadLibrary.Read(args[1]));
+                        break;
+                    case "place-kicad-symbol":
+                        if (args.Length != 5 && args.Length != 6)
+                            throw new ArgumentException("用法：place-kicad-symbol <工程> <库> <符号 ID> <输出> [双端模型]");
+                        var libraryProject = ProjectStore.Load(args[1]);
+                        var selectedSymbol = KiCadLibrary.Read(args[2]).Find(symbol => symbol.Id == args[3]);
+                        if (selectedSymbol == null) throw new InvalidDataException("找不到 KiCad 符号：" + args[3]);
+                        if (args.Length == 6) selectedSymbol = selectedSymbol.WithModel(args[5]);
+                        selectedSymbol.Place(libraryProject);
+                        ProjectStore.Save(args[4], libraryProject);
                         break;
                     case "read":
                         Require(args, 2);
                         Emit(ProjectStore.Load(args[1]));
                         break;
                     case "edit":
-                        Require(args, 4);
-                        var session = new EngineeringSession(ProjectStore.Load(args[1]), solver);
+                        if (args.Length != 4 && args.Length != 5) throw new ArgumentException("用法：edit <工程> <请求> <输出> [设备定义]");
+                        var session = new EngineeringSession(ProjectStore.Load(args[1]), solver,
+                            args.Length == 5 ? new[] { Devices.Load(args[4]) } : null);
                         session.Apply(Json.FromString<EngineeringEdit>(File.ReadAllText(args[2])));
                         session.Export(args[3]);
+                        break;
+                    case "list-modules":
+                        if (args.Length != 2 && args.Length != 3) throw new ArgumentException("用法：list-modules <工程> [设备定义]");
+                        Emit(new EngineeringSession(ProjectStore.Load(args[1]), solver,
+                            args.Length == 3 ? new[] { Devices.Load(args[2]) } : null).AvailableModules());
+                        break;
+                    case "resolve-nets":
+                        Require(args, 2);
+                        Emit(SchematicConnections.Resolve(ProjectStore.Load(args[1])).Select(item => new TerminalNet
+                            { Terminal = item.Key, Net = item.Value }).ToArray());
+                        break;
+                    case "measure":
+                        Require(args, 3);
+                        var source = ProjectStore.Load(args[1]);
+                        var request = Json.FromString<InstrumentRequest>(File.ReadAllText(args[2]));
+                        Emit(request.Measure(source, solver));
+                        break;
+                    case "assemble-fan":
+                        Require(args, 3);
+                        var fan = ProjectAgent.AssembleFan(ProjectStore.Load(args[1]), solver, null, System.Threading.CancellationToken.None);
+                        ProjectStore.Save(args[2], fan.Draft);
+                        Emit(fan.Measurements);
+                        break;
+                    case "assemble-motor-fan":
+                        Require(args, 3);
+                        var motorFan = ProjectAgent.AssembleMotorFan(ProjectStore.Load(args[1]), solver, null, System.Threading.CancellationToken.None);
+                        ProjectStore.Save(args[2], motorFan.Draft);
+                        Emit(motorFan.Measurements);
+                        break;
+                    case "assemble-drive":
+                        Require(args, 4);
+                        var drive = ProjectAgent.AssembleLinearDrive(ProjectStore.Load(args[1]), solver, args[3], null, System.Threading.CancellationToken.None);
+                        ProjectStore.Save(args[2], drive.Draft);
+                        Emit(drive.Measurements);
                         break;
                     case "diagnose":
                         if (args.Length < 3 || args.Length > 4) throw new ArgumentException("用法：diagnose <工程> <测量 CSV> [位号]");
@@ -66,6 +180,10 @@ namespace ElectroForge.Cli
                         Require(args, 3);
                         new SpiceFormat().Save(args[2], ProjectStore.Load(args[1]));
                         break;
+                    case "export-kicad":
+                        Require(args, 3);
+                        new KiCadFormat().Save(args[2], ProjectStore.Load(args[1]));
+                        break;
                     case "pack":
                         Require(args, 4);
                         Devices.Save(args[3], Devices.Pack(ProjectStore.Load(args[1]), args[2].Split(',')));
@@ -82,8 +200,19 @@ namespace ElectroForge.Cli
                         registry.Load(args[1]);
                         Emit(registry.Names(args[2]));
                         break;
+                    case "plugin-index":
+                        Require(args, 5);
+                        Emit(PluginCatalog.Read(args[1], args[2], args[3], args[4]));
+                        break;
+                    case "plugin-device":
+                        Require(args, 7);
+                        var catalog = PluginCatalog.Read(args[1], args[2], args[3], args[4]);
+                        var package = catalog.Entries.Find(entry => entry.Id == args[5]);
+                        if (package == null) throw new InvalidDataException("索引中找不到指定插件。");
+                        Emit(PluginCatalog.LoadDevice(package, args[6]));
+                        break;
                     default:
-                        Console.Error.WriteLine("用法：sample | simulate | validate | read | edit | diagnose | design-light | import-spice | export-spice | pack | instantiate | plugin");
+                        Console.Error.WriteLine("用法：sample | simulate | logic-capture | monte-carlo | sweep-parameter | sweep-temperature | measure | power | validate | erc | read | resolve-nets | edit | list-modules | list-kicad-symbols | place-kicad-symbol | assemble-fan | assemble-motor-fan | assemble-drive | diagnose | design-light | import-spice | export-spice | export-kicad | pack | instantiate | plugin | plugin-index | plugin-device");
                         return 2;
                 }
                 return 0;
@@ -100,5 +229,81 @@ namespace ElectroForge.Cli
             if (args.Length != length) throw new ArgumentException("命令参数数量有误：" + args[0]);
         }
         private static void Emit(object value) { Console.WriteLine(Json.ToString(value)); }
+        private static double ParseNumber(string value) { return double.Parse(value, NumberStyles.Float, CultureInfo.InvariantCulture); }
+
+        [DataContract]
+        private sealed class TerminalNet
+        {
+            [DataMember(Name = "terminal")] public SchematicTerminal Terminal;
+            [DataMember(Name = "net")] public string Net;
+        }
+
+        [DataContract]
+        private sealed class InstrumentRequest
+        {
+            [DataMember(Name = "analysis")] public string Analysis { get; set; }
+            [DataMember(Name = "timeSeconds")] public double? Time { get; set; }
+            [DataMember(Name = "tempC")] public double? Temperature { get; set; }
+            [DataMember(Name = "lux")] public double? Lux { get; set; }
+            [DataMember(Name = "channels")] public List<InstrumentChannel> Channels { get; set; }
+            [DataMember(Name = "includeWaveforms")] public bool IncludeWaveforms { get; set; }
+
+            internal InstrumentReading Measure(Project project, ISolver solver)
+            {
+                if ((Analysis != "op" && Analysis != "tran") || Channels == null || Channels.Count < 1 || Channels.Count > 2)
+                    throw new InvalidDataException("仪器请求需要 1–2 路测量及 op 或 tran 分析。");
+                if (Time.HasValue && Analysis != "tran") throw new InvalidDataException("时间游标仅用于瞬态分析。");
+                if (Analysis == "tran" && !Time.HasValue && !IncludeWaveforms)
+                    throw new InvalidDataException("瞬态测量需要指定时间游标或请求波形。");
+                var environment = (project.Environment ?? Conditions.Default()).Copy();
+                if (Temperature.HasValue) environment.TempC = Temperature.Value;
+                if (Lux.HasValue) environment.Lux = Lux.Value;
+                var simulation = new EngineeringSession(project, solver).Simulate(Analysis, environment);
+                return new InstrumentReading { Analysis = Analysis, Environment = environment, Solver = simulation.Solver,
+                    Cursor = Time, Time = IncludeWaveforms && Analysis == "tran" ? simulation.Time : null,
+                    Warnings = simulation.Warnings, ModelNotes = simulation.ModelNotes,
+                    Channels = Channels.Select(channel =>
+                    {
+                        var signal = SimulationProbes.Measure(project, simulation, channel.Kind, channel.Positive, channel.Negative, channel.Target);
+                        if (signal == null || signal.Values.Count == 0) throw new InvalidDataException("未得到 " + channel.Label + " 的测量信号。");
+                        return new ChannelReading { Label = channel.Label, Signal = signal.Name, Unit = signal.Unit,
+                            Value = Analysis == "op" || Time.HasValue ? (double?)SimulationProbes.ReadValue(simulation, signal, Time) : null,
+                            Values = IncludeWaveforms && Analysis == "tran" ? signal.Values : null };
+                    }).ToList() };
+            }
+        }
+
+        [DataContract]
+        private sealed class InstrumentChannel
+        {
+            [DataMember(Name = "label")] public string Label { get; set; }
+            [DataMember(Name = "kind")] public string Kind { get; set; }
+            [DataMember(Name = "positive")] public string Positive { get; set; }
+            [DataMember(Name = "negative")] public string Negative { get; set; }
+            [DataMember(Name = "target")] public string Target { get; set; }
+        }
+
+        [DataContract]
+        private sealed class InstrumentReading
+        {
+            [DataMember(Name = "analysis")] public string Analysis;
+            [DataMember(Name = "solver")] public string Solver;
+            [DataMember(Name = "environment")] public Conditions Environment;
+            [DataMember(Name = "cursorSeconds", EmitDefaultValue = false)] public double? Cursor;
+            [DataMember(Name = "timeSeconds", EmitDefaultValue = false)] public List<double> Time;
+            [DataMember(Name = "channels")] public List<ChannelReading> Channels;
+            [DataMember(Name = "warnings")] public List<string> Warnings;
+            [DataMember(Name = "modelNotes")] public List<string> ModelNotes;
+        }
+
+        [DataContract]
+        private sealed class ChannelReading
+        {
+            [DataMember(Name = "label")] public string Label;
+            [DataMember(Name = "signal")] public string Signal;
+            [DataMember(Name = "unit")] public string Unit;
+            [DataMember(Name = "value", EmitDefaultValue = false)] public double? Value;
+            [DataMember(Name = "values", EmitDefaultValue = false)] public List<double> Values;
+        }
     }
 }

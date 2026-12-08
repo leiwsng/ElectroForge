@@ -13,19 +13,113 @@ const cli = process.env.ELECTROFORGE_CLI ?? join(here, "..", "outputs", "Electro
 const client = new Client({ name: "electroforge-check", version: "0.1.0" })
 try {
   execFileSync(cli, ["sample", "divider", join(directory, "base.efproj")])
+  execFileSync(cli, ["sample", "rc", join(directory, "rc.efproj")])
+  execFileSync(cli, ["sample", "three-phase", join(directory, "three-phase.efproj")])
+  execFileSync(cli, ["pack", join(directory, "base.efproj"), "vin,out,0", join(directory, "divider.efdevice")])
   const transport = new StdioClientTransport({ command: process.execPath, args: [join(here, "server.mjs"), directory],
     env: { ...process.env, ELECTROFORGE_CLI: cli }, stderr: "pipe" })
   await client.connect(transport)
-  assert.equal((await client.listTools()).tools.length, 9)
+  const tools = new Set((await client.listTools()).tools.map(item => item.name))
+  for (const name of ["connect_wire", "list_modules", "assemble_thermal_fan", "read_multimeter", "read_oscilloscope", "ac_power_report", "list_course_cases", "verify_course_case", "generate_lab_report"])
+    assert.ok(tools.has(name), name)
   const call = (name, args) => client.callTool({ name, arguments: args })
   const original = await call("simulate", { project: "base.efproj", analysis: "op" })
+  const power = (await call("power_report", { project: "base.efproj" })).structuredContent
+  assert.equal(power.complete, true)
+  assert.ok(Math.abs(power.suppliedWatts - 0.0125) < 1e-8)
+  const acPower = (await call("ac_power_report", { project: "three-phase.efproj" })).structuredContent
+  assert.equal(acPower.complete, true)
+  assert.ok(Math.abs(acPower.frequencyHz - 50) < 0.1)
+  assert.ok(Math.abs(acPower.absorbedActiveWatts - 2.16) < 0.02)
+  assert.ok(Math.abs(acPower.suppliedActiveWatts - 2.16) < 0.02)
+  const courseList = (await call("list_course_cases", {})).structuredContent.cases
+  assert.equal(courseList.length, 10)
+  const pfReport = (await call("verify_course_case", { key: "power-factor" })).structuredContent
+  assert.equal(pfReport.passed, true)
+  const labReport = (await call("generate_lab_report", { project: "three-phase.efproj", analysis: "tran", output: "three-phase-report.md" })).structuredContent
+  assert.equal(labReport.file, "three-phase-report.md")
+  assert.ok(labReport.markdown.includes("交流稳态功率"))
   assert.equal(original.structuredContent.signals.find(signal => signal.name === "v(out)").values[0], 2.5)
+  const ac = (await call("simulate", { project: "rc.efproj", analysis: "ac" })).structuredContent
+  assert.ok(ac.frequencyHz.length > 100)
+  assert.equal(ac.signals.find(signal => signal.name === "v(out)").imaginary.length, ac.frequencyHz.length)
+  const parameterSweep = (await call("sweep_parameter", { project: "base.efproj", part: "R2", start: 0, stop: 2000, step: 1000 })).structuredContent
+  assert.ok(parameterSweep.points[0].error)
+  assert.ok(Math.abs(parameterSweep.points[2].simulation.signals.find(signal => signal.name === "v(out)").values[0] - 10 / 3) < 1e-6)
+  const tempSweep = (await call("sweep_temperature", { project: "base.efproj", start: 40, stop: 20, step: -20 })).structuredContent
+  assert.deepEqual(tempSweep.points.map(point => point.value), [40, 20])
   assert.equal((await call("set_parameter", { project: "base.efproj", output: "candidate.efproj", target: "R2", value: 2000 })).isError, undefined)
   const candidate = await call("simulate", { project: "candidate.efproj", analysis: "op" })
   assert.ok(Math.abs(candidate.structuredContent.signals.find(signal => signal.name === "v(out)").values[0] - 10 / 3) < 1e-6)
   assert.equal((await call("read_project", { project: "../outside.efproj" })).isError, true)
   assert.equal((await call("export_spice", { project: "candidate.efproj", output: "candidate.cir" })).structuredContent.file, "candidate.cir")
-  console.log("MCP tools, actual ngspice, structured edits, export, and workspace boundary: OK")
+  const voltmeter = await call("read_multimeter", { project: "base.efproj", probe: { kind: "difference", positive: "out", negative: "vin" } })
+  assert.equal(voltmeter.structuredContent.channels[0].value, -2.5)
+  const ammeter = await call("read_multimeter", { project: "base.efproj", probe: { kind: "current", target: "R1" } })
+  assert.equal(ammeter.structuredContent.channels[0].value, 0.0025)
+  const scope = await call("read_oscilloscope", { project: "rc.efproj", channelA: { positive: "vin" },
+    channelB: { positive: "out" }, timeSeconds: 0.001, includeWaveforms: true })
+  assert.equal(scope.structuredContent.channels[0].value, 5)
+  assert.ok(Math.abs(scope.structuredContent.channels[1].value - 3.1606) < 0.00001)
+  assert.equal(scope.structuredContent.channels[1].values.length, scope.structuredContent.timeSeconds.length)
+  assert.equal((await call("read_oscilloscope", { project: "rc.efproj", channelA: { positive: "vin" },
+    channelB: { positive: "out" }, timeSeconds: 1 })).isError, true)
+
+  const added = (await call("add_part", { project: "base.efproj", output: "floating.efproj", kind: "battery", value: 9 })).structuredContent
+  const battery = added.parts.at(-1)
+  assert.notEqual(battery.positiveNet, battery.negativeNet)
+  assert.notEqual(battery.positiveNet, "0")
+  assert.notEqual(battery.negativeNet, "0")
+  for (const [kind, value] of [["polarized_capacitor", 0.0001], ["ntc_thermistor", 10000], ["platinum_rtd", 100]]) {
+    const result = await call("add_part", { project: "base.efproj", output: kind + ".efproj", kind, value })
+    assert.equal(result.structuredContent.parts.at(-1).kind, kind)
+  }
+  const withGround = (await call("place_ground", { project: "floating.efproj", output: "ground.efproj", x: 100, y: 200 })).structuredContent
+  const ground = withGround.grounds[0]
+  const connected = (await call("connect_wire", { project: "ground.efproj", output: "wired.efproj",
+    from: { id: ground.id, pin: 0 }, to: { id: battery.id, pin: 1 } })).structuredContent
+  const resolved = (await call("resolve_nets", { project: "wired.efproj" })).structuredContent.terminals
+  assert.equal(resolved.find(item => item.terminal.id === battery.id && item.terminal.pin === 1).net, "0")
+  const branched = (await call("branch_wire", { project: "wired.efproj", output: "branched.efproj",
+    target: connected.wires[0].id, x: 130, y: 200 })).structuredContent
+  assert.equal(branched.junctions.length, 1)
+  assert.equal(branched.wires.length, 2)
+  const branchedNets = (await call("resolve_nets", { project: "branched.efproj" })).structuredContent.terminals
+  assert.equal(branchedNets.find(item => item.terminal.id === branched.junctions[0].id).net, "0")
+  await call("remove_wire", { project: "wired.efproj", output: "cut.efproj", target: connected.wires[0].id })
+  const cut = (await call("resolve_nets", { project: "cut.efproj" })).structuredContent.terminals
+  assert.equal(cut.find(item => item.terminal.id === battery.id && item.terminal.pin === 1).net, battery.negativeNet)
+
+  const modules = (await call("list_modules", { project: "base.efproj" })).structuredContent.modules
+  const selectedModule = (await call("list_modules", { project: "rc.efproj", deviceFile: "divider.efdevice" }))
+    .structuredContent.modules.find(item => item.ports.length === 3)
+  assert.ok(selectedModule)
+  const userDevice = await call("place_module", { project: "rc.efproj", output: "user-module.efproj",
+    definitionId: selectedModule.id, deviceFile: "divider.efdevice", x: 480, y: 140, nets: ["vin", "v2", "0"] })
+  assert.equal(userDevice.structuredContent.devices[0].definition.id, selectedModule.id)
+  const registered = modules.find(item => item.name === "直流电源 12 V")
+  const moduleCopy = await call("place_module", { project: "base.efproj", output: "module.efproj",
+    definitionId: registered.id, x: 100, y: 100 })
+  const attached = await call("bind_module_port", { project: "module.efproj", output: "bound.efproj",
+    target: moduleCopy.structuredContent.devices[0].name, port: "gnd", net: "0" })
+  assert.equal(attached.structuredContent.devices[0].nets[0], "0")
+  const fan = (await call("assemble_thermal_fan", { project: "base.efproj", output: "fan.efproj" })).structuredContent
+  assert.ok(Math.abs(fan.measurements[0].signal.values[0]) < 0.000001)
+  assert.ok(Math.abs(fan.measurements[1].signal.values[0] - 11.8518519) < 0.000001)
+  const motor = (await call("assemble_motor_fan", { project: "base.efproj", output: "motor.efproj" })).structuredContent
+  assert.ok(Math.abs(motor.measurements[0].signal.values[0]) < 0.001)
+  assert.ok(Math.abs(motor.measurements[1].signal.values[0] - 2728.37) < 0.02)
+  const motorTrace = (await call("simulate", { project: "motor.efproj", analysis: "tran" })).structuredContent
+  assert.ok(motorTrace.signals.find(item => item.name === "torque(x_u3_1)").values.at(-1) > 0)
+  for (const [kind, travel] of [["conveyor_drive", 1.37026], ["hoist_drive", 0.56759]]) {
+    const response = await call("assemble_linear_drive", { project: "base.efproj", output: kind + ".efproj", kind })
+    assert.ok(!response.isError, response.content.map(item => item.text).join("\n"))
+    const drive = response.structuredContent
+    assert.equal(drive.measurements[0].signal.unit, "m")
+    assert.ok(Math.abs(drive.measurements[0].signal.values[0] - travel) < 0.001)
+  }
+  assert.equal((await call("read_project", { project: "base.efproj" })).structuredContent.parts.length, 3)
+  console.log("MCP stdio, ngspice instrument readouts, terminal wiring, registered modules, fan assembly, and workspace boundary: OK")
 } finally {
   await client.close()
   rmSync(directory, { recursive: true, force: true })

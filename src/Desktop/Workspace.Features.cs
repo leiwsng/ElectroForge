@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
@@ -12,6 +12,14 @@ namespace ElectroForge.Desktop
 {
     internal sealed partial class Workspace
     {
+        private readonly List<DeviceDefinition> loadedModules = new List<DeviceDefinition>();
+
+        private List<DeviceDefinition> AgentModules()
+        {
+            return loadedModules.Concat(plugins.Names("device").Select(registered =>
+                plugins.Resolve<Func<DeviceDefinition>>("device", registered)())).ToList();
+        }
+
         private List<Measurement> observations;
         private Diagnosis lastDiagnosis;
         private string measurementPath;
@@ -25,66 +33,91 @@ namespace ElectroForge.Desktop
             return plugins.Resolve<Func<ISolver>>("solver", solverExtension)();
         }
 
-        private Button MakeToolsButton()
+        private UiButton MakeToolsButton()
         {
-            var menu = new ContextMenuStrip();
+            var menu = Theme.Menu();
             AddMenu(menu, "恢复上次保存的版本…", Recover);
             undoAgent = menu.Items.Add("撤销 AI 修改", null, delegate { UndoAgent(); });
             undoAgent.Enabled = false;
-            AddMenu(menu, "检查电路连接", CheckCircuit);
-            AddMenu(menu, "设置直流扫描…", ConfigureSweep);
+            menu.Items.Add(new ToolStripSeparator());
+            AddMenu(menu, "电气规则检查…", CheckCircuit);
+            AddMenu(menu, "直流功率报告…", OpenPowerReport);
+            AddMenu(menu, "交流功率与相量图…", OpenAcPowerReport);
+            AddMenu(menu, "大学电路课程案例 (10 项)…", OpenCourseCases);
+            AddMenu(menu, "导出高清原理图 PNG（《电路》第六版规范）…", ExportSchematicPng);
+            AddMenu(menu, "生成实验报告 (Markdown)…", ExportLabReport);
+            AddMenu(menu, "逻辑分析仪…", OpenLogicCapture);
+            AddMenu(menu, "蒙特卡洛容差分析…", OpenMonteCarlo);
+            AddMenu(menu, "连接所选模块总线…", ConnectSelectedBus);
+            AddMenu(menu, "设置直流扫描…", () => OpenSimulationSettings(2));
+            AddMenu(menu, "元件参数扫描…", () => RunOperatingSweep(false));
+            AddMenu(menu, "温度扫描…", () => RunOperatingSweep(true));
+            AddMenu(menu, "机电运行…", () => OpenMotorPlayback(null));
             AddMenu(menu, "封装当前电路…", PackDevice);
             AddMenu(menu, "放置设备文件…", OpenDevice);
+            AddMenu(menu, "浏览 KiCad 符号库…", BrowseKiCadLibrary);
+            AddMenu(menu, "应用 KiCad 标准符号", ApplyStandardSymbols);
+            menu.Items.Add(new ToolStripSeparator());
             AddMenu(menu, "导入 SPICE 网表…", () => ImportFormat(new SpiceFormat(), "SPICE 网表 (*.cir;*.sp)|*.cir;*.sp"));
-            AddMenu(menu, "导出 SPICE 网表…", () => ExportFormat(new SpiceFormat()));
+            AddMenu(menu, "导出 SPICE 网表…", () => ExportFormat(new SpiceFormat().Save, "SPICE 网表 (*.cir)|*.cir"));
+            AddMenu(menu, "导出到 Multisim…", () => ExportFormat(new SpiceFormat().SaveForMultisim,
+                "Multisim SPICE 网表 (*.cir)|*.cir", "electroforge-multisim.cir", "在 Multisim 中用「文件 → 打开」导入，再设置仿真"));
+            AddMenu(menu, "导出 KiCad 原理图…", () => ExportFormat(new KiCadFormat().Save,
+                "KiCad 原理图 (*.kicad_sch)|*.kicad_sch", "electroforge.kicad_sch", "模块已展开，需在 KiCad 中映射封装与模型"));
             AddMenu(menu, "添加照片或固件参考…", AddReference);
             AddMenu(menu, "导入三维模型…", ImportModel);
             AddMenu(menu, "工程资料…", ShowReferences);
+            menu.Items.Add(new ToolStripSeparator());
             AddMenu(menu, "Agent 自动设计感光灯…", OpenAgent);
-            AddMenu(menu, "加载本地插件…", LoadPlugin);
+            AddMenu(menu, "插件管理中心…", OpenPluginCenter);
             AddMenu(menu, "使用插件贡献…", UsePlugin);
-            AddMenu(menu, "禁用插件…", DisablePlugin);
-            return Button("工具 ▾", (sender, args) => menu.Show((Control)sender, new Point(0, ((Control)sender).Height)));
+            return Button("工具 ▾", "tools", (sender, args) => menu.Show((Control)sender, new Point(0, ((Control)sender).Height)));
         }
 
         private void CheckCircuit()
         {
-            Circuit.Validate(Snapshot(), true);
-            ShowMessage("电路连接、位号与参数已通过检查");
-        }
-
-        private void ConfigureSweep()
-        {
-            var next = Snapshot();
-            var sources = Devices.Expand(next).Where(part => part.Kind == Circuit.Voltage).ToList();
-            if (sources.Count == 0) throw new InvalidDataException("请先放置独立直流电压源。");
-            var sweep = next.Sweep ?? DcSweep.Default(sources[0]);
-            var reply = Ask("直流电压扫描", "选择电压源位号，设置从起始值到终止值的电压步长。",
-                new[] { Tuple.Create("电压源 · " + string.Join(", ", sources.Select(part => part.Designator)), sweep.Source),
-                    Tuple.Create("起始 (V)", Circuit.Number(sweep.Start)), Tuple.Create("终止 (V)", Circuit.Number(sweep.Stop)),
-                    Tuple.Create("步长 (V)", Circuit.Number(sweep.Step)) });
-            if (reply == null) return;
-            var source = sources.FirstOrDefault(part => string.Equals(part.Designator, reply[0].Trim(), StringComparison.OrdinalIgnoreCase));
-            double start, stop, step;
-            if (source == null || !double.TryParse(reply[1], NumberStyles.Float, CultureInfo.InvariantCulture, out start) ||
-                !double.TryParse(reply[2], NumberStyles.Float, CultureInfo.InvariantCulture, out stop) ||
-                !double.TryParse(reply[3], NumberStyles.Float, CultureInfo.InvariantCulture, out step))
-                throw new InvalidDataException("请选择现有电压源并输入有效的起始、终止与步长。");
-            var configured = new DcSweep { Source = source.Designator, Start = start, Stop = stop, Step = step };
-            configured.Validate();
-            project.Sweep = configured;
-            if (analysis.SelectedIndex == 2) Changed();
-            else analysis.SelectedIndex = 2;
-            ShowMessage("已设置 " + source.Designator + " · " + start + " 到 " + stop + " V · F5 运行");
+            var issues = ElectricalRules.Check(Snapshot(false));
+            if (issues.Count == 0) { ShowMessage("电气规则检查通过"); return; }
+            using (var dialog = Window("电气规则检查", 710, 415))
+            {
+                var grid = MakeGrid();
+                grid.Dock = DockStyle.Fill;
+                grid.ReadOnly = true;
+                grid.Columns.Add("severity", "级别");
+                grid.Columns.Add("part", "元件");
+                grid.Columns.Add("message", "问题");
+                grid.Columns[0].FillWeight = 22;
+                grid.Columns[1].FillWeight = 30;
+                foreach (var issue in issues)
+                    grid.Rows.Add(issue.Severity == "error" ? "错误" : "警告", issue.Part, issue.Message);
+                grid.CellDoubleClick += delegate(object sender, DataGridViewCellEventArgs args)
+                {
+                    if (args.RowIndex < 0 || string.IsNullOrEmpty(issues[args.RowIndex].Net)) return;
+                    tabs.SelectedIndex = 0;
+                    view.HighlightNetwork(issues[args.RowIndex].Net);
+                    dialog.Close();
+                };
+                dialog.Controls.Add(grid);
+                dialog.ShowDialog(this);
+            }
         }
 
         private void AddMenu(ContextMenuStrip menu, string text, Action action)
         {
-            menu.Items.Add(text, null, delegate
+            AddMenu(menu.Items, text, action);
+        }
+
+        private ToolStripMenuItem AddMenu(ToolStripItemCollection items, string text, Action action, Keys shortcut = Keys.None, bool enabled = true)
+        {
+            var command = new ToolStripMenuItem(text) { Enabled = enabled };
+            if (shortcut != Keys.None) command.ShortcutKeyDisplayString = new KeysConverter().ConvertToString(shortcut);
+            command.Click += delegate
             {
                 try { action(); }
                 catch (Exception error) { ShowMessage(error.Message, true); }
-            });
+            };
+            items.Add(command);
+            return command;
         }
 
         private void ChangeSchematic(Func<Project> operation)
@@ -96,6 +129,7 @@ namespace ElectroForge.Desktop
         private void ApplySchematic(Project next)
         {
             Circuit.Validate(next, false);
+            var previous = schematicHistoryChange ? null : Snapshot();
             loading = true;
             try
             {
@@ -103,28 +137,40 @@ namespace ElectroForge.Desktop
                 circuit.Rows.Clear();
                 foreach (var part in next.Parts) AddRow(part);
                 view.Project = next;
+                UpdateTerminalCells(next);
             }
             finally { loading = false; }
-            Changed();
+            if (previous != null) RememberSchematic(previous, next);
+            schematicHistoryChange = true;
+            try { Changed(); }
+            finally { schematicHistoryChange = false; }
             if (tabs.SelectedTab == modelTab) Refresh3D();
         }
 
-        private void MoveOnSchematic(string id, float x, float y)
+        private void MoveOnSchematic(Dictionary<string, PointF> positions)
         {
             try
             {
-                var row = circuit.Rows.Cast<DataGridViewRow>().FirstOrDefault(item => ((Part)item.Tag).Id == id);
-                if (row != null) { ((Part)row.Tag).X = x; ((Part)row.Tag).Y = y; }
-                else
+                var next = Snapshot();
+                foreach (var position in positions)
                 {
-                    var device = (project.Devices ?? new List<DeviceInstance>()).First(item => item.Id == id);
-                    device.X = x;
-                    device.Y = y;
+                    var id = position.Key;
+                    var x = position.Value.X;
+                    var y = position.Value.Y;
+                    var part = next.Parts.Find(item => item.Id == id);
+                    var ground = (next.Grounds ?? new List<GroundSymbol>()).Find(item => item.Id == id);
+                    var junction = (next.Junctions ?? new List<WireJunction>()).Find(item => item.Id == id);
+                    var device = (next.Devices ?? new List<DeviceInstance>()).Find(item => item.Id == id);
+                    var scope = (next.Oscilloscopes ?? new List<SchematicInstrument>()).Find(item => item.Id == id);
+                    if (part != null) { part.X = x; part.Y = y; }
+                    if (ground != null) { ground.X = x; ground.Y = y; }
+                    if (junction != null) { junction.X = x; junction.Y = y; }
+                    if (device != null) { device.X = x; device.Y = y; }
+                    if (scope != null) { scope.X = x; scope.Y = y; }
                 }
-                Changed();
-                view.Project = Snapshot();
+                ApplySchematic(next);
             }
-            catch (Exception error) { ShowMessage(error.Message, true); }
+            catch (Exception error) { ShowMessage(error.Message, true); RefreshConnections(); }
         }
 
         private void EditOnSchematic(string id)
@@ -134,13 +180,42 @@ namespace ElectroForge.Desktop
                 var row = circuit.Rows.Cast<DataGridViewRow>().FirstOrDefault(item => ((Part)item.Tag).Id == id);
                 if (row != null)
                 {
-                    details.SelectedIndex = 0;
-                    circuit.CurrentCell = row.Cells[4];
-                    circuit.Focus();
-                    circuit.BeginEdit(true);
+                    if (((Part)row.Tag).Kind == Circuit.Sine)
+                    {
+                        var draft = Snapshot();
+                        var sine = draft.Parts.Single(item => item.Id == id);
+                        var rms = Math.Abs(sine.Value) / Math.Sqrt(2);
+                        var setting = Ask("正弦交流源 " + sine.Designator,
+                            "有效值约 " + rms.ToString("G5", CultureInfo.InvariantCulture) + " Vrms（峰值 = √2 × 有效值）。频率与初相位参与真实 ngspice 求解。", new[] {
+                            Tuple.Create("峰值 (Vpk)", Circuit.Number(sine.Value)),
+                            Tuple.Create("频率 (Hz)", Circuit.Number(sine.EffectiveFrequencyHz)),
+                            Tuple.Create("初相位 (°)", Circuit.Number(sine.PhaseDegrees))
+                        });
+                        if (setting == null) return;
+                        sine.Value = double.Parse(setting[0], CultureInfo.InvariantCulture);
+                        sine.FrequencyHz = double.Parse(setting[1], CultureInfo.InvariantCulture);
+                        sine.PhaseDegrees = double.Parse(setting[2], CultureInfo.InvariantCulture);
+                        ApplySchematic(draft);
+                        return;
+                    }
+                    var componentDraft = Snapshot();
+                    var part = componentDraft.Parts.Single(item => item.Id == id);
+                    var componentSetting = Ask("编辑元件 " + part.Designator, Circuit.Label(part.Kind), new[] {
+                        Tuple.Create("数值 (" + Circuit.Unit(part.Kind) + ")", Circuit.Number(part.Value))
+                    });
+                    if (componentSetting == null) return;
+                    var value = double.Parse(componentSetting[0], CultureInfo.InvariantCulture);
+                    if (value == part.Value) return;
+                    part.Value = value;
+                    ApplySchematic(componentDraft);
                     return;
                 }
                 var next = Snapshot();
+                if ((next.Oscilloscopes ?? new List<SchematicInstrument>()).Any(item => item.Id == id))
+                {
+                    OpenInstrumentPanel(id);
+                    return;
+                }
                 var device = (next.Devices ?? new List<DeviceInstance>()).Single(item => item.Id == id);
                 var netFields = new[] { Tuple.Create("端口 " + string.Join(", ", device.Definition.Ports), string.Join(",", device.Nets)) };
                 var fields = netFields.Concat(device.Definition.Parts.Select(part =>
@@ -150,7 +225,16 @@ namespace ElectroForge.Desktop
                 })).ToArray();
                 var edited = Ask("编辑设备 " + device.Name, "输入端口对应的网络名。元件参数留空时沿用设备定义。", fields);
                 if (edited == null) return;
-                device.Nets = SplitValues(edited[0]).ToList();
+                var updatedNets = SplitValues(edited[0]).ToList();
+                if (updatedNets.Count != device.Nets.Count) throw new InvalidDataException("请按顺序填写所有设备端口。");
+                if (next.Wires != null)
+                    for (var index = 0; index < updatedNets.Count; index++)
+                    {
+                        if (Circuit.Net(updatedNets[index]) == Circuit.Net(device.Nets[index])) continue;
+                        var terminal = new SchematicTerminal(device.Id, index);
+                        next.Wires.RemoveAll(wire => wire.From.Equals(terminal) || wire.To.Equals(terminal));
+                    }
+                device.Nets = updatedNets;
                 device.Overrides = device.Definition.Parts.Select((part, index) => new { part, raw = edited[index + 1] })
                     .Where(item => !string.IsNullOrWhiteSpace(item.raw))
                     .Select(item => new DeviceParameter { PartId = item.part.Id, Value = double.Parse(item.raw, CultureInfo.InvariantCulture) }).ToList();
@@ -177,25 +261,34 @@ namespace ElectroForge.Desktop
                 }
         }
 
-        private void OpenDevice()
+        private void OpenDevice() { OpenDevice(null); }
+
+        private void OpenDevice(PointF? position)
         {
             using (var dialog = new OpenFileDialog { Filter = "ElectroForge 设备 (*.efdevice)|*.efdevice" })
                 if (dialog.ShowDialog(this) == DialogResult.OK)
                 {
                     var definition = Devices.Load(dialog.FileName);
                     ResolveAssets(definition.References, dialog.FileName);
-                    PlaceDevice(definition);
+                    loadedModules.RemoveAll(item => string.Equals(item.Id, definition.Id, StringComparison.OrdinalIgnoreCase));
+                    loadedModules.Add(definition);
+                    PlaceDevice(definition, position);
                 }
         }
 
-        private void PlaceDevice(DeviceDefinition definition)
+        private void PlaceDevice(DeviceDefinition definition, PointF? position = null)
         {
             Devices.Validate(definition);
-            var reply = Ask("放置 " + definition.Name, "按给定端口顺序填写目标电路网络。",
-                new[] { Tuple.Create("端口 " + string.Join(", ", definition.Ports), string.Join(",", definition.Ports)) });
+            var reply = Ask("放置 " + definition.Name, "按端口顺序填写逗号分隔的目标网络。整行留空可先放置，再从原理图接线。",
+                new[] { Tuple.Create("端口 " + string.Join(", ", definition.Ports), "") });
             if (reply == null) return;
             var next = Snapshot();
-            var instance = Devices.Instantiate(next, definition, SplitValues(reply[0]));
+            var instance = Devices.Instantiate(next, definition, string.IsNullOrWhiteSpace(reply[0]) ? null : SplitValues(reply[0]));
+            if (position.HasValue)
+            {
+                instance.X = position.Value.X;
+                instance.Y = position.Value.Y;
+            }
             ApplySchematic(next);
             tabs.SelectedIndex = 0;
             details.SelectedIndex = 0;
@@ -218,13 +311,14 @@ namespace ElectroForge.Desktop
                 }
         }
 
-        private void ExportFormat(IProjectFormat format)
+        private void ExportFormat(Action<string, Project> save, string filter = "格式文件 (*.*)|*.*",
+            string fileName = "electroforge.cir", string nextStep = null)
         {
-            using (var dialog = new SaveFileDialog { Filter = "格式文件 (*.*)|*.*", FileName = "electroforge.cir" })
+            using (var dialog = new SaveFileDialog { Filter = filter, FileName = fileName })
                 if (dialog.ShowDialog(this) == DialogResult.OK)
                 {
-                    format.Save(dialog.FileName, Snapshot());
-                    ShowMessage("已导出 " + Path.GetFileName(dialog.FileName));
+                    save(dialog.FileName, Snapshot());
+                    ShowMessage("已导出 " + Path.GetFileName(dialog.FileName) + (nextStep == null ? "" : " · " + nextStep));
                 }
         }
 
@@ -338,16 +432,18 @@ namespace ElectroForge.Desktop
 
         private TabPage CreateDiagnosisTab()
         {
-            var tab = new TabPage("测量与诊断");
-            var panel = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 4, ColumnCount = 1, Padding = new Padding(9) };
-            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
-            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 41));
+            var tab = new TabPage("测量与诊断") { BackColor = Theme.Surface };
+            var panel = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 4, ColumnCount = 1,
+                Padding = new Padding(14, 10, 14, 10), BackColor = Theme.Surface };
+            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
+            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
             panel.RowStyles.Add(new RowStyle(SizeType.Percent, 57));
             panel.RowStyles.Add(new RowStyle(SizeType.Percent, 43));
             tab.Controls.Add(panel);
-            var status = new Label { Dock = DockStyle.Fill, Text = "导入含信号、单位和测量容差的 CSV。", ForeColor = Muted };
-            var detail = new TextBox { Dock = DockStyle.Fill, ReadOnly = true, Multiline = true, ScrollBars = ScrollBars.Vertical,
-                AccessibleName = "测量残差和诊断依据" };
+            var status = new IconLabel { Dock = DockStyle.Fill, AutoSize = false, Icon = "info", Text = "导入含信号、单位和测量容差的 CSV。",
+                ForeColor = Theme.Muted };
+            var detail = new UiTextBox { Dock = DockStyle.Fill, ReadOnly = true, Multiline = true, ScrollBars = ScrollBars.Vertical,
+                BackColor = Theme.SurfaceAlt, ForeColor = Theme.InkSoft, Font = Theme.Small, AccessibleName = "测量残差和诊断依据" };
             var table = MakeGrid();
             table.ReadOnly = true;
             table.Columns.Add("case", "基准或故障候选");
@@ -406,16 +502,16 @@ namespace ElectroForge.Desktop
                 if (measurementPath == file) Reference("measurement", file);
             };
             var bar = Toolbar();
-            bar.Controls.Add(Button("导入 CSV…", delegate
+            bar.Controls.Add(Button("导入 CSV…", "import", delegate
             {
                 using (var dialog = new OpenFileDialog { Filter = "CSV 文件 (*.csv)|*.csv" })
                     if (dialog.ShowDialog(this) == DialogResult.OK) associate(dialog.FileName);
             }));
-            bar.Controls.Add(Button("示例数据", delegate
+            bar.Controls.Add(Button("示例数据", "folder", delegate
             {
                 associate(example);
             }));
-            bar.Controls.Add(Button("诊断", async delegate
+            bar.Controls.Add(Button("诊断", "diagnose", async delegate
             {
                 if (observations == null) { status.Text = "请先导入测量 CSV。"; return; }
                 bar.Enabled = false;
@@ -436,7 +532,7 @@ namespace ElectroForge.Desktop
                 catch (Exception error) { if (!IsDisposed) status.Text = error.Message; }
                 finally { if (!IsDisposed) bar.Enabled = true; }
             }, true));
-            bar.Controls.Add(Button("导出报告…", delegate
+            bar.Controls.Add(Button("导出报告…", "export", delegate
             {
                 if (lastDiagnosis == null) return;
                 using (var dialog = new SaveFileDialog { Filter = "JSON 文件 (*.json)|*.json", FileName = "diagnosis.json" })
@@ -471,19 +567,12 @@ namespace ElectroForge.Desktop
             }
         }
 
-        private void DisablePlugin()
+        private void DisablePlugin(string id)
         {
-            var items = plugins.Installed();
-            var selected = Choose("禁用已加载的插件", items);
-            if (selected < 0) return;
-            plugins.Remove(items[selected]);
-            if (solverExtension != null && solverExtension.StartsWith(items[selected] + ":", StringComparison.Ordinal))
-            {
-                solverExtension = null;
-                revision++;
-                ScheduleSimulation();
-            }
-            ShowMessage("已禁用 " + items[selected]);
+            if (!plugins.Remove(id)) return;
+            if (solverExtension != null && solverExtension.StartsWith(id + ":", StringComparison.Ordinal))
+                SelectSolver(null);
+            ShowMessage("已禁用 " + id);
         }
 
         private void UsePlugin()
@@ -500,10 +589,7 @@ namespace ElectroForge.Desktop
             switch (kind)
             {
                 case "solver":
-                    solverExtension = name;
-                    revision++;
-                    ScheduleSimulation();
-                    ShowMessage("仿真已切换到 " + name);
+                    SelectSolver(name);
                     break;
                 case "environment":
                     var update = plugins.Resolve<Func<Conditions, Conditions>>(kind, name)(Snapshot().Environment);
@@ -527,7 +613,7 @@ namespace ElectroForge.Desktop
                     var format = plugins.Resolve<IProjectFormat>(kind, name);
                     var direction = Choose("格式操作", new[] { "导入", "导出" });
                     if (direction == 0) ImportFormat(format, "格式文件 (*.*)|*.*");
-                    else if (direction == 1) ExportFormat(format);
+                    else if (direction == 1) ExportFormat(format.Save);
                     break;
                 case "view":
                     using (var dialog = Window("插件视图 · " + name, 570, 400))
@@ -554,7 +640,8 @@ namespace ElectroForge.Desktop
         internal static Form Window(string title, int width, int height)
         {
             return new Form { Text = title, StartPosition = FormStartPosition.CenterParent, Width = width, Height = height,
-                Font = new Font("Microsoft YaHei UI", 10), ShowInTaskbar = false, MinimizeBox = false };
+                Font = Theme.Body, BackColor = Theme.Surface, ForeColor = Theme.Ink, ShowInTaskbar = false, MinimizeBox = false,
+                AutoScaleMode = AutoScaleMode.Dpi, AutoScaleDimensions = new SizeF(96, 96) };
         }
 
         private int Choose(string title, string[] choices)
@@ -562,6 +649,7 @@ namespace ElectroForge.Desktop
             if (choices.Length == 0) { ShowMessage("暂无可用插件贡献，先加载插件 DLL。"); return -1; }
             using (var dialog = Window(title, 480, 160))
             {
+                dialog.Padding = new Padding(16);
                 var selector = Picker(choices);
                 selector.Dock = DockStyle.Top;
                 var confirm = Button("确定", delegate { dialog.DialogResult = DialogResult.OK; }, true);
@@ -575,16 +663,17 @@ namespace ElectroForge.Desktop
 
         private string[] Ask(string title, string hint, Tuple<string, string>[] fields)
         {
-            using (var dialog = Window(title, 590, Math.Min(540, 135 + fields.Length * 34)))
+            using (var dialog = Window(title, 590, Math.Min(570, 198 + fields.Length * 38)))
             {
+                dialog.Padding = new Padding(16);
                 var inputs = new List<TextBox>();
-                var rows = new TableLayoutPanel { ColumnCount = 2, Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(8) };
+                var rows = new TableLayoutPanel { ColumnCount = 2, Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(0, 8, 0, 8) };
                 rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 44));
                 rows.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 56));
                 foreach (var item in fields)
                 {
                     rows.Controls.Add(BarLabel(item.Item1));
-                    var entry = new TextBox { Text = item.Item2, Dock = DockStyle.Top, AccessibleName = item.Item1 };
+                    var entry = new UiTextBox { Text = item.Item2, Dock = DockStyle.Top, Margin = new Padding(0, 5, 0, 5), AccessibleName = item.Item1 };
                     rows.Controls.Add(entry);
                     inputs.Add(entry);
                 }
@@ -592,7 +681,8 @@ namespace ElectroForge.Desktop
                 confirm.Dock = DockStyle.Bottom;
                 dialog.Controls.Add(rows);
                 dialog.Controls.Add(confirm);
-                dialog.Controls.Add(new Label { Text = hint, Dock = DockStyle.Top, Height = 42, Padding = new Padding(9, 5, 0, 0) });
+                dialog.Controls.Add(new IconLabel { Text = hint, Icon = "info", Dock = DockStyle.Top, Height = 34, AutoSize = false,
+                    ForeColor = Theme.Muted, Font = Theme.Small });
                 dialog.AcceptButton = confirm;
                 return dialog.ShowDialog(this) == DialogResult.OK ? inputs.Select(input => input.Text).ToArray() : null;
             }
