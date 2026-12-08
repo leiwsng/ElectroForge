@@ -1,7 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Threading.Tasks;
+using System.Windows.Forms;
 using System.Windows.Forms.Integration;
 using System.Windows.Media;
 using System.Windows.Media.Media3D;
@@ -10,36 +13,551 @@ using HelixToolkit.Wpf;
 
 namespace ElectroForge.Desktop
 {
-    internal sealed class Preview3D : System.Windows.Forms.UserControl
+    /// <summary>
+    /// Interactive 3D Assembly & Electromechanical Run Workbench.
+    /// Shows schematic block layout when no MechanicalWorld is attached, and renders an editable
+    /// 3D rigid-body/wheel/joint/slope/obstacle assembly with real ngspice co-simulation playback
+    /// when MechanicalWorld is present.
+    /// </summary>
+    internal sealed class Preview3D : UserControl
     {
         private readonly HelixViewport3D viewport = new HelixViewport3D();
+        private readonly ListBox bodyList = new ListBox { Height = 108, AccessibleName = "三维刚体部件列表" };
+        private readonly UiTextBox nameBox = new UiTextBox { AccessibleName = "部件名称" };
+        private readonly UiPicker rolePicker = Workspace.Picker("chassis", "wheel", "payload", "arm");
+        private readonly UiPicker shapePicker = Workspace.Picker("box", "cylinder");
+        private readonly UiTextBox massBox = new UiTextBox { AccessibleName = "质量 (kg)" };
+        private readonly UiTextBox posXBox = new UiTextBox { AccessibleName = "位置 X (m)" };
+        private readonly UiTextBox posYBox = new UiTextBox { AccessibleName = "位置 Y (m)" };
+        private readonly UiTextBox posZBox = new UiTextBox { AccessibleName = "位置 Z (m)" };
+        private readonly UiTextBox dimABox = new UiTextBox { AccessibleName = "长度或半径 (m)" };
+        private readonly UiTextBox dimBBox = new UiTextBox { AccessibleName = "宽度 (m)" };
+        private readonly UiTextBox dimCBox = new UiTextBox { AccessibleName = "高度 (m)" };
+        private readonly UiTextBox slopeBox = new UiTextBox { AccessibleName = "坡度 (°)" };
+        private readonly UiTextBox frictionBox = new UiTextBox { AccessibleName = "摩擦系数" };
+        private readonly CheckBox blockLeft = new CheckBox { Text = "左轮堵转", AutoSize = true };
+        private readonly CheckBox blockRight = new CheckBox { Text = "右轮堵转", AutoSize = true };
+        private readonly Label telemetry = new Label { AutoSize = true, ForeColor = Theme.InkSoft, Font = Theme.Small, Padding = new Padding(8, 7, 6, 4) };
+        private readonly UiButton runBtn, playBtn, resetBtn, carBtn, enableBtn;
+        private readonly Panel inspector = new Panel { Dock = DockStyle.Right, Width = 296, BackColor = Theme.SurfaceAlt, AutoScroll = true, Padding = new Padding(10) };
+        private readonly Timer playback = new Timer { Interval = 30 };
+
         private ModelVisual3D attached;
+        private ModelVisual3D assemblyGroup;
+        private TranslateTransform3D moveTransform = new TranslateTransform3D();
+        private RotateTransform3D yawTransform = new RotateTransform3D(new AxisAngleRotation3D(new Vector3D(0, 0, 1), 0));
+
+        private Project currentProject;
+        private ElectromechanicalResult simResult;
+        private int playFrame;
+        private bool loadingUi;
+        private string selectedBodyId;
+
+        internal event Action<MechanicalWorld> MechanicalChanged;
+        internal event Action LoadCarRequested;
 
         public Preview3D()
         {
-            Dock = System.Windows.Forms.DockStyle.Fill;
+            Dock = DockStyle.Fill;
             viewport.ShowCoordinateSystem = true;
             viewport.ShowViewCube = true;
             viewport.Background = new LinearGradientBrush(Color.FromRgb(247, 249, 252), Color.FromRgb(226, 233, 242),
                 new System.Windows.Point(0, 0), new System.Windows.Point(0, 1));
-            viewport.Camera = new PerspectiveCamera(new Point3D(6, -11, 10), new Vector3D(-6, 11, -8),
+            viewport.Camera = new PerspectiveCamera(new Point3D(0.7, -0.9, 0.65), new Vector3D(-0.7, 0.9, -0.5),
                 new Vector3D(0, 0, 1), 42);
-            Controls.Add(new ElementHost { Dock = System.Windows.Forms.DockStyle.Fill, Child = viewport, AccessibleName = "三维装配预览" });
-            var bar = new System.Windows.Forms.Panel { Dock = System.Windows.Forms.DockStyle.Top, Height = 34, BackColor = Theme.SurfaceAlt };
-            bar.Paint += delegate(object sender, System.Windows.Forms.PaintEventArgs e)
-            {
-                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                Theme.DrawIcon(e.Graphics, "cube", new System.Drawing.RectangleF(14, 9, 16, 16), Theme.Accent);
-                Theme.Label(e.Graphics, "根据原理图生成的布局示意 · 右键拖动旋转，滚轮缩放", Theme.Small,
-                    new System.Drawing.Rectangle(38, 0, bar.Width - 44, bar.Height), Theme.Muted,
-                    System.Windows.Forms.TextFormatFlags.VerticalCenter | System.Windows.Forms.TextFormatFlags.SingleLine);
-                using (var pen = new System.Drawing.Pen(Theme.Border))
-                    e.Graphics.DrawLine(pen, 0, bar.Height - 1, bar.Width, bar.Height - 1);
-            };
-            Controls.Add(bar);
+
+            var topBar = Workspace.Toolbar();
+            topBar.Dock = DockStyle.Top;
+            topBar.AutoSize = true;
+            topBar.WrapContents = true;
+            topBar.Padding = new Padding(8, 4, 8, 4);
+            topBar.BackColor = Theme.SurfaceAlt;
+
+            carBtn = Workspace.Button("载入双电机小车", "cube", delegate { if (LoadCarRequested != null) LoadCarRequested(); }, true);
+            enableBtn = Workspace.Button("新建三维装配", "plus", delegate { EnableMechanicalAssembly(); });
+            runBtn = Workspace.Button("运行机电仿真", "play", delegate { RunElectromechanical(); });
+            playBtn = Workspace.Button("播放", "play", delegate { TogglePlayback(); });
+            resetBtn = Workspace.Button("重置", "undo", delegate { ResetPlayback(); });
+            playBtn.Enabled = resetBtn.Enabled = false;
+            telemetry.Text = "右键旋转 · 滚轮缩放 · 右侧可手动编辑三维部件与环境";
+            topBar.Controls.AddRange(new Control[] { carBtn, enableBtn, runBtn, playBtn, resetBtn, telemetry });
+
+            BuildInspector();
+            var host = new ElementHost { Dock = DockStyle.Fill, Child = viewport, AccessibleName = "三维装配与运行视口" };
+            Controls.Add(host);
+            Controls.Add(inspector);
+            Controls.Add(topBar);
+
+            playback.Tick += delegate { StepPlayback(); };
+        }
+
+        private void BuildInspector()
+        {
+            var stack = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, Padding = new Padding(0, 0, 4, 8) };
+            stack.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 88));
+            stack.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+
+            AddSectionHeader(stack, "三维装配部件（可手动编辑）");
+            bodyList.Dock = DockStyle.Fill;
+            bodyList.SelectedIndexChanged += delegate { OnBodySelected(); };
+            stack.SetColumnSpan(bodyList, 2);
+            stack.Controls.Add(bodyList);
+
+            var bodyButtons = Workspace.Toolbar();
+            bodyButtons.AutoSize = true;
+            bodyButtons.Controls.Add(Workspace.Button("添加刚体", "plus", delegate { AddRigidBody(); }));
+            bodyButtons.Controls.Add(Workspace.Button("删除", "trash", delegate { RemoveSelectedBody(); }));
+            bodyButtons.Controls.Add(Workspace.Button("加障碍物", "cube", delegate { AddObstacle(); }));
+            stack.SetColumnSpan(bodyButtons, 2);
+            stack.Controls.Add(bodyButtons);
+
+            AddField(stack, "名称", nameBox);
+            AddField(stack, "角色", rolePicker);
+            AddField(stack, "形状", shapePicker);
+            AddField(stack, "质量 (kg)", massBox);
+            AddField(stack, "位置 X (m)", posXBox);
+            AddField(stack, "位置 Y (m)", posYBox);
+            AddField(stack, "位置 Z (m)", posZBox);
+            AddField(stack, "长 / 半径", dimABox);
+            AddField(stack, "宽度 (m)", dimBBox);
+            AddField(stack, "高度 (m)", dimCBox);
+
+            var applyBody = Workspace.Button("应用部件修改", "check", delegate { ApplySelectedBody(); }, true);
+            stack.SetColumnSpan(applyBody, 2);
+            stack.Controls.Add(applyBody);
+
+            AddSectionHeader(stack, "物理环境与轮阻设置");
+            AddField(stack, "坡度 (°)", slopeBox);
+            AddField(stack, "摩擦系数", frictionBox);
+
+            var blockRow = Workspace.Toolbar();
+            blockRow.AutoSize = true;
+            blockRow.Controls.Add(blockLeft);
+            blockRow.Controls.Add(blockRight);
+            stack.SetColumnSpan(blockRow, 2);
+            stack.Controls.Add(blockRow);
+
+            var applyEnv = Workspace.Button("应用环境修改", "settings", delegate { ApplyEnvironment(); });
+            stack.SetColumnSpan(applyEnv, 2);
+            stack.Controls.Add(applyEnv);
+
+            inspector.Controls.Add(stack);
+        }
+
+        private static void AddSectionHeader(TableLayoutPanel table, string title)
+        {
+            var lbl = new Label { Text = title, Font = Theme.BodyBold, ForeColor = Theme.Ink, AutoSize = true, Margin = new Padding(0, 8, 0, 4) };
+            table.SetColumnSpan(lbl, 2);
+            table.Controls.Add(lbl);
+        }
+
+        private static void AddField(TableLayoutPanel table, string label, Control input)
+        {
+            var lbl = new Label { Text = label, Font = Theme.Small, ForeColor = Theme.Muted, AutoSize = true, Anchor = AnchorStyles.Left, Margin = new Padding(0, 6, 4, 2) };
+            input.Dock = DockStyle.Fill;
+            input.Margin = new Padding(0, 2, 0, 2);
+            table.Controls.Add(lbl);
+            table.Controls.Add(input);
         }
 
         public void Render(Project project)
+        {
+            currentProject = project;
+            playback.Stop();
+            playBtn.Text = "播放";
+            simResult = null;
+            playBtn.Enabled = resetBtn.Enabled = false;
+
+            var hasMech = project != null && project.Mechanical != null;
+            enableBtn.Visible = !hasMech;
+            runBtn.Enabled = hasMech;
+            inspector.Enabled = hasMech;
+
+            if (hasMech)
+            {
+                SyncInspector(project.Mechanical);
+                RenderMechanicalScene(project.Mechanical, true);
+            }
+            else
+            {
+                bodyList.Items.Clear();
+                telemetry.Text = "当前为原理图布局预览 · 点击「载入双电机小车」或「新建三维装配」进入三维组装编辑";
+                RenderSchematicPreview(project);
+            }
+        }
+
+        private void SyncInspector(MechanicalWorld world)
+        {
+            loadingUi = true;
+            try
+            {
+                var prevId = selectedBodyId;
+                bodyList.Items.Clear();
+                foreach (var b in world.Bodies) bodyList.Items.Add(b.Name + " (" + b.MassKg.ToString("G4", CultureInfo.InvariantCulture) + " kg)");
+                var idx = prevId == null ? 0 : world.Bodies.FindIndex(b => b.Id == prevId);
+                if (idx < 0 && world.Bodies.Count > 0) idx = 0;
+                if (idx >= 0 && idx < bodyList.Items.Count) bodyList.SelectedIndex = idx;
+
+                var env = world.Environment ?? PhysicsEnvironment.Default();
+                slopeBox.Text = env.SlopeDegrees.ToString("G5", CultureInfo.InvariantCulture);
+                frictionBox.Text = env.GroundFriction.ToString("G4", CultureInfo.InvariantCulture);
+
+                var leftLink = (world.MotorLinks ?? new List<MotorShaftLink>()).FirstOrDefault(l => string.Equals(l.Side, "left", StringComparison.OrdinalIgnoreCase));
+                var rightLink = (world.MotorLinks ?? new List<MotorShaftLink>()).FirstOrDefault(l => string.Equals(l.Side, "right", StringComparison.OrdinalIgnoreCase));
+                var leftJoint = leftLink == null ? null : world.Joints.FirstOrDefault(j => j.Id == leftLink.JointId);
+                var rightJoint = rightLink == null ? null : world.Joints.FirstOrDefault(j => j.Id == rightLink.JointId);
+                blockLeft.Enabled = leftJoint != null;
+                blockRight.Enabled = rightJoint != null;
+                blockLeft.Checked = leftJoint != null && leftJoint.Blocked;
+                blockRight.Checked = rightJoint != null && rightJoint.Blocked;
+            }
+            finally { loadingUi = false; }
+            OnBodySelected();
+        }
+
+        private void OnBodySelected()
+        {
+            if (loadingUi || currentProject == null || currentProject.Mechanical == null) return;
+            var world = currentProject.Mechanical;
+            if (bodyList.SelectedIndex < 0 || bodyList.SelectedIndex >= world.Bodies.Count) return;
+            var body = world.Bodies[bodyList.SelectedIndex];
+            selectedBodyId = body.Id;
+            nameBox.Text = body.Name ?? "";
+            SelectItem(rolePicker, body.Role);
+            SelectItem(shapePicker, body.Collider);
+            massBox.Text = body.MassKg.ToString("G5", CultureInfo.InvariantCulture);
+            posXBox.Text = body.X.ToString("G5", CultureInfo.InvariantCulture);
+            posYBox.Text = body.Y.ToString("G5", CultureInfo.InvariantCulture);
+            posZBox.Text = body.Z.ToString("G5", CultureInfo.InvariantCulture);
+            dimABox.Text = (body.Collider == "cylinder" ? body.RadiusMeters : body.LengthMeters).ToString("G5", CultureInfo.InvariantCulture);
+            dimBBox.Text = body.WidthMeters.ToString("G5", CultureInfo.InvariantCulture);
+            dimCBox.Text = body.HeightMeters.ToString("G5", CultureInfo.InvariantCulture);
+            RenderMechanicalScene(world, false);
+        }
+
+        private static void SelectItem(ComboBox picker, string value)
+        {
+            for (var i = 0; i < picker.Items.Count; i++)
+                if (string.Equals(picker.Items[i] as string, value, StringComparison.OrdinalIgnoreCase))
+                { picker.SelectedIndex = i; return; }
+            if (picker.Items.Count > 0) picker.SelectedIndex = 0;
+        }
+
+        private void EnableMechanicalAssembly()
+        {
+            if (currentProject == null) return;
+            var world = MechanicalWorld.CreateDefault();
+            world.Bodies.Add(new RigidBody
+            {
+                Id = Guid.NewGuid().ToString("D"),
+                Name = "主底盘",
+                Role = "chassis",
+                MassKg = 1.5,
+                InertiaKgM2 = 0.012,
+                X = 0, Y = 0, Z = 0.05,
+                LengthMeters = 0.22, WidthMeters = 0.16, HeightMeters = 0.05,
+                Collider = "box"
+            });
+            CommitMechanical(world);
+        }
+
+        private void AddRigidBody()
+        {
+            if (currentProject == null || currentProject.Mechanical == null) return;
+            var world = ProjectStore.Copy(currentProject).Mechanical;
+            var body = new RigidBody
+            {
+                Id = Guid.NewGuid().ToString("D"),
+                Name = "附加负载 " + (world.Bodies.Count + 1),
+                Role = "payload",
+                MassKg = 0.5,
+                InertiaKgM2 = 0.002,
+                X = 0, Y = 0, Z = 0.12 + 0.04 * (world.Bodies.Count - 1),
+                LengthMeters = 0.08, WidthMeters = 0.08, HeightMeters = 0.05,
+                Collider = "box"
+            };
+            world.Bodies.Add(body);
+            selectedBodyId = body.Id;
+            CommitMechanical(world);
+        }
+
+        private void RemoveSelectedBody()
+        {
+            if (currentProject == null || currentProject.Mechanical == null || selectedBodyId == null) return;
+            var world = ProjectStore.Copy(currentProject).Mechanical;
+            if (world.Bodies.Count <= 1) { MessageBox.Show(this, "至少保留一个刚体部件。", "三维装配"); return; }
+            var usedByJoint = (world.Joints ?? new List<MechanicalJoint>()).Any(j => j.ParentBodyId == selectedBodyId || j.ChildBodyId == selectedBodyId);
+            if (usedByJoint) { MessageBox.Show(this, "该刚体已关联驱动关节，不能直接删除。", "三维装配"); return; }
+            world.Bodies.RemoveAll(b => b.Id == selectedBodyId);
+            selectedBodyId = world.Bodies[0].Id;
+            CommitMechanical(world);
+        }
+
+        private void AddObstacle()
+        {
+            if (currentProject == null || currentProject.Mechanical == null) return;
+            var world = ProjectStore.Copy(currentProject).Mechanical;
+            if (world.Environment.Obstacles == null) world.Environment.Obstacles = new List<EnvironmentObstacle>();
+            var idx = world.Environment.Obstacles.Count + 1;
+            world.Environment.Obstacles.Add(new EnvironmentObstacle
+            {
+                Id = Guid.NewGuid().ToString("D"),
+                Name = "障碍物 " + idx,
+                X = 0.55 + (idx - 1) * 0.35,
+                Y = (idx % 2 == 0 ? -0.18 : 0.18),
+                LengthMeters = 0.12, WidthMeters = 0.12, HeightMeters = 0.10
+            });
+            CommitMechanical(world);
+        }
+
+        private void ApplySelectedBody()
+        {
+            if (currentProject == null || currentProject.Mechanical == null || selectedBodyId == null) return;
+            try
+            {
+                var world = ProjectStore.Copy(currentProject).Mechanical;
+                var body = world.Bodies.First(b => b.Id == selectedBodyId);
+                body.Name = string.IsNullOrWhiteSpace(nameBox.Text) ? body.Name : nameBox.Text.Trim();
+                body.Role = (rolePicker.SelectedItem as string) ?? body.Role;
+                body.Collider = (shapePicker.SelectedItem as string) ?? body.Collider;
+                body.MassKg = ParseNum(massBox, "质量");
+                body.X = ParseNum(posXBox, "位置 X");
+                body.Y = ParseNum(posYBox, "位置 Y");
+                body.Z = ParseNum(posZBox, "位置 Z");
+                var dimA = ParseNum(dimABox, "长度/半径");
+                body.WidthMeters = ParseNum(dimBBox, "宽度");
+                body.HeightMeters = ParseNum(dimCBox, "高度");
+                if (body.Collider == "cylinder")
+                {
+                    body.RadiusMeters = Math.Max(0.005, dimA);
+                    body.InertiaKgM2 = Math.Max(1e-6, 0.5 * body.MassKg * body.RadiusMeters * body.RadiusMeters);
+                }
+                else
+                {
+                    body.LengthMeters = Math.Max(0.01, dimA);
+                    body.InertiaKgM2 = Math.Max(1e-6, body.MassKg * (body.LengthMeters * body.LengthMeters + body.WidthMeters * body.WidthMeters) / 12.0);
+                }
+                world.Validate();
+                CommitMechanical(world);
+            }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "部件参数无效"); }
+        }
+
+        private void ApplyEnvironment()
+        {
+            if (currentProject == null || currentProject.Mechanical == null) return;
+            try
+            {
+                var world = ProjectStore.Copy(currentProject).Mechanical;
+                world.Environment.SlopeDegrees = ParseNum(slopeBox, "坡度");
+                world.Environment.GroundFriction = ParseNum(frictionBox, "摩擦系数");
+                foreach (var link in world.MotorLinks ?? new List<MotorShaftLink>())
+                {
+                    var joint = world.Joints.FirstOrDefault(j => j.Id == link.JointId);
+                    if (joint == null) continue;
+                    if (string.Equals(link.Side, "left", StringComparison.OrdinalIgnoreCase)) joint.Blocked = blockLeft.Checked;
+                    if (string.Equals(link.Side, "right", StringComparison.OrdinalIgnoreCase)) joint.Blocked = blockRight.Checked;
+                }
+                world.Validate();
+                CommitMechanical(world);
+            }
+            catch (Exception ex) { MessageBox.Show(this, ex.Message, "环境参数无效"); }
+        }
+
+        private void CommitMechanical(MechanicalWorld world)
+        {
+            if (currentProject != null) currentProject.Mechanical = world;
+            if (MechanicalChanged != null) MechanicalChanged(world);
+            SyncInspector(world);
+            RenderMechanicalScene(world, false);
+        }
+
+        private static double ParseNum(TextBox box, string label)
+        {
+            double v;
+            if (!double.TryParse(box.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out v) || !Circuit.Finite(v))
+                throw new InvalidDataException(label + "必须是有限数字。");
+            return v;
+        }
+
+        private async void RunElectromechanical()
+        {
+            if (currentProject == null || currentProject.Mechanical == null) return;
+            runBtn.Enabled = false;
+            telemetry.Text = "正在调用真实 ngspice 求解双向机电联合动力学…";
+            try
+            {
+                var snapshot = ProjectStore.Copy(currentProject);
+                simResult = await Task.Run(() => ElectromechanicalSim.Run(snapshot, SpiceSolver.Find()));
+                playFrame = 0;
+                playBtn.Enabled = resetBtn.Enabled = true;
+                ApplyFrame(simResult.TimeSeconds.Count - 1);
+                telemetry.Text = "实测终速 " + simResult.FinalSpeedMps.ToString("0.000", CultureInfo.InvariantCulture) + " m/s · 里程 " +
+                    simResult.DistanceMeters.ToString("0.000", CultureInfo.InvariantCulture) + " m · 偏航 " +
+                    simResult.FinalYawDegrees.ToString("0.0", CultureInfo.InvariantCulture) + "° · 电池 " +
+                    simResult.BatteryTerminalVolts.ToString("0.00", CultureInfo.InvariantCulture) + " V · 电机 " +
+                    string.Join("/", simResult.Motors.Select(m => m.Motor + "=" + m.FinalCurrentAmps.ToString("0.00", CultureInfo.InvariantCulture) + "A"));
+            }
+            catch (Exception ex)
+            {
+                telemetry.Text = "机电仿真失败：" + ex.Message;
+            }
+            finally { runBtn.Enabled = true; }
+        }
+
+        private void TogglePlayback()
+        {
+            if (simResult == null || simResult.TimeSeconds.Count < 2) return;
+            if (playback.Enabled)
+            {
+                playback.Stop();
+                playBtn.Text = "播放";
+            }
+            else
+            {
+                if (playFrame >= simResult.TimeSeconds.Count - 1) playFrame = 0;
+                playback.Start();
+                playBtn.Text = "暂停";
+            }
+        }
+
+        private void ResetPlayback()
+        {
+            playback.Stop();
+            playBtn.Text = "播放";
+            playFrame = 0;
+            moveTransform.OffsetX = moveTransform.OffsetY = moveTransform.OffsetZ = 0;
+            ((AxisAngleRotation3D)yawTransform.Rotation).Angle = 0;
+        }
+
+        private void StepPlayback()
+        {
+            if (simResult == null || simResult.TimeSeconds.Count < 2) { playback.Stop(); return; }
+            var stride = Math.Max(1, simResult.TimeSeconds.Count / 60);
+            playFrame = Math.Min(simResult.TimeSeconds.Count - 1, playFrame + stride);
+            ApplyFrame(playFrame);
+            if (playFrame >= simResult.TimeSeconds.Count - 1)
+            {
+                playback.Stop();
+                playBtn.Text = "重播";
+            }
+        }
+
+        private void ApplyFrame(int index)
+        {
+            if (simResult == null || index < 0 || index >= simResult.TimeSeconds.Count) return;
+            // Integrate trajectory up to frame index for smooth 3D pose along slope plane
+            double x = 0, y = 0, psi = 0;
+            for (var i = 1; i <= index; i++)
+            {
+                var dt = simResult.TimeSeconds[i] - simResult.TimeSeconds[i - 1];
+                psi = simResult.YawDegrees[i] * Math.PI / 180.0;
+                x += simResult.SpeedMps[i] * Math.Cos(psi) * dt;
+                y += simResult.SpeedMps[i] * Math.Sin(psi) * dt;
+            }
+            moveTransform.OffsetX = x;
+            moveTransform.OffsetY = y;
+            ((AxisAngleRotation3D)yawTransform.Rotation).Angle = simResult.YawDegrees[index];
+        }
+
+        private void RenderMechanicalScene(MechanicalWorld world, bool zoom)
+        {
+            viewport.Children.Clear();
+            viewport.Children.Add(new DefaultLights());
+
+            var env = world.Environment ?? PhysicsEnvironment.Default();
+            var slopeGroup = new ModelVisual3D();
+            // Tilt the ground + assembly together by -SlopeDegrees around Y so +X goes uphill
+            slopeGroup.Transform = new RotateTransform3D(new AxisAngleRotation3D(new Vector3D(0, 1, 0), -env.SlopeDegrees));
+
+            // Ground / ramp surface + grid
+            slopeGroup.Children.Add(new BoxVisual3D
+            {
+                Center = new Point3D(0.6, 0, -0.015),
+                Length = 3.0, Width = 1.6, Height = 0.03,
+                Fill = new SolidColorBrush(Color.FromRgb(215, 224, 234))
+            });
+            slopeGroup.Children.Add(new GridLinesVisual3D
+            {
+                Center = new Point3D(0.6, 0, 0.001),
+                Length = 3.0, Width = 1.6,
+                MinorDistance = 0.1, MajorDistance = 0.5, Thickness = 0.003,
+                Fill = new SolidColorBrush(Color.FromRgb(148, 163, 184))
+            });
+
+            // Obstacles on ground
+            foreach (var obs in env.Obstacles ?? new List<EnvironmentObstacle>())
+            {
+                slopeGroup.Children.Add(new BoxVisual3D
+                {
+                    Center = new Point3D(obs.X, obs.Y, obs.HeightMeters * 0.5),
+                    Length = Math.Max(0.02, obs.LengthMeters),
+                    Width = Math.Max(0.02, obs.WidthMeters),
+                    Height = Math.Max(0.02, obs.HeightMeters),
+                    Fill = new SolidColorBrush(Color.FromRgb(217, 119, 6))
+                });
+            }
+
+            // Moving vehicle/device assembly group
+            assemblyGroup = new ModelVisual3D();
+            var xform = new Transform3DGroup();
+            xform.Children.Add(yawTransform);
+            xform.Children.Add(moveTransform);
+            assemblyGroup.Transform = xform;
+
+            foreach (var body in world.Bodies)
+            {
+                var selected = string.Equals(body.Id, selectedBodyId, StringComparison.OrdinalIgnoreCase);
+                var color = selected ? Color.FromRgb(37, 99, 235) :
+                    body.Role == "wheel" ? Color.FromRgb(45, 55, 72) :
+                    body.Role == "chassis" ? Color.FromRgb(20, 110, 100) :
+                    Color.FromRgb(100, 116, 139);
+                var brush = new SolidColorBrush(color);
+
+                if (body.Collider == "cylinder")
+                {
+                    var halfW = Math.Max(0.005, body.WidthMeters * 0.5);
+                    var r = Math.Max(0.008, body.RadiusMeters);
+                    assemblyGroup.Children.Add(new PipeVisual3D
+                    {
+                        Point1 = new Point3D(body.X, body.Y - halfW, body.Z),
+                        Point2 = new Point3D(body.X, body.Y + halfW, body.Z),
+                        Diameter = r * 2,
+                        InnerDiameter = 0,
+                        Fill = brush
+                    });
+                }
+                else
+                {
+                    assemblyGroup.Children.Add(new BoxVisual3D
+                    {
+                        Center = new Point3D(body.X, body.Y, body.Z),
+                        Length = Math.Max(0.02, body.LengthMeters),
+                        Width = Math.Max(0.02, body.WidthMeters),
+                        Height = Math.Max(0.015, body.HeightMeters),
+                        Fill = brush
+                    });
+                }
+            }
+
+            // Joint indicators (green = free, red = blocked/stalled)
+            foreach (var joint in world.Joints ?? new List<MechanicalJoint>())
+            {
+                assemblyGroup.Children.Add(new SphereVisual3D
+                {
+                    Center = new Point3D(joint.AnchorX, joint.AnchorY, joint.AnchorZ),
+                    Radius = 0.014,
+                    Fill = new SolidColorBrush(joint.Blocked ? Color.FromRgb(220, 38, 38) : Color.FromRgb(16, 185, 129))
+                });
+            }
+
+            slopeGroup.Children.Add(assemblyGroup);
+            viewport.Children.Add(slopeGroup);
+            if (attached != null) viewport.Children.Add(attached);
+            if (zoom) viewport.ZoomExtents();
+        }
+
+        private void RenderSchematicPreview(Project project)
         {
             var items = LayoutItem.For(project);
             viewport.Children.Clear();

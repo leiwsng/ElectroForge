@@ -456,6 +456,7 @@ namespace ElectroForge.Desktop
             snapshot.Oscilloscopes = project.Oscilloscopes;
             snapshot.Sweep = project.Sweep;
             snapshot.AcSweep = project.AcSweep;
+            snapshot.Mechanical = project.Mechanical;
             snapshot.PreferredAnalysis = CurrentAnalysis();
             snapshot.Environment = new Conditions { Lux = (double)light.Value, TempC = (double)temp.Value };
             snapshot.Stop = (double)(duration.Value / 1000);

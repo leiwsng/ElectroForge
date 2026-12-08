@@ -405,6 +405,21 @@ namespace ElectroForge.Desktop
                 if (modelView == null)
                 {
                     modelView = new Preview3D();
+                    modelView.MechanicalChanged += world =>
+                    {
+                        project.Mechanical = world;
+                        Changed();
+                    };
+                    modelView.LoadCarRequested += delegate
+                    {
+                        if (!CanReplace()) return;
+                        var car = MechanicalBuilder.AssembleDualMotorCar();
+                        SetProject(car, null);
+                        tabs.SelectedTab = modelTab;
+                        modelStale = true;
+                        Refresh3D();
+                        ShowMessage("已载入双电机差速电动小车 · 可在右侧手动编辑三维部件或点击「运行机电仿真」");
+                    };
                     modelTab.Controls.Add(modelView);
                 }
                 if (modelStale) { modelView.Render(Snapshot()); modelStale = false; }
