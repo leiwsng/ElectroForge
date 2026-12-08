@@ -110,17 +110,35 @@ namespace ElectroForge.Core
             return wired;
         }
 
+        public static bool TryGetTerminalPair(Project project, string id, int positivePin, int referencePin,
+            bool allowGroundFallback, out string positive, out string reference)
+        {
+            positive = reference = null;
+            var instrument = (project.Oscilloscopes ?? new List<SchematicInstrument>())
+                .FirstOrDefault(item => SameId(item.Id, id));
+            if (instrument == null || positivePin < 0 || referencePin < 0 ||
+                positivePin >= instrument.PinCount || referencePin >= instrument.PinCount) return false;
+            var nets = Resolve(project);
+            var circuit = CircuitNets(project);
+            positive = nets[new SchematicTerminal(id, positivePin)];
+            reference = nets[new SchematicTerminal(id, referencePin)];
+            if (!circuit.Contains(positive)) return false;
+            if (circuit.Contains(reference)) return true;
+            if (allowGroundFallback && circuit.Contains("0"))
+            {
+                reference = "0";
+                return true;
+            }
+            return false;
+        }
+
         public static bool TryGetScopeChannel(Project project, string id, int channel, out string positive, out string reference)
         {
             positive = reference = null;
             var instrument = (project.Oscilloscopes ?? new List<SchematicInstrument>())
                 .FirstOrDefault(item => SameId(item.Id, id));
             if (instrument == null || !instrument.IsScope || channel < 0 || channel > 1) return false;
-            var nets = Resolve(project);
-            var circuit = CircuitNets(project);
-            positive = nets[new SchematicTerminal(id, channel * 2)];
-            reference = nets[new SchematicTerminal(id, channel * 2 + 1)];
-            return circuit.Contains(positive) && circuit.Contains(reference);
+            return TryGetTerminalPair(project, id, channel * 2, channel * 2 + 1, true, out positive, out reference);
         }
 
         public static string DuplicateItem(Project draft, string itemId, double x, double y)
@@ -156,13 +174,7 @@ namespace ElectroForge.Core
             if (source != null)
             {
                 var copy = PlaceInstrument(draft, source.EffectiveKind, x, y);
-                copy.Rotation = source.Rotation;
-                copy.TimebaseMsPerDiv = source.TimebaseMsPerDiv;
-                copy.RangeA = source.RangeA;
-                copy.RangeB = source.RangeB;
-                copy.CursorSeconds = source.CursorSeconds;
-                copy.Cursor2Seconds = source.Cursor2Seconds;
-                copy.AcMode = source.AcMode;
+                copy.CopySettingsFrom(source);
                 return copy.Id;
             }
             throw new InvalidDataException("请选择元件、设备、接地符号或虚拟仪器。");
@@ -195,8 +207,13 @@ namespace ElectroForge.Core
                     throw new InvalidDataException("虚拟仪器类型或方向无效。");
                 if (!Circuit.Finite(scope.TimebaseMsPerDiv) || scope.TimebaseMsPerDiv < 0 ||
                     !Circuit.Finite(scope.RangeA) || scope.RangeA < 0 ||
-                    !Circuit.Finite(scope.RangeB) || scope.RangeB < 0)
-                    throw new InvalidDataException("仪器量程或时基无效。");
+                    !Circuit.Finite(scope.RangeB) || scope.RangeB < 0 ||
+                    !Circuit.Finite(scope.Amplitude) || scope.Amplitude < 0 || scope.Amplitude > 10000 ||
+                    !Circuit.Finite(scope.FrequencyHz) || scope.FrequencyHz < 0 || scope.FrequencyHz > 1e9 ||
+                    !Circuit.Finite(scope.OffsetVolts) || Math.Abs(scope.OffsetVolts) > 10000 ||
+                    !Circuit.Finite(scope.DutyPercent) || scope.DutyPercent < 0 || scope.DutyPercent > 100 ||
+                    !Circuit.Finite(scope.ThresholdVolts) || scope.ThresholdVolts < 0 || scope.ThresholdVolts > 1000)
+                    throw new InvalidDataException("仪器量程、时基或信号参数无效。");
                 AddItem(items, scope.Id);
                 for (var pin = 0; pin < scope.PinCount; pin++)
                     raw.Add(new SchematicTerminal(scope.Id, pin), null);

@@ -422,12 +422,24 @@ namespace ElectroForge.Desktop
 
         internal UiTabs()
         {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
+                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             DrawMode = TabDrawMode.OwnerDrawFixed;
             SizeMode = TabSizeMode.Fixed;
-            ItemSize = new Size(96, 34);
+            ItemSize = new Size(104, 34);
+            Padding = new Point(0, 0);
             Font = Theme.Body;
             BackColor = Theme.Surface;
             ForeColor = Theme.Ink;
+        }
+
+        public override Rectangle DisplayRectangle
+        {
+            get
+            {
+                var header = TabCount > 0 ? Math.Max(ItemSize.Height + 2, GetTabRect(0).Bottom + 1) : 36;
+                return new Rectangle(0, header, Width, Math.Max(0, Height - header));
+            }
         }
 
         protected override void OnMouseMove(MouseEventArgs e)
@@ -446,21 +458,26 @@ namespace ElectroForge.Desktop
             return -1;
         }
 
-        protected override void OnDrawItem(DrawItemEventArgs e)
+        protected override void OnPaint(PaintEventArgs e)
         {
-            if (e.Index < 0 || e.Index >= TabCount) return;
             var g = e.Graphics;
-            var rect = e.Bounds;
-            var selected = e.Index == SelectedIndex;
-            var hot = e.Index == hover && !selected;
-            using (var fill = new SolidBrush(selected ? Theme.Surface : hot ? Theme.AccentSoft : Theme.SurfaceAlt))
-                g.FillRectangle(fill, rect);
-            Theme.Label(g, TabPages[e.Index].Text, selected ? Theme.BodyBold : Theme.Body, rect,
-                selected ? Theme.Ink : hot ? Theme.Accent : Theme.Muted,
-                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
-            if (selected)
-                using (var fill = new SolidBrush(Theme.Accent))
-                    g.FillRectangle(fill, rect.Left + 14, rect.Bottom - 3, rect.Width - 28, 2);
+            using (var strip = new SolidBrush(Theme.SurfaceAlt)) g.FillRectangle(strip, ClientRectangle);
+            var bottom = TabCount > 0 ? GetTabRect(0).Bottom : 34;
+            using (var border = new Pen(Theme.Border)) g.DrawLine(border, 0, bottom, Width, bottom);
+            for (var i = 0; i < TabCount; i++)
+            {
+                var rect = GetTabRect(i);
+                var selected = i == SelectedIndex;
+                var hot = i == hover && !selected;
+                using (var fill = new SolidBrush(selected ? Theme.Canvas : hot ? Theme.SurfaceHover : Theme.SurfaceAlt))
+                    g.FillRectangle(fill, rect);
+                Theme.Label(g, TabPages[i].Text, selected ? Theme.BodyBold : Theme.Body, rect,
+                    selected ? Theme.Ink : hot ? Theme.Accent : Theme.Muted,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+                if (selected)
+                    using (var fill = new SolidBrush(Theme.Accent))
+                        g.FillRectangle(fill, rect.Left + 14, rect.Bottom - 2, rect.Width - 28, 2);
+            }
         }
     }
 
@@ -493,6 +510,7 @@ namespace ElectroForge.Desktop
         {
             base.OnHandleCreated(e);
             SendMessage(Handle, SetExtendedStyle, new IntPtr(NativeDoubleBuffer), new IntPtr(NativeDoubleBuffer));
+            Theme.ApplyDarkScrollBar(this);
         }
 
         protected override void OnDrawNode(DrawTreeNodeEventArgs e)
@@ -517,19 +535,31 @@ namespace ElectroForge.Desktop
             var instrumentNode = node.Tag as ElectroForge.Core.SchematicInstrument;
             var color = selected ? Theme.Accent : group ? Theme.InkSoft :
                 symbol != null && !symbol.HasSimulationModel ? Theme.Faint : Theme.Muted;
-            if (symbol == null && instrumentNode != null) Theme.DrawIcon(g, instrumentNode.IsScope ? "scope" : "op", icon, color);
-            else if (symbol == null) Theme.DrawNodeIcon(g, node.Tag as string, group, icon, color);
-            else
+            if (symbol == null && instrumentNode != null)
             {
+                var ik = instrumentNode.EffectiveKind;
+                var iconKey = ik == ElectroForge.Core.SchematicInstrument.Scope ? "scope" :
+                    ik == ElectroForge.Core.SchematicInstrument.BodePlotter ? "sweep" :
+                    ik == ElectroForge.Core.SchematicInstrument.FunctionGenerator ? "live" :
+                    ik == ElectroForge.Core.SchematicInstrument.Wattmeter ? "bolt" :
+                    ik == ElectroForge.Core.SchematicInstrument.LogicAnalyzer ? "grid" : "op";
+                Theme.DrawIcon(g, iconKey, icon, color);
+            }
+            else if (symbol == null) Theme.DrawNodeIcon(g, node.Tag as string, group, icon, color);
+            else if (symbol.Drawing != null || symbol.Preview != null)
+            {
+                var drawing = symbol.Drawing ?? symbol.Preview;
                 var saved = g.Save();
                 try
                 {
                     g.TranslateTransform(icon.X + icon.Width / 2, middle);
                     g.ScaleTransform(0.17f, 0.17f);
-                    using (var pen = new Pen(color, 5)) LibraryDrawing.Paint(g, pen, symbol.Drawing);
+                    if (symbol.Drawing == null) g.TranslateTransform(-48f, -48f);
+                    using (var pen = new Pen(color, 5)) LibraryDrawing.Paint(g, pen, drawing);
                 }
                 finally { g.Restore(saved); }
             }
+            else Theme.DrawIcon(g, "chip", icon, color);
             var textLeft = (int)icon.Right + 8;
             Theme.Label(g, node.Text, group ? Theme.BodyBold : Theme.Body,
                 new Rectangle(textLeft, row.Top, Math.Max(10, Width - textLeft - 6), row.Height),
@@ -580,24 +610,7 @@ namespace ElectroForge.Desktop
 
         private TreeNode NodeAt(Point point)
         {
-            foreach (TreeNode root in Nodes)
-            {
-                var found = NodeAt(root, point);
-                if (found != null) return found;
-            }
-            return null;
-        }
-
-        private static TreeNode NodeAt(TreeNode node, Point point)
-        {
-            if (!node.IsVisible) return null;
-            if (point.Y >= node.Bounds.Top && point.Y < node.Bounds.Bottom) return node;
-            foreach (TreeNode child in node.Nodes)
-            {
-                var found = NodeAt(child, point);
-                if (found != null) return found;
-            }
-            return null;
+            return HitTest(point).Node;
         }
     }
 
@@ -748,10 +761,10 @@ namespace ElectroForge.Desktop
             using (var fill = new LinearGradientBrush(mark, Color.FromArgb(56, 189, 248), Theme.Accent, LinearGradientMode.ForwardDiagonal))
                 g.FillPath(fill, path);
             Theme.DrawIcon(g, "bolt", new RectangleF(mark.X + 5, mark.Y + 5, 16, 16), Color.White);
-            Theme.Label(g, "ElectroForge", Theme.Title, new Rectangle(52, 0, 200, Height - 2), Theme.ChromeText,
-                TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
             var wordmark = Theme.Measure("ElectroForge", Theme.Title).Width;
-            Theme.Label(g, "电路工作台", Theme.Small, new Rectangle(52 + wordmark + 12, 1, 120, Height - 2), Theme.ChromeMuted,
+            Theme.Label(g, "ElectroForge", Theme.Title, new Rectangle(52, 0, wordmark + 16, Height - 2), Theme.ChromeText,
+                TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+            Theme.Label(g, "电路 · 机电 · AI 工作台", Theme.Small, new Rectangle(52 + wordmark + 14, 1, 200, Height - 2), Theme.ChromeMuted,
                 TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
 
             var name = string.IsNullOrWhiteSpace(ProjectName) ? "未命名工程" : ProjectName;

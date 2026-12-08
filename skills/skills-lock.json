@@ -1,0 +1,92 @@
+{
+  "schemaVersion": 1,
+  "reviewedAt": "2026-12-07",
+  "skills": [
+    {
+      "name": "ef-agent-integration",
+      "origin": "ElectroForge original",
+      "files": [
+        {
+          "path": "skills/ef-agent-integration/SKILL.md",
+          "sha256": "27aa757b9f7e194ea8eefe78342b4372820f720dc836919c045597b506949fd3"
+        }
+      ]
+    },
+    {
+      "name": "ef-circuit-validation",
+      "origin": "ElectroForge original",
+      "files": [
+        {
+          "path": "skills/ef-circuit-validation/SKILL.md",
+          "sha256": "5ed22a896d7b22d08b05da0dc444587072063d92c9d6900aa3f7395495ef166b"
+        }
+      ]
+    },
+    {
+      "name": "ef-engineering-ux",
+      "origin": "ElectroForge original",
+      "files": [
+        {
+          "path": "skills/ef-engineering-ux/SKILL.md",
+          "sha256": "d1be5526086b759d692bab910e855b6d1e65ff95c15590f2110e540d2d892651"
+        }
+      ]
+    },
+    {
+      "name": "ef-plugin-architecture",
+      "origin": "ElectroForge original",
+      "files": [
+        {
+          "path": "skills/ef-plugin-architecture/SKILL.md",
+          "sha256": "a9ff4ff7bfb32b29f72bef0a1e656ae6af4dd0db020f1277ca1e97ca39536e7c"
+        }
+      ]
+    },
+    {
+      "name": "ef-regression",
+      "origin": "ElectroForge original",
+      "files": [
+        {
+          "path": "skills/ef-regression/SKILL.md",
+          "sha256": "c5c080352bc37d49819314470026c431b6fef0d613f34af5a1baad35c18aea8d"
+        }
+      ]
+    },
+    {
+      "name": "ef-systematic-debugging",
+      "origin": "ElectroForge original",
+      "files": [
+        {
+          "path": "skills/ef-systematic-debugging/SKILL.md",
+          "sha256": "2255d526d27e7658eedd2a41599ca9d23dfbee9a24c9e3dcebb3be006fe024c7"
+        }
+      ]
+    },
+    {
+      "name": "ef-test-driven-development",
+      "origin": "ElectroForge original",
+      "files": [
+        {
+          "path": "skills/ef-test-driven-development/SKILL.md",
+          "sha256": "2f8a9f873316bb5e6f9b30a1f6c25c64970894cc0df67874d094df94767574fc"
+        }
+      ]
+    },
+    {
+      "name": "verification-before-completion",
+      "origin": "https://github.com/obra/superpowers",
+      "files": [
+        {
+          "path": "skills/verification-before-completion/LICENSE.txt",
+          "sha256": "a37e0e9697144819e1d965176ac4ae5bc3fa02d11e7812036bbcadf6dafe2400",
+          "upstreamGitBlob": "abf0390320aa14406af7a520b9b0739fdda9bf08"
+        },
+        {
+          "path": "skills/verification-before-completion/SKILL.md",
+          "sha256": "2befe7fc55bcadaa3d97dd9e8efeb633d2561c0ebe74c5a8b17c4d9e7e4520b3",
+          "upstreamGitBlob": "7d45333cc4a49c57a80df6c1fe2fa777a207afbc"
+        }
+      ]
+    }
+  ]
+}

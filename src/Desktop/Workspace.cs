@@ -3,6 +3,7 @@ using System.Drawing;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using ElectroForge.Core;
@@ -21,7 +22,7 @@ namespace ElectroForge.Desktop
         private readonly NumericUpDown duration = TimeBox("仿真时长（毫秒）", 5);
         private readonly NumericUpDown interval = TimeBox("采样步长（毫秒）", 0.01M);
         private readonly HeaderBar header = new HeaderBar();
-        private readonly StatusStrip status = new StatusStrip { Hint = "F5 运行仿真 · Ctrl+S 保存 · Ctrl+K AI 助手" };
+        private readonly StatusStrip status = new StatusStrip { Hint = "F5 运行仿真 · 右键/中键/空格拖动画布 · 滚轮缩放 · Ctrl+S 保存" };
         private readonly SchematicEditor view = new SchematicEditor();
         private readonly Results results = new Results();
         private readonly UiTabs tabs = new UiTabs { Dock = DockStyle.Fill };
@@ -29,7 +30,11 @@ namespace ElectroForge.Desktop
         private readonly string solverPath = SpiceSolver.Find();
         private readonly PluginRegistry plugins = new PluginRegistry();
         private readonly UiCheck live = new UiCheck { Text = "实时", Switch = true, AutoSize = true, Margin = new Padding(2, 1, 8, 0) };
-        private readonly Timer rerun = new Timer { Interval = 350 };
+        private readonly System.Windows.Forms.Timer rerun = new System.Windows.Forms.Timer { Interval = 350 };
+        private UiButton runButton, runTransientButton, pauseButton, stopButton;
+        private CancellationTokenSource activeRunCancellation;
+        private bool simPaused;
+        private bool pendingAfterPause;
         private readonly NumericUpDown light = new UiNumeric { AccessibleName = "光照", Maximum = 10000000, Width = 96, Height = 30, Margin = new Padding(0, 1, 6, 0), Value = 300 };
         private readonly NumericUpDown temp = new UiNumeric { AccessibleName = "温度", Minimum = -100, Maximum = 250, DecimalPlaces = 1, Width = 82, Height = 30, Margin = new Padding(0, 1, 6, 0), Value = 27 };
         private readonly TabPage modelTab = new TabPage("三维预览") { BackColor = Theme.Surface };
@@ -67,6 +72,7 @@ namespace ElectroForge.Desktop
             ForeColor = Theme.Ink;
             Font = Theme.Body;
             KeyPreview = true;
+            Theme.ApplyDarkTitleBar(this);
 
             var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, BackColor = Theme.AppBg };
             root.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
@@ -76,39 +82,38 @@ namespace ElectroForge.Desktop
             Controls.Add(root);
             root.Controls.Add(Header(), 0, 0);
 
-            actions.Padding = new Padding(12, 8, 12, 8);
+            actions.Padding = new Padding(10, 7, 10, 3);
             undoButton = Button("撤销", "undo", delegate { UndoSchematic(); });
             redoButton = Button("重做", "redo", delegate { RedoSchematic(); });
             undoButton.AccessibleDescription = "Ctrl+Z";
             redoButton.AccessibleDescription = "Ctrl+Y 或 Ctrl+Shift+Z";
             tips.SetToolTip(undoButton, "撤销 (Ctrl+Z)");
             tips.SetToolTip(redoButton, "重做 (Ctrl+Y / Ctrl+Shift+Z)");
-            var runButton = Button("运行仿真", "play", async delegate { await RunFromWorkbench(); }, true);
-            Action updateRunLabel = delegate
-            {
-                var instrument = activeInstrumentId == null || view.DisplayedProject == null ? null :
-                    FindInstrument(view.DisplayedProject, activeInstrumentId);
-                runButton.Text = tabs.SelectedIndex == 0 && instrument != null
-                    ? (instrument.IsScope || instrument.AcMode ? "运行瞬态" : "运行工作点") : "运行仿真";
-            };
-            tabs.SelectedIndexChanged += delegate { updateRunLabel(); };
-            InstrumentChanged += updateRunLabel;
+            examples.Width = 148;
+            analysis.Width = 116;
+            runButton = Button("运行仿真", "play", async delegate { await Run(true); }, true);
+            runTransientButton = Button("运行瞬态", "scope", async delegate { await Run(true, "tran"); });
+            pauseButton = Button("暂停", "pause", delegate { TogglePauseSimulation(); });
+            stopButton = Button("停止", "stop", delegate { StopSimulation(); });
+            tips.SetToolTip(runButton, "按当前分析模式运行仿真 (F5)");
+            tips.SetToolTip(runTransientButton, "直接运行瞬态分析并刷新示波器波形 (Shift+F5)");
+            tips.SetToolTip(pauseButton, "暂停/继续实时仿真，冻结当前波形与仪表读数");
+            tips.SetToolTip(stopButton, "立即中止正在运行的仿真并关闭实时求解");
             actions.Controls.AddRange(new Control[] {
                 Button("新建", "new", delegate { Replace(Project.Create("未命名工程"), null); }),
                 Button("打开…", "open", delegate { Open(); }),
                 Button("保存", "save", delegate { Save(); }),
                 undoButton, redoButton,
                 Separator(),
-                BarLabel("示例"), examples, Button("载入示例", "folder", delegate { OpenSample(); }),
+                BarLabel("示例"), examples, Button("载入", "folder", delegate { OpenSample(); }),
                 Separator(),
-                analysis, Button("仿真设置…", "settings", delegate { OpenSimulationSettings(); }),
-                runButton,
-                Button("示波器", "scope", delegate { BeginSchematicPlacement(SchematicEditor.ScopeItem); }),
-                Button("电压表", "op", delegate { BeginSchematicPlacement(SchematicEditor.VoltmeterItem); }),
-                Button("电流表", "op", delegate { BeginSchematicPlacement(SchematicEditor.AmmeterItem); }),
-                live, Separator(),
-                MakeToolsButton(), Button("AI 工程助手", "ai", delegate { ToggleAgent(); }, false, ButtonKind.Tinted)
+                analysis, Button("设置…", "settings", delegate { OpenSimulationSettings(); }),
+                runButton, runTransientButton, pauseButton, stopButton, live,
+                Separator(),
+                Button("诊断", "diagnose", delegate { ShowDetails(2); }),
+                MakeToolsButton(), Button("AI 助手", "ai", delegate { ToggleAgent(); }, false, ButtonKind.Tinted)
             });
+            UpdateTransportButtons();
             actions.Dock = DockStyle.Top;
             actions.BackColor = Theme.Surface;
             actions.WrapContents = true;
@@ -160,10 +165,15 @@ namespace ElectroForge.Desktop
                 UpdateTiming();
                 if (!loading) Changed();
             };
-            live.CheckedChanged += delegate { if (live.Checked) ScheduleSimulation(); else rerun.Stop(); };
+            live.CheckedChanged += delegate
+            {
+                if (live.Checked && !simPaused) ScheduleSimulation();
+                else rerun.Stop();
+                UpdateTransportButtons();
+            };
             rerun.Tick += async delegate
             {
-                if (running || instrumentRunning) return;
+                if (running || instrumentRunning || simPaused) return;
                 rerun.Stop();
                 if (live.Checked) await Run(false);
             };
@@ -206,12 +216,13 @@ namespace ElectroForge.Desktop
             view.MoveItems += MoveOnSchematic;
             view.Edit += EditOnSchematic;
             view.InspectDevice += InspectModule;
-            FormClosed += delegate { rerun.Dispose(); };
+            FormClosed += delegate { StopSimulation(); rerun.Dispose(); searchDebounce.Dispose(); };
             FormClosing += delegate(object _, FormClosingEventArgs e) { if (running || instrumentRunning || agentPanel.Running || !CanReplace()) e.Cancel = true; };
             KeyDown += async delegate(object _, KeyEventArgs e)
             {
                 if (running) return;
-                if (e.KeyCode == Keys.F5) { e.SuppressKeyPress = true; await RunFromWorkbench(); }
+                if (e.KeyCode == Keys.F5 && e.Shift) { e.SuppressKeyPress = true; await Run(true, "tran"); }
+                else if (e.KeyCode == Keys.F5) { e.SuppressKeyPress = true; await Run(true); }
                 else if (e.Control && e.KeyCode == Keys.S) { e.SuppressKeyPress = true; Save(); }
                 else if (e.Control && e.KeyCode == Keys.O) { e.SuppressKeyPress = true; Open(); }
                 else if (e.Control && e.KeyCode == Keys.K) { e.SuppressKeyPress = true; ToggleAgent(); }
@@ -316,24 +327,24 @@ namespace ElectroForge.Desktop
         internal static UiButton Button(string text, string icon, EventHandler handler, bool primary, ButtonKind kind)
         {
             var button = new UiButton { Text = text, Icon = icon, Kind = primary ? ButtonKind.Primary : kind,
-                AutoSize = true, Margin = new Padding(0, 0, 7, 0) };
+                AutoSize = true, Margin = new Padding(0, 0, 6, 4) };
             button.Click += handler;
             return button;
         }
 
         internal static Control Separator()
         {
-            return new Panel { Width = 1, Height = 22, BackColor = Theme.Border, Margin = new Padding(3, 5, 10, 0) };
+            return new Panel { Width = 1, Height = 22, BackColor = Theme.Border, Margin = new Padding(2, 5, 8, 4) };
         }
 
         internal static Label BarLabel(string text)
         {
-            return new Label { Text = text, AutoSize = true, Margin = new Padding(3, 8, 6, 0), ForeColor = Theme.Muted, Font = Theme.Small };
+            return new Label { Text = text, AutoSize = true, Margin = new Padding(2, 8, 5, 4), ForeColor = Theme.Muted, Font = Theme.Small };
         }
 
         internal static UiPicker Picker(params string[] items)
         {
-            var picker = new UiPicker { Width = 132, Margin = new Padding(0, 1, 8, 0) };
+            var picker = new UiPicker { Width = 132, Margin = new Padding(0, 1, 6, 4) };
             picker.Items.AddRange(items);
             picker.DropDown += delegate
             {
@@ -365,8 +376,12 @@ namespace ElectroForge.Desktop
             UpdateAgentActions();
             modelStale = true;
             Text = "ElectroForge · " + name.Text.Trim() + " *";
-            results.ShowResult(null);
-            InvalidateInstruments();
+            if (!simPaused)
+            {
+                results.ShowResult(null);
+                InvalidateInstruments();
+            }
+            else pendingAfterPause = true;
             clearDiagnosis();
             ScheduleSimulation();
             RefreshChrome();
@@ -374,9 +389,68 @@ namespace ElectroForge.Desktop
 
         private void ScheduleSimulation()
         {
-            if (!live.Checked || loading) return;
+            if (!live.Checked || loading || simPaused) return;
             rerun.Stop();
             rerun.Start();
+        }
+
+        private void UpdateTransportButtons()
+        {
+            var busy = running || instrumentRunning;
+            if (runButton != null) runButton.Enabled = !busy;
+            if (runTransientButton != null) runTransientButton.Enabled = !busy;
+            if (pauseButton != null)
+            {
+                pauseButton.Text = simPaused ? "继续" : "暂停";
+                pauseButton.Icon = simPaused ? "play" : "pause";
+                pauseButton.Kind = simPaused ? ButtonKind.Tinted : ButtonKind.Normal;
+                pauseButton.Enabled = !busy;
+            }
+            if (stopButton != null) stopButton.Enabled = busy || live.Checked || simPaused;
+        }
+
+        private void TogglePauseSimulation()
+        {
+            simPaused = !simPaused;
+            if (simPaused)
+            {
+                rerun.Stop();
+                ShowMessage("仿真已暂停 · 当前波形与仪表读数已冻结，点击“继续”恢复");
+            }
+            else
+            {
+                ShowMessage("已继续仿真");
+                if (pendingAfterPause)
+                {
+                    pendingAfterPause = false;
+                    if (live.Checked) ScheduleSimulation();
+                    else { results.ShowResult(null); InvalidateInstruments(); }
+                }
+            }
+            UpdateTransportButtons();
+        }
+
+        private void StopSimulation()
+        {
+            rerun.Stop();
+            var cancelled = false;
+            var cts = activeRunCancellation;
+            if (cts != null)
+            {
+                try { cts.Cancel(); cancelled = true; } catch (ObjectDisposedException) { }
+            }
+            if (live.Checked) live.Checked = false;
+            simPaused = false;
+            pendingAfterPause = false;
+            UpdateTransportButtons();
+            if (cancelled) ShowMessage("正在停止仿真…");
+            else if (!IsDisposed) ShowMessage("已停止仿真");
+        }
+
+        private Simulation ExecuteSolver(ISolver solver, Project snapshot, string mode, CancellationToken token)
+        {
+            var spice = solver as SpiceSolver;
+            return spice != null ? spice.Run(snapshot, mode, token) : solver.Run(snapshot, mode);
         }
 
         private void ShowMessage(string text, bool error = false)
@@ -649,35 +723,33 @@ namespace ElectroForge.Desktop
             catch (Exception error) { ShowMessage("保存失败 · " + error.Message, true); return false; }
         }
 
-        private async Task RunFromWorkbench()
-        {
-            InstrumentWindow window;
-            var instrumentFocused = tabs.SelectedIndex == 0 && activeInstrumentId != null &&
-                instrumentWindows.TryGetValue(activeInstrumentId, out window) && window.Form.ContainsFocus;
-            if (instrumentFocused) await RunInstrument(activeInstrumentId);
-            else await Run(true);
-        }
-
-        private async Task Run(bool manual)
+        private async Task Run(bool manual, string overrideMode = null)
         {
             if (running || instrumentRunning) return;
+            if (simPaused && manual) { simPaused = false; pendingAfterPause = false; }
             var currentRevision = revision;
+            CancellationTokenSource cts = null;
             try
             {
                 var next = Snapshot();
                 currentRevision = revision;
                 Circuit.Validate(next, true);
-                var mode = CurrentAnalysis();
+                var mode = overrideMode ?? CurrentAnalysis();
                 var solver = ActiveSolver();
                 running = true;
+                cts = new CancellationTokenSource();
+                activeRunCancellation = cts;
+                UpdateTransportButtons();
                 if (manual)
                 {
-                    actions.Enabled = circuit.Parent.Enabled = view.Enabled = false;
-                    ShowMessage("正在求解…");
+                    circuit.Parent.Enabled = view.Enabled = false;
+                    ShowMessage(mode == "tran" ? "正在运行瞬态仿真…" : "正在求解…");
                     results.ShowResult(null);
                 }
-                var solved = await Task.Run(() => solver.Run(next, mode));
-                if (revision != currentRevision || (!manual && !live.Checked)) return;
+                var token = cts.Token;
+                var solved = await Task.Run(() => ExecuteSolver(solver, next, mode, token));
+                if (token.IsCancellationRequested) return;
+                if (revision != currentRevision || (!manual && (!live.Checked || simPaused))) return;
                 ShowSimulation(solved, next);
                 if (manual)
                 {
@@ -685,16 +757,20 @@ namespace ElectroForge.Desktop
                 }
                 var output = solved.Analysis == "op" ? solved.Signals.FirstOrDefault(signal => signal.Name == "v(out)" || signal.Name == "v(fan)") : null;
                 var brief = output == null ? "" : " · " + output.Name + " = " + output.Values[0].ToString("G5") + " " + output.Unit;
-                ShowMessage((manual ? "仿真完成" : "实时仿真已更新") + " · " + solved.ElapsedMilliseconds + " ms" + brief +
+                ShowMessage((manual ? (mode == "tran" ? "瞬态仿真完成" : "仿真完成") : "实时仿真已更新") + " · " + solved.ElapsedMilliseconds + " ms" + brief +
                     (solved.Warnings != null && solved.Warnings.Count > 0 ? " · " + solved.Warnings.Count + " 条求解提示" : ""));
             }
+            catch (OperationCanceledException) { ShowMessage("已停止仿真"); }
             catch (Exception error) { if (revision == currentRevision) ShowMessage(error.Message, true); }
             finally
             {
+                if (ReferenceEquals(activeRunCancellation, cts)) activeRunCancellation = null;
+                if (cts != null) cts.Dispose();
                 running = false;
-                circuit.Parent.Enabled = actions.Enabled = view.Enabled = true;
+                circuit.Parent.Enabled = view.Enabled = true;
                 UpdateTiming();
-                if (revision != currentRevision) ScheduleSimulation();
+                UpdateTransportButtons();
+                if (revision != currentRevision && !simPaused) ScheduleSimulation();
             }
         }
 

@@ -26,7 +26,7 @@ namespace ElectroForge.Core
             {
                 return new List<ElectricalIssue> { Issue("project_invalid", "error", error.Message) };
             }
-            return Evaluate(Devices.Expand(project), true);
+            return Evaluate(Devices.Expand(project).Concat(InstrumentModels.Electrical(project)), true);
         }
 
         internal static List<ElectricalIssue> Evaluate(IEnumerable<Part> parts, bool includeWarnings)

@@ -139,49 +139,49 @@ namespace ElectroForge.Core
             switch (info.Key)
             {
                 case KclKvl:
-                    Place(project.Add(Circuit.Voltage, "v1", "0", 12), 110, 140, 1);
-                    Place(project.Add(Circuit.Resistor, "v1", "va", 1000), 230, 80, 0);
-                    Place(project.Add(Circuit.Resistor, "va", "0", 2000), 340, 160, 1);
-                    Place(project.Add(Circuit.Resistor, "v2", "va", 2000), 450, 80, 0);
-                    Place(project.Add(Circuit.Voltage, "v2", "0", 4), 560, 140, 1);
+                    Place(project.Add(Circuit.Voltage, "v1", "0", 12), 112, 160, 1);
+                    Place(project.Add(Circuit.Resistor, "v1", "va", 1000), 240, 112, 0);
+                    Place(project.Add(Circuit.Resistor, "va", "0", 2000), 368, 160, 1);
+                    Place(project.Add(Circuit.Resistor, "v2", "va", 2000), 496, 112, 2);
+                    Place(project.Add(Circuit.Voltage, "v2", "0", 4), 624, 160, 1);
                     break;
                 case Thevenin:
-                    Place(project.Add(Circuit.Voltage, "v1", "0", 12), 110, 140, 1);
-                    Place(project.Add(Circuit.Resistor, "v1", "out", 1000), 230, 80, 0);
-                    Place(project.Add(Circuit.Resistor, "v2", "out", 2000), 450, 80, 0);
-                    Place(project.Add(Circuit.Voltage, "v2", "0", 4), 560, 140, 1);
-                    Place(project.Add(Circuit.Resistor, "out", "0", 1000), 340, 165, 1);
+                    Place(project.Add(Circuit.Voltage, "v1", "0", 12), 112, 160, 1);
+                    Place(project.Add(Circuit.Resistor, "v1", "out", 1000), 240, 112, 0);
+                    Place(project.Add(Circuit.Resistor, "v2", "out", 2000), 496, 112, 2);
+                    Place(project.Add(Circuit.Voltage, "v2", "0", 4), 624, 160, 1);
+                    Place(project.Add(Circuit.Resistor, "out", "0", 1000), 368, 160, 1);
                     break;
                 case RcTransient:
                     project.Stop = 0.005;
                     project.Step = 1e-5;
-                    Place(project.Add(Circuit.Pulse, "vin", "0", 5), 120, 130, 1);
-                    Place(project.Add(Circuit.Resistor, "vin", "out", 1000), 270, 80, 0);
-                    Place(project.Add(Circuit.Capacitor, "out", "0", 1e-6), 420, 130, 1);
+                    Place(project.Add(Circuit.Pulse, "vin", "0", 5), 112, 160, 1);
+                    Place(project.Add(Circuit.Resistor, "vin", "out", 1000), 256, 112, 0);
+                    Place(project.Add(Circuit.Capacitor, "out", "0", 1e-6), 400, 160, 1);
                     break;
                 case RlTransient:
                     project.Stop = 0.005;
                     project.Step = 1e-5;
-                    Place(project.Add(Circuit.Pulse, "vin", "0", 5), 120, 130, 1);
-                    Place(project.Add(Circuit.Resistor, "vin", "out", 100), 270, 80, 0);
-                    Place(project.Add(Circuit.Inductor, "out", "0", 0.1), 420, 130, 1);
+                    Place(project.Add(Circuit.Pulse, "vin", "0", 5), 112, 160, 1);
+                    Place(project.Add(Circuit.Resistor, "vin", "out", 100), 256, 112, 0);
+                    Place(project.Add(Circuit.Inductor, "out", "0", 0.1), 400, 160, 1);
                     break;
                 case RlcResonance:
                     project.Stop = 0.010;
                     project.Step = 5e-6;
-                    var vRes = Place(project.Add(Circuit.Sine, "vin", "0", 10), 110, 140, 1);
+                    var vRes = Place(project.Add(Circuit.Sine, "vin", "0", 10), 112, 160, 1);
                     vRes.FrequencyHz = 1000;
-                    Place(project.Add(Circuit.Resistor, "vin", "n1", 100), 240, 80, 0);
-                    Place(project.Add(Circuit.Inductor, "n1", "n2", 0.01), 390, 80, 0);
-                    Place(project.Add(Circuit.Capacitor, "n2", "0", 1.0 / (4 * Math.PI * Math.PI * 1000 * 1000 * 0.01)), 510, 140, 1);
+                    Place(project.Add(Circuit.Resistor, "vin", "n1", 100), 240, 112, 0);
+                    Place(project.Add(Circuit.Inductor, "n1", "n2", 0.01), 400, 112, 0);
+                    Place(project.Add(Circuit.Capacitor, "n2", "0", 1.0 / (4 * Math.PI * Math.PI * 1000 * 1000 * 0.01)), 528, 160, 1);
                     break;
                 case AcSteady:
                     project.Stop = 0.12;
                     project.Step = 5e-5;
-                    var vAc = Place(project.Add(Circuit.Sine, "vin", "0", 10), 120, 140, 1);
+                    var vAc = Place(project.Add(Circuit.Sine, "vin", "0", 10), 112, 160, 1);
                     vAc.FrequencyHz = 50;
-                    Place(project.Add(Circuit.Resistor, "vin", "mid", 100), 270, 80, 0);
-                    Place(project.Add(Circuit.Inductor, "mid", "0", 100.0 / (2 * Math.PI * 50)), 420, 140, 1);
+                    Place(project.Add(Circuit.Resistor, "vin", "mid", 100), 256, 112, 0);
+                    Place(project.Add(Circuit.Inductor, "mid", "0", 100.0 / (2 * Math.PI * 50)), 400, 160, 1);
                     break;
                 case ThreePhaseY:
                     project.Stop = 0.06;
@@ -190,10 +190,11 @@ namespace ElectroForge.Core
                     var yPhases = new[] { 0.0, -120.0, 120.0 };
                     for (var i = 0; i < 3; i++)
                     {
-                        var src = Place(project.Add(Circuit.Sine, yNets[i], "0", 12), 140 + i * 190, 110, 1);
+                        var rowY = 112 + i * 128;
+                        var src = Place(project.Add(Circuit.Sine, yNets[i], "0", 12), 160, rowY, 2);
                         src.FrequencyHz = 50;
                         src.PhaseDegrees = yPhases[i];
-                        Place(project.Add(Circuit.Resistor, yNets[i], "0", 100), 140 + i * 190, 230, 1);
+                        Place(project.Add(Circuit.Resistor, yNets[i], "0", 100), 400, rowY, 0);
                     }
                     break;
                 case ThreePhaseDelta:
@@ -203,13 +204,13 @@ namespace ElectroForge.Core
                     var dNets = new[] { "phase_a", "phase_b", "phase_c" };
                     for (var i = 0; i < 3; i++)
                     {
-                        var src = Place(project.Add(Circuit.Sine, dNets[i], "0", 12), 140 + i * 190, 110, 1);
+                        var src = Place(project.Add(Circuit.Sine, dNets[i], "0", 12), 160, 112 + i * 128, 2);
                         src.FrequencyHz = 50;
                         src.PhaseDegrees = dPhases[i];
                     }
-                    Place(project.Add(Circuit.Resistor, "phase_a", "phase_b", 100), 140, 240, 0);
-                    Place(project.Add(Circuit.Resistor, "phase_b", "phase_c", 100), 330, 240, 0);
-                    Place(project.Add(Circuit.Resistor, "phase_c", "phase_a", 100), 520, 240, 0);
+                    Place(project.Add(Circuit.Resistor, "phase_a", "phase_b", 100), 384, 176, 1);
+                    Place(project.Add(Circuit.Resistor, "phase_b", "phase_c", 100), 384, 304, 1);
+                    Place(project.Add(Circuit.Resistor, "phase_c", "phase_a", 100), 544, 240, 3);
                     break;
                 case ThreePhaseUnbalanced:
                     project.Stop = 0.06;
@@ -219,20 +220,21 @@ namespace ElectroForge.Core
                     var uLoads = new[] { 100.0, 200.0, 400.0 };
                     for (var i = 0; i < 3; i++)
                     {
-                        var src = Place(project.Add(Circuit.Sine, uNets[i], "0", 12), 140 + i * 190, 110, 1);
+                        var rowY = 112 + i * 128;
+                        var src = Place(project.Add(Circuit.Sine, uNets[i], "0", 12), 160, rowY, 2);
                         src.FrequencyHz = 50;
                         src.PhaseDegrees = uPhases[i];
-                        Place(project.Add(Circuit.Resistor, uNets[i], "neutral", uLoads[i]), 140 + i * 190, 235, 1);
+                        Place(project.Add(Circuit.Resistor, uNets[i], "neutral", uLoads[i]), 400, rowY, 0);
                     }
                     break;
                 case PowerFactor:
                     project.Stop = 0.12;
                     project.Step = 5e-5;
-                    var vPf = Place(project.Add(Circuit.Sine, "vin", "0", 10), 110, 145, 1);
+                    var vPf = Place(project.Add(Circuit.Sine, "vin", "0", 10), 112, 160, 1);
                     vPf.FrequencyHz = 50;
-                    Place(project.Add(Circuit.Capacitor, "vin", "0", 1.0 / (2 * Math.PI * 50 * 200)), 250, 145, 1);
-                    Place(project.Add(Circuit.Resistor, "vin", "mid", 100), 380, 90, 0);
-                    Place(project.Add(Circuit.Inductor, "mid", "0", 100.0 / (2 * Math.PI * 50)), 500, 145, 1);
+                    Place(project.Add(Circuit.Capacitor, "vin", "0", 1.0 / (2 * Math.PI * 50 * 200)), 288, 160, 1);
+                    Place(project.Add(Circuit.Resistor, "vin", "mid", 100), 432, 112, 0);
+                    Place(project.Add(Circuit.Inductor, "mid", "0", 100.0 / (2 * Math.PI * 50)), 576, 160, 1);
                     break;
             }
             return project;
@@ -277,6 +279,26 @@ namespace ElectroForge.Core
                     checks.Add(Check("V1 单独作用分量", "V", "12 * (R2||RL)/(R1 + R2||RL)", 4.8, vOut1, 1e-6));
                     checks.Add(Check("V2 单独作用分量", "V", "4 * (R1||RL)/(R2 + R1||RL)", 0.8, vOut2, 1e-6));
                     checks.Add(Check("叠加和校验", "V", "Uout1 + Uout2 = Uout", vOut, vOut1 + vOut2, 1e-6));
+
+                    var openCircuit = ProjectStore.Copy(project);
+                    openCircuit.Parts.RemoveAll(p => p.Designator == "R3");
+                    var uoc = SimulationProbes.Voltage(solver.Run(openCircuit, "op"), "out").Values[0];
+                    checks.Add(Check("戴维南开路电压 Uoc", "V", "(V1/R1 + V2/R2) / (1/R1 + 1/R2) = 28/3", 28.0 / 3.0, uoc, 1e-6));
+
+                    var shortCircuit = ProjectStore.Copy(project);
+                    shortCircuit.Parts.RemoveAll(p => p.Designator == "R3");
+                    var ammeter = shortCircuit.Add(Circuit.Voltage, "out", "0", 0);
+                    var isc = SimulationProbes.Current(solver.Run(shortCircuit, "op"), ammeter).Values[0];
+                    checks.Add(Check("戴维南短路电流 Isc", "A", "V1/R1 + V2/R2", 0.014, isc, 1e-8));
+                    var req = uoc / isc;
+                    checks.Add(Check("戴维南等效电阻 Req", "Ω", "Uoc / Isc = R1 || R2 = 2000/3", 2000.0 / 3.0, req, 1e-4));
+
+                    var equivalent = Project.Create("Thevenin equivalent");
+                    equivalent.Add(Circuit.Voltage, "oc", "0", uoc);
+                    equivalent.Add(Circuit.Resistor, "oc", "out", req);
+                    equivalent.Add(Circuit.Resistor, "out", "0", 1000);
+                    var vEq = SimulationProbes.Voltage(solver.Run(equivalent, "op"), "out").Values[0];
+                    checks.Add(Check("戴维南等效电路输出 Uout_eq", "V", "Uoc * RL / (Req + RL)", 5.6, vEq, 1e-6));
                     break;
                 }
                 case RcTransient:
@@ -307,10 +329,15 @@ namespace ElectroForge.Core
                     var l1 = ac.Branches.Single(b => b.Part == "L1");
                     var c1 = ac.Branches.Single(b => b.Part == "C1");
                     var iExpected = 10 / (Math.Sqrt(2) * 100);
+                    var uReactive = iExpected * 2 * Math.PI * 1000 * 0.01;
+                    var lcAngleDiff = Math.Abs(WrapDegrees(l1.VoltagePhaseDegrees.Value - c1.VoltagePhaseDegrees.Value));
                     checks.Add(Check("谐振电流 Irms", "A", "Urms / R", iExpected, r1.CurrentRms.Value, 5e-4));
                     checks.Add(Check("电阻有功功率 P", "W", "Urms^2 / R", 0.5, r1.ActiveWatts.Value, 5e-3));
                     checks.Add(Check("功率因数 PF", "", "cos(0°)", 1.0, r1.PowerFactor.Value, 5e-3));
                     checks.Add(Check("无功抵消 QL + QC", "var", "QL + QC = 0", 0.0, l1.ReactiveVar.Value + c1.ReactiveVar.Value, 5e-3));
+                    checks.Add(Check("电感端电压 UL_rms", "V", "Irms * 2πf0*L", uReactive, l1.VoltageRms.Value, 0.02));
+                    checks.Add(Check("电容端电压 UC_rms", "V", "Irms / (2πf0*C)", uReactive, c1.VoltageRms.Value, 0.02));
+                    checks.Add(Check("UL 与 UC 反相角差", "°", "|∠UL - ∠UC| = 180°", 180.0, lcAngleDiff, 0.5));
                     break;
                 }
                 case AcSteady:
@@ -320,7 +347,11 @@ namespace ElectroForge.Core
                     var r1 = ac.Branches.Single(b => b.Part == "R1");
                     var l1 = ac.Branches.Single(b => b.Part == "L1");
                     var v1 = ac.Branches.Single(b => b.Part == "V1");
+                    var impedanceAngle = WrapDegrees(v1.VoltagePhaseDegrees.Value - r1.CurrentPhaseDegrees.Value);
                     checks.Add(Check("回路电流 Irms", "A", "Urms / sqrt(R^2 + XL^2)", 0.05, r1.CurrentRms.Value, 5e-4));
+                    checks.Add(Check("电阻端电压 UR_rms", "V", "Irms * R", 5.0, r1.VoltageRms.Value, 0.01));
+                    checks.Add(Check("电感端电压 UL_rms", "V", "Irms * XL", 5.0, l1.VoltageRms.Value, 0.01));
+                    checks.Add(Check("阻抗相角 φ (电压超前电流)", "°", "arctan(XL / R) = 45°", 45.0, impedanceAngle, 0.5));
                     checks.Add(Check("有功功率 P", "W", "Irms^2 * R", 0.25, r1.ActiveWatts.Value, 3e-3));
                     checks.Add(Check("感性无功功率 Q", "var", "Irms^2 * XL", 0.25, l1.ReactiveVar.Value, 3e-3));
                     checks.Add(Check("电路总功率因数", "", "R / |Z| = cos(45°)", 1 / Math.Sqrt(2), Math.Abs(v1.PowerFactor.Value), 5e-3));
@@ -329,10 +360,19 @@ namespace ElectroForge.Core
                 case ThreePhaseY:
                 {
                     var ac = PowerReport.CalculateAc(project, solver);
+                    var tran = solver.Run(project, "tran");
                     solverName = ac.Solver;
                     var r1 = ac.Branches.Single(b => b.Part == "R1");
+                    var r2 = ac.Branches.Single(b => b.Part == "R2");
+                    var r3 = ac.Branches.Single(b => b.Part == "R3");
                     var uPhase = 12 / Math.Sqrt(2);
+                    var uLine = SignalMetrics.Analyze(tran.Time, SimulationProbes.Difference(tran, "phase_a", "phase_b"),
+                        ac.WindowStartSeconds, ac.WindowEndSeconds).Rms;
                     checks.Add(Check("相电压有效值 Up", "V", "12 / sqrt(2)", uPhase, r1.VoltageRms.Value, 0.02));
+                    checks.Add(Check("线电压有效值 UL (Uab)", "V", "sqrt(3) * Up", Math.Sqrt(3) * uPhase, uLine, 0.02));
+                    checks.Add(Check("线/相电压比 UL / Up", "", "sqrt(3)", Math.Sqrt(3), uLine / r1.VoltageRms.Value, 0.005));
+                    checks.Add(Check("B 相电压相角 ∠Ub", "°", "-120°", -120.0, r2.VoltagePhaseDegrees.Value, 0.5));
+                    checks.Add(Check("C 相电压相角 ∠Uc", "°", "+120°", 120.0, r3.VoltagePhaseDegrees.Value, 0.5));
                     checks.Add(Check("相电流有效值 Ip", "A", "Up / 100", uPhase / 100, r1.CurrentRms.Value, 5e-4));
                     checks.Add(Check("三相总有功功率 P", "W", "3 * Up^2 / R", 2.16, ac.AbsorbedActiveWatts, 0.02));
                     break;
@@ -341,31 +381,54 @@ namespace ElectroForge.Core
                 {
                     var ac = PowerReport.CalculateAc(project, solver);
                     solverName = ac.Solver;
+                    var v1 = ac.Branches.Single(b => b.Part == "V1");
                     var r1 = ac.Branches.Single(b => b.Part == "R1");
                     var uLine = 12 * Math.Sqrt(1.5);
+                    var iPhase = uLine / 100.0;
+                    var iLine = Math.Sqrt(3) * iPhase;
                     checks.Add(Check("线电压有效值 UL", "V", "sqrt(3) * 12 / sqrt(2)", uLine, r1.VoltageRms.Value, 0.02));
+                    checks.Add(Check("相电流有效值 Ip (Iab)", "A", "UL / 100", iPhase, r1.CurrentRms.Value, 5e-4));
+                    checks.Add(Check("线电流有效值 IL (IA)", "A", "sqrt(3) * Ip", iLine, v1.CurrentRms.Value, 1e-3));
+                    checks.Add(Check("线/相电流比 IL / Ip", "", "sqrt(3)", Math.Sqrt(3), v1.CurrentRms.Value / r1.CurrentRms.Value, 0.005));
                     checks.Add(Check("单相负载功率 P_ab", "W", "UL^2 / 100", 2.16, r1.ActiveWatts.Value, 0.01));
                     checks.Add(Check("三相总有功功率 P", "W", "3 * UL^2 / R", 6.48, ac.AbsorbedActiveWatts, 0.03));
                     break;
                 }
                 case ThreePhaseUnbalanced:
                 {
+                    var ac = PowerReport.CalculateAc(project, solver);
                     var tran = solver.Run(project, "tran");
-                    solverName = tran.Solver;
-                    var uNeutral = SignalMetrics.AnalyzeLastPeriods(tran.Time, SimulationProbes.Voltage(tran, "neutral")).Rms;
-                    var expectedNeutral = (12 / Math.Sqrt(2)) / Math.Sqrt(7);
-                    checks.Add(Check("中性点位移电压 UN'N", "V", "Up_rms / sqrt(7)", expectedNeutral, uNeutral, 0.02));
+                    solverName = ac.Solver;
+                    var uPhase = 12 / Math.Sqrt(2);
+                    var uNeutral = SignalMetrics.Analyze(tran.Time, SimulationProbes.Voltage(tran, "neutral"),
+                        ac.WindowStartSeconds, ac.WindowEndSeconds).Rms;
+                    var r1 = ac.Branches.Single(b => b.Part == "R1");
+                    var r2 = ac.Branches.Single(b => b.Part == "R2");
+                    var r3 = ac.Branches.Single(b => b.Part == "R3");
+                    checks.Add(Check("中性点位移电压 UN'N", "V", "Up_rms / sqrt(7)", uPhase / Math.Sqrt(7), uNeutral, 0.02));
+                    checks.Add(Check("A 相负载电压 UA'", "V", "Up_rms * sqrt(3/7)", uPhase * Math.Sqrt(3.0 / 7.0), r1.VoltageRms.Value, 0.02));
+                    checks.Add(Check("B 相负载电压 UB'", "V", "Up_rms * 3 / sqrt(7)", uPhase * 3.0 / Math.Sqrt(7.0), r2.VoltageRms.Value, 0.02));
+                    checks.Add(Check("C 相负载电压 UC'", "V", "Up_rms * 2 * sqrt(3/7)", uPhase * 2.0 * Math.Sqrt(3.0 / 7.0), r3.VoltageRms.Value, 0.02));
                     break;
                 }
                 case PowerFactor:
                 {
+                    var uncompensated = ProjectStore.Copy(project);
+                    uncompensated.Parts.RemoveAll(p => p.Designator == "C1");
+                    var before = PowerReport.CalculateAc(uncompensated, solver);
+                    var beforeV1 = before.Branches.Single(b => b.Part == "V1");
+
                     var ac = PowerReport.CalculateAc(project, solver);
                     solverName = ac.Solver;
                     var v1 = ac.Branches.Single(b => b.Part == "V1");
                     var l1 = ac.Branches.Single(b => b.Part == "L1");
                     var c1 = ac.Branches.Single(b => b.Part == "C1");
+                    checks.Add(Check("补偿前电源视在功率 S0", "VA", "P / cos(45°) = 0.25 * sqrt(2)", 0.25 * Math.Sqrt(2), beforeV1.ApparentVA.Value, 5e-3));
+                    checks.Add(Check("补偿前总功率因数 PF0", "", "cos(45°)", 1 / Math.Sqrt(2), Math.Abs(beforeV1.PowerFactor.Value), 5e-3));
+                    checks.Add(Check("补偿前总电流 I0", "A", "Urms / |Z_RL|", 0.05, beforeV1.CurrentRms.Value, 5e-4));
                     checks.Add(Check("补偿后电源视在功率 S", "VA", "P / 1.0 = 0.25", 0.25, v1.ApparentVA.Value, 5e-3));
                     checks.Add(Check("补偿后总功率因数", "", "|P / S| = 1.0", 1.0, Math.Abs(v1.PowerFactor.Value), 5e-3));
+                    checks.Add(Check("补偿后总电流 I1", "A", "I0 * cos(45°)", 0.05 / Math.Sqrt(2), v1.CurrentRms.Value, 5e-4));
                     checks.Add(Check("无功平衡 QL + QC", "var", "0.25 - 0.25 = 0", 0.0, l1.ReactiveVar.Value + c1.ReactiveVar.Value, 5e-3));
                     break;
                 }
@@ -394,6 +457,13 @@ namespace ElectroForge.Core
             part.Y = y;
             part.Rotation = rotation;
             return part;
+        }
+
+        private static double WrapDegrees(double degrees)
+        {
+            while (degrees <= -180.0) degrees += 360.0;
+            while (degrees > 180.0) degrees -= 360.0;
+            return degrees;
         }
 
         private static CourseMetricCheck Check(string metric, string unit, string formula, double expected, double actual, double tolerance)

@@ -172,7 +172,9 @@ namespace ElectroForge.Core
                         var sign = Math.Abs(phase.Value) < 0.5 ? 0.0 : Math.Sin(phase.Value * Math.PI / 180.0) >= 0 ? 1.0 : -1.0;
                         reactive = sign * qMag;
                     }
-                    if (active.Value < -1e-9) nature = "电源输出";
+                    var isSource = Circuit.Prefix(part.Kind) == "V" || part.Kind == Circuit.CurrentSource;
+                    if (active.Value < -Math.Max(1e-9, apparent.Value * 0.01) || (isSource && active.Value < -1e-9))
+                        nature = "电源输出";
                     else if (!phase.HasValue || Math.Abs(phase.Value) < 1.0) nature = "纯阻性";
                     else nature = phase.Value > 0 ? "感性（电流滞后）" : "容性（电流超前）";
                 }

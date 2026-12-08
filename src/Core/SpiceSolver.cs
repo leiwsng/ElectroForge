@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.Serialization;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace ElectroForge.Core
@@ -108,8 +109,12 @@ namespace ElectroForge.Core
             Circuit.Validate(project, true);
             var builder = new StringBuilder("ElectroForge\n");
             var environment = project.Environment ?? Conditions.Default();
-            // Virtual meters are real loads: 10 MΩ in parallel or 100 mΩ in series.
-            var parts = Devices.Expand(project).Concat(InstrumentModels.Electrical(project)).ToList();
+            // Virtual meters and function generators are real SPICE elements in the deck.
+            var instrumentParts = InstrumentModels.Electrical(project);
+            var parts = Devices.Expand(project).Concat(instrumentParts).ToList();
+            var generators = (project.Oscilloscopes ?? new List<SchematicInstrument>())
+                .Where(item => item.EffectiveKind == SchematicInstrument.FunctionGenerator)
+                .ToDictionary(item => item.Id, StringComparer.OrdinalIgnoreCase);
             var motors = parts.Where(part => MotorModel.IsMotor(part.Kind)).ToList();
             if (motors.Count > 0) MotorModel.WriteDefinition(builder);
             var groundAlias = GroundAlias(parts);
@@ -187,6 +192,16 @@ namespace ElectroForge.Core
                     builder.AppendLine(part.Designator + " " + output + " 0 V={" + Circuit.Number(part.Value / 2) +
                         "*(1-tanh((" + inputVoltage + "-" + Circuit.Number(part.Value / 2) + ")/" +
                         Circuit.Number(part.Value / 50) + "))}");
+                    continue;
+                }
+                SchematicInstrument generator;
+                if (generators.TryGetValue(part.Id, out generator))
+                {
+                    value = InstrumentModels.FormatGeneratorExpression(generator, analysis);
+                    if (part == excitation && analysis == "ac")
+                        value = "DC " + Circuit.Number(generator.OffsetVolts) + " AC 1";
+                    builder.AppendLine(string.Join(" ", part.Designator, SpiceNode(part.Positive, groundAlias),
+                        SpiceNode(part.Negative, groundAlias), value));
                     continue;
                 }
                 if (MotorModel.IsMotor(part.Kind)) value = MotorModel.InstanceValue(part);
@@ -267,6 +282,11 @@ namespace ElectroForge.Core
 
         public Simulation Run(Project project, string analysis)
         {
+            return Run(project, analysis, CancellationToken.None);
+        }
+
+        public Simulation Run(Project project, string analysis, CancellationToken cancellation)
+        {
             var netlist = CreateNetlist(project, analysis);
             if (string.IsNullOrEmpty(binary) || !File.Exists(binary)) throw new FileNotFoundException("未找到 ngspice 求解器。请保留软件旁的 solver 文件夹。");
             var watch = Stopwatch.StartNew();
@@ -274,6 +294,7 @@ namespace ElectroForge.Core
             Directory.CreateDirectory(dir);
             try
             {
+                cancellation.ThrowIfCancellationRequested();
                 File.WriteAllText(Path.Combine(dir, "circuit.cir"), netlist, Encoding.ASCII);
                 using (var process = new Process())
                 {
@@ -283,11 +304,20 @@ namespace ElectroForge.Core
                     process.Start();
                     var stdout = process.StandardOutput.ReadToEndAsync();
                     var stderr = process.StandardError.ReadToEndAsync();
-                    if (!process.WaitForExit(20000))
+                    while (!process.WaitForExit(50))
                     {
-                        try { process.Kill(); } catch (InvalidOperationException) { }
-                        process.WaitForExit();
-                        throw new TimeoutException("ngspice 在 20 秒内未完成。");
+                        if (cancellation.IsCancellationRequested)
+                        {
+                            try { process.Kill(); } catch (InvalidOperationException) { }
+                            try { process.WaitForExit(1000); } catch (InvalidOperationException) { }
+                            throw new OperationCanceledException("仿真已停止。", cancellation);
+                        }
+                        if (watch.ElapsedMilliseconds > 20000)
+                        {
+                            try { process.Kill(); } catch (InvalidOperationException) { }
+                            process.WaitForExit();
+                            throw new TimeoutException("ngspice 在 20 秒内未完成。");
+                        }
                     }
                     Task.WaitAll(stdout, stderr);
                     var log = (stdout.Result + "\n" + stderr.Result).Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);

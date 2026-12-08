@@ -18,7 +18,7 @@ namespace ElectroForge.Desktop
         {
             Dock = DockStyle.Fill;
             AutoScroll = true;
-            BackColor = Color.White;
+            BackColor = Theme.Surface;
             Controls.Add(diagram);
             Resize += delegate { FitDiagram(); };
         }
@@ -51,7 +51,7 @@ namespace ElectroForge.Desktop
         internal ConnectionDiagram()
         {
             DoubleBuffered = true;
-            BackColor = Color.White;
+            BackColor = Theme.Surface;
             AccessibleName = "电路连接图";
         }
 
@@ -94,7 +94,7 @@ namespace ElectroForge.Desktop
                     g.DrawLine(wire, a, y, b, y);
                     g.FillEllipse(node, a - 4, y - 4, 8, 8);
                     g.FillEllipse(node, b - 4, y - 4, 8, 8);
-                    g.FillRectangle(Brushes.White, mid - 22, y - 14, 44, 28);
+                    using (var bg = new SolidBrush(Theme.Surface)) g.FillRectangle(bg, mid - 22, y - 14, 44, 28);
                     Symbol(g, wire, part.Kind, mid, y);
                     var text = part.Designator + "  " + part.Value.ToString("G5", CultureInfo.InvariantCulture) + " " + Circuit.Unit(part.Kind);
                     g.DrawString(text, caption, ink, mid - g.MeasureString(text, caption).Width / 2, y + 15);
@@ -143,28 +143,30 @@ namespace ElectroForge.Desktop
             }
             else if (kind == Circuit.Resistor || kind == Circuit.NtcThermistor || kind == Circuit.PlatinumRtd)
             {
-                g.DrawRectangle(pen, x - 20, y - 7, 40, 14);
-                g.DrawLine(pen, x - 22, y, x - 20, y);
-                g.DrawLine(pen, x + 20, y, x + 22, y);
+                g.DrawRectangle(pen, x - 18, y - 6.5f, 36, 13);
+                g.DrawLine(pen, x - 22, y, x - 18, y);
+                g.DrawLine(pen, x + 18, y, x + 22, y);
                 if (kind != Circuit.Resistor)
-                    g.DrawLines(pen, new[] { new PointF(x - 16, y + 13), new PointF(x - 8, y + 13),
-                        new PointF(x + 10, y - 13) });
+                    g.DrawLines(pen, new[] { new PointF(x - 14, y + 12), new PointF(x - 7, y + 12),
+                        new PointF(x + 9, y - 12) });
             }
             else if (Circuit.IsCapacitor(kind))
             {
-                g.DrawLine(pen, x - 5, y - 13, x - 5, y + 13);
-                g.DrawLine(pen, x + 5, y - 13, x + 5, y + 13);
-                g.DrawLine(pen, x - 22, y, x - 5, y);
-                g.DrawLine(pen, x + 5, y, x + 22, y);
+                g.DrawLine(pen, x - 4, y - 13, x - 4, y + 13);
+                g.DrawLine(pen, x + 4, y - 13, x + 4, y + 13);
+                g.DrawLine(pen, x - 22, y, x - 4, y);
+                g.DrawLine(pen, x + 4, y, x + 22, y);
                 if (kind == Circuit.PolarizedCapacitor)
                 {
-                    g.DrawLine(pen, x - 17, y - 10, x - 9, y - 10);
-                    g.DrawLine(pen, x - 13, y - 14, x - 13, y - 6);
+                    g.DrawLine(pen, x - 16, y - 10, x - 10, y - 10);
+                    g.DrawLine(pen, x - 13, y - 13, x - 13, y - 7);
                 }
             }
             else if (kind == Circuit.Inductor)
             {
-                for (int i = 0; i < 4; i++) g.DrawArc(pen, x - 22 + 11 * i, y - 7, 11, 14, 180, 180);
+                g.DrawLine(pen, x - 22, y, x - 18, y);
+                g.DrawLine(pen, x + 18, y, x + 22, y);
+                for (int i = 0; i < 4; i++) g.DrawArc(pen, x - 18 + 9 * i, y - 5.5f, 9, 11, 180, 180);
             }
             else if (kind == Circuit.LogicInverter)
             {
@@ -198,16 +200,20 @@ namespace ElectroForge.Desktop
             }
             else
             {
-                g.DrawEllipse(pen, x - 13, y - 13, 26, 26);
-                g.DrawLine(pen, x - 22, y, x - 13, y);
-                g.DrawLine(pen, x + 13, y, x + 22, y);
+                g.DrawEllipse(pen, x - 14, y - 14, 28, 28);
+                g.DrawLine(pen, x - 22, y, x - 14, y);
+                g.DrawLine(pen, x + 14, y, x + 22, y);
                 if (kind == Circuit.Pulse)
-                    g.DrawLines(pen, new[] { new PointF(x - 7, y + 4), new PointF(x - 4, y + 4), new PointF(x - 4, y - 4),
-                        new PointF(x + 4, y - 4), new PointF(x + 4, y + 4), new PointF(x + 7, y + 4) });
+                    g.DrawLines(pen, new[] { new PointF(x - 8, y + 4), new PointF(x - 4, y + 4), new PointF(x - 4, y - 4),
+                        new PointF(x + 4, y - 4), new PointF(x + 4, y + 4), new PointF(x + 8, y + 4) });
                 else if (kind == Circuit.Voltage)
-                    g.DrawLine(pen, x - 13, y, x + 13, y);
+                {
+                    g.DrawLine(pen, x - 9, y, x - 3, y);
+                    g.DrawLine(pen, x - 6, y - 3, x - 6, y + 3);
+                    g.DrawLine(pen, x + 3, y, x + 9, y);
+                }
                 else if (kind == Circuit.Sine)
-                    g.DrawBezier(pen, x - 8, y, x - 2, y - 12, x + 2, y + 12, x + 8, y);
+                    g.DrawBezier(pen, x - 8, y, x - 3.5f, y - 10, x + 3.5f, y + 10, x + 8, y);
                 else if (MotorModel.IsMotor(kind))
                     g.DrawLines(pen, new[] { new PointF(x - 6, y + 5), new PointF(x - 6, y - 5), new PointF(x, y + 1),
                         new PointF(x + 6, y - 5), new PointF(x + 6, y + 5) });
@@ -596,7 +602,7 @@ namespace ElectroForge.Desktop
                 using (var bitmap = new Bitmap(width, height))
                 using (var g = Graphics.FromImage(bitmap))
                 {
-                    g.Clear(Color.White);
+                    g.Clear(Theme.Canvas);
                     OnPaint(new PaintEventArgs(g, new Rectangle(0, 0, width, height)));
                     bitmap.Save(path, System.Drawing.Imaging.ImageFormat.Png);
                 }
@@ -759,7 +765,7 @@ namespace ElectroForge.Desktop
                     var position = Map(AxisCoordinate(time[index]), signal.Values[index], first, last, min, max, area);
                     using (var guide = new Pen(Theme.Muted) { DashStyle = DashStyle.Dash })
                         g.DrawLine(guide, position.X, area.Top + 3, position.X, area.Bottom - 3);
-                    using (var halo = new SolidBrush(Color.White)) g.FillEllipse(halo, position.X - 6, position.Y - 6, 12, 12);
+                    using (var halo = new SolidBrush(Theme.Canvas)) g.FillEllipse(halo, position.X - 6, position.Y - 6, 12, 12);
                     g.FillEllipse(trace.Brush, position.X - 4, position.Y - 4, 8, 8);
                     var open = xLabel.IndexOf('(');
                     var axisName = open > 0 ? xLabel.Substring(0, open).Trim() : xLabel;
@@ -771,7 +777,7 @@ namespace ElectroForge.Desktop
                     if (comparison != null)
                     {
                         var second = Map(AxisCoordinate(time[index]), comparison.Values[index], first, last, min, max, area);
-                        using (var halo = new SolidBrush(Color.White)) g.FillEllipse(halo, second.X - 6, second.Y - 6, 12, 12);
+                        using (var halo = new SolidBrush(Theme.Canvas)) g.FillEllipse(halo, second.X - 6, second.Y - 6, 12, 12);
                         g.FillEllipse(secondary.Brush, second.X - 4, second.Y - 4, 8, 8);
                         rows.Add(Tuple.Create(comparison.Name ?? "对照", comparison.Values[index].ToString("G5") + " " + comparison.Unit, Theme.TraceB));
                     }

@@ -11,6 +11,7 @@ namespace ElectroForge.Desktop
     {
         private readonly UiTextBox librarySearch = new UiTextBox { Dock = DockStyle.Top, Margin = new Padding(9, 7, 9, 0),
             AccessibleName = "搜索元件", CueText = "型号、别名或关键词" };
+        private readonly Timer searchDebounce = new Timer { Interval = 120 };
         private readonly TreeNode searchResults = new TreeNode();
         private TreeNode[] libraryRoots;
 
@@ -109,6 +110,18 @@ namespace ElectroForge.Desktop
                 .ThenBy(result => !result.Choice.HasModel)
                 .ThenBy(result => result.Choice.Symbol != null)
                 .ThenBy(result => result.Choice.Model, StringComparer.OrdinalIgnoreCase).Select(result => result.Choice);
+        }
+
+        private void SchedulePartSearch()
+        {
+            if (string.IsNullOrWhiteSpace(librarySearch.Text))
+            {
+                searchDebounce.Stop();
+                RefreshPartSearch();
+                return;
+            }
+            searchDebounce.Stop();
+            searchDebounce.Start();
         }
 
         private void RefreshPartSearch()

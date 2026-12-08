@@ -186,22 +186,22 @@ namespace ElectroForge.Core
 
             // Electrical circuit: Battery -> Internal Resistance (0.5 ohm) -> Power Switch -> Left/Right Drive -> Motors
             var vBat = project.Add(Circuit.Battery, "vbat_emf", "0", batteryVolts);
-            vBat.X = 100; vBat.Y = 140; vBat.Rotation = 1;
+            vBat.X = 104; vBat.Y = 136; vBat.Rotation = 1; vBat.Mirrored = false;
             var rBat = project.Add(Circuit.Resistor, "vbat_emf", "vbat", 0.5);
-            rBat.X = 210; rBat.Y = 80;
+            rBat.X = 240; rBat.Y = 88;
             var swMain = project.Add(Circuit.ManualSwitch, "vbat", "bus", 1); // 1 = closed
-            swMain.X = 330; swMain.Y = 80;
+            swMain.X = 400; swMain.Y = 88;
 
             // Left & right series drive resistors (can be adjusted or replaced by PWM/H-bridge for differential steering)
             var rLeft = project.Add(Circuit.Resistor, "bus", "left_drv", 0.1);
-            rLeft.X = 450; rLeft.Y = 80;
+            rLeft.X = 560; rLeft.Y = 88;
             var mLeft = project.Add(Circuit.DcMotor, "left_drv", "0", MotorModel.DefaultDamping);
-            mLeft.X = 560; mLeft.Y = 110; mLeft.Rotation = 1;
+            mLeft.X = 688; mLeft.Y = 136; mLeft.Rotation = 1;
 
             var rRight = project.Add(Circuit.Resistor, "bus", "right_drv", 0.1);
-            rRight.X = 450; rRight.Y = 180;
+            rRight.X = 560; rRight.Y = 232;
             var mRight = project.Add(Circuit.DcMotor, "right_drv", "0", MotorModel.DefaultDamping);
-            mRight.X = 560; mRight.Y = 210; mRight.Rotation = 1;
+            mRight.X = 688; mRight.Y = 280; mRight.Rotation = 1;
 
             // General MechanicalWorld assembly
             var world = MechanicalWorld.CreateDefault();

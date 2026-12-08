@@ -125,11 +125,12 @@ namespace ElectroForge.Desktop
             fragment.Junctions = (source.Junctions ?? new List<WireJunction>()).Where(junction => selected.Contains(junction.Id)).ToList();
             fragment.Oscilloscopes = (source.Oscilloscopes ?? new List<SchematicInstrument>())
                 .Where(instrument => selected.Contains(instrument.Id))
-                .Select(instrument => new SchematicInstrument { Id = instrument.Id, Kind = instrument.Kind,
-                    X = instrument.X, Y = instrument.Y, Rotation = instrument.Rotation,
-                    TimebaseMsPerDiv = instrument.TimebaseMsPerDiv, RangeA = instrument.RangeA, RangeB = instrument.RangeB,
-                    CursorSeconds = instrument.CursorSeconds, Cursor2Seconds = instrument.Cursor2Seconds,
-                    AcMode = instrument.AcMode }).ToList();
+                .Select(instrument =>
+                {
+                    var copy = new SchematicInstrument { Id = instrument.Id, Kind = instrument.Kind, X = instrument.X, Y = instrument.Y };
+                    copy.CopySettingsFrom(instrument);
+                    return copy;
+                }).ToList();
             fragment.Wires = (source.Wires ?? new List<SchematicWire>()).Where(wire =>
                 selected.Contains(wire.From.Id) && selected.Contains(wire.To.Id)).ToList();
             foreach (var part in fragment.Parts)
@@ -248,12 +249,7 @@ namespace ElectroForge.Desktop
             {
                 var placed = SchematicConnections.PlaceInstrument(draft, instrument.EffectiveKind,
                     instrument.X + dx, instrument.Y + dy);
-                placed.TimebaseMsPerDiv = instrument.TimebaseMsPerDiv;
-                placed.RangeA = instrument.RangeA;
-                placed.RangeB = instrument.RangeB;
-                placed.CursorSeconds = instrument.CursorSeconds;
-                placed.Cursor2Seconds = instrument.Cursor2Seconds;
-                placed.AcMode = instrument.AcMode;
+                placed.CopySettingsFrom(instrument);
                 ids.Add(instrument.Id, placed.Id);
             }
             if (draft.Junctions == null) draft.Junctions = new List<WireJunction>();

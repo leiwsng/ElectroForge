@@ -215,7 +215,6 @@ namespace ElectroForge.Desktop
                     var info = CourseCases.All[list.SelectedIndex];
                     if (!CanReplace()) return;
                     var loaded = CourseCases.Create(info.Key);
-                    foreach (var part in loaded.Parts) UseStandardSymbol(part);
                     SetProject(loaded, null);
                     ShowMessage("已载入 " + info.Title + " · 按 F5 运行仿真");
                     dialog.DialogResult = DialogResult.OK;

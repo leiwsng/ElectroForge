@@ -26,39 +26,56 @@ namespace ElectroForge.Core
                 stats.Note = "没有可统计的采样";
                 return stats;
             }
-            var start = fromSeconds ?? time[0];
-            var end = toSeconds ?? time[time.Count - 1];
+            var start = Math.Max(time[0], fromSeconds ?? time[0]);
+            var end = Math.Min(time[time.Count - 1], toSeconds ?? time[time.Count - 1]);
             if (end <= start) { stats.Note = "统计区间为空"; return stats; }
             var first = LowerBound(time, start);
             var last = LowerBound(time, end);
             if (last >= time.Count) last = time.Count - 1;
-            if (last - first < 1) { stats.Note = "统计区间采样不足"; return stats; }
+            var segStart = Math.Max(1, first);
+            if (last < first && first == 0) { stats.Note = "统计区间采样不足"; return stats; }
 
             var sum = 0.0;
             var square = 0.0;
             var duration = 0.0;
+            var count = 0;
             stats.Minimum = double.PositiveInfinity;
             stats.Maximum = double.NegativeInfinity;
-            for (var index = first; index <= last; index++)
+
+            for (var index = segStart; index <= last; index++)
             {
-                var value = signal.Values[index];
-                if (!Circuit.Finite(value)) { stats.Note = "采样含非有限值"; return stats; }
-                stats.Minimum = Math.Min(stats.Minimum, value);
-                stats.Maximum = Math.Max(stats.Maximum, value);
-                if (index == first) continue;
-                var dt = time[index] - time[index - 1];
+                var t0 = time[index - 1];
+                var t1 = time[index];
+                if (t1 <= start) continue;
+                if (t0 >= end) break;
+                var v0 = signal.Values[index - 1];
+                var v1 = signal.Values[index];
+                if (!Circuit.Finite(v0) || !Circuit.Finite(v1)) { stats.Note = "采样含非有限值"; return stats; }
+                var a = Math.Max(t0, start);
+                var b = Math.Min(t1, end);
+                var dt = b - a;
                 if (dt <= 0) continue;
-                var previous = signal.Values[index - 1];
-                sum += (previous + value) * 0.5 * dt;
-                square += (previous * previous + value * value) * 0.5 * dt;
+                var va = Lerp(t0, v0, t1, v1, a);
+                var vb = Lerp(t0, v0, t1, v1, b);
+                if (count == 0)
+                {
+                    stats.Minimum = Math.Min(stats.Minimum, va);
+                    stats.Maximum = Math.Max(stats.Maximum, va);
+                    count = 1;
+                }
+                stats.Minimum = Math.Min(stats.Minimum, vb);
+                stats.Maximum = Math.Max(stats.Maximum, vb);
+                count++;
+                sum += (va + vb) * 0.5 * dt;
+                square += (va * va + va * vb + vb * vb) * (dt / 3.0);
                 duration += dt;
             }
-            stats.Samples = last - first + 1;
-            if (duration <= 0) { stats.Note = "统计区间没有有效时间步"; return stats; }
+            if (count < 2 || duration <= 0) { stats.Note = "统计区间采样不足"; return stats; }
+            stats.Samples = count;
             stats.Mean = sum / duration;
             stats.Rms = Math.Sqrt(Math.Max(0, square / duration));
             stats.PeakToPeak = stats.Maximum - stats.Minimum;
-            stats.FrequencyHz = Frequency(time, signal.Values, first, last, stats.Mean);
+            stats.FrequencyHz = Frequency(time, signal.Values, Math.Max(0, segStart - 1), last, stats.Mean);
             return stats;
         }
 
@@ -90,11 +107,12 @@ namespace ElectroForge.Core
             return stats;
         }
 
-        /// <summary>Rising crossings of the mean give the fundamental period. Returns NaN when
-        /// fewer than two full cycles are present.</summary>
+        /// <summary>Rising crossings of the mean (falling back to falling crossings when boundary-aligned)
+        /// give the fundamental period. Returns NaN when fewer than two crossings are present.</summary>
         private static double Frequency(IList<double> time, IList<double> values, int first, int last, double mean)
         {
-            var crossings = new List<double>();
+            var rising = new List<double>();
+            var falling = new List<double>();
             for (var index = first + 1; index <= last; index++)
             {
                 var previous = values[index - 1] - mean;
@@ -102,9 +120,15 @@ namespace ElectroForge.Core
                 if (previous <= 0 && current > 0)
                 {
                     var span = current - previous;
-                    crossings.Add(span <= 0 ? time[index] : time[index - 1] + (time[index] - time[index - 1]) * (-previous / span));
+                    rising.Add(span <= 0 ? time[index] : time[index - 1] + (time[index] - time[index - 1]) * (-previous / span));
+                }
+                else if (previous >= 0 && current < 0)
+                {
+                    var span = previous - current;
+                    falling.Add(span <= 0 ? time[index] : time[index - 1] + (time[index] - time[index - 1]) * (previous / span));
                 }
             }
+            var crossings = rising.Count >= 2 ? rising : falling;
             if (crossings.Count < 2) return double.NaN;
             var period = (crossings[crossings.Count - 1] - crossings[0]) / (crossings.Count - 1);
             return period > 0 ? 1 / period : double.NaN;
@@ -144,27 +168,31 @@ namespace ElectroForge.Core
             if (last >= time.Count) last = time.Count - 1;
             if (last - first < 4) return double.NaN;
 
-            var refMean = Analyze(time, reference, time[first], time[last]).Mean;
-            var tgtMean = Analyze(time, target, time[first], time[last]).Mean;
+            var refMean = Analyze(time, reference, windowStart, end).Mean;
+            var tgtMean = Analyze(time, target, windowStart, end).Mean;
             var omega = 2 * Math.PI * frequency;
             double refCos = 0, refSin = 0, tgtCos = 0, tgtSin = 0, duration = 0;
 
-            for (var index = first + 1; index <= last; index++)
+            for (var index = Math.Max(1, first); index <= last; index++)
             {
                 var t0 = time[index - 1];
                 var t1 = time[index];
-                var dt = t1 - t0;
+                if (t1 <= windowStart) continue;
+                if (t0 >= end) break;
+                var a = Math.Max(t0, windowStart);
+                var b = Math.Min(t1, end);
+                var dt = b - a;
                 if (dt <= 0) continue;
-                var r0 = reference.Values[index - 1] - refMean;
-                var r1 = reference.Values[index] - refMean;
-                var g0 = target.Values[index - 1] - tgtMean;
-                var g1 = target.Values[index] - tgtMean;
+                var r0 = Lerp(t0, reference.Values[index - 1], t1, reference.Values[index], a) - refMean;
+                var r1 = Lerp(t0, reference.Values[index - 1], t1, reference.Values[index], b) - refMean;
+                var g0 = Lerp(t0, target.Values[index - 1], t1, target.Values[index], a) - tgtMean;
+                var g1 = Lerp(t0, target.Values[index - 1], t1, target.Values[index], b) - tgtMean;
                 if (!Circuit.Finite(r0) || !Circuit.Finite(r1) || !Circuit.Finite(g0) || !Circuit.Finite(g1))
                     return double.NaN;
-                var c0 = Math.Cos(omega * t0);
-                var s0 = Math.Sin(omega * t0);
-                var c1 = Math.Cos(omega * t1);
-                var s1 = Math.Sin(omega * t1);
+                var c0 = Math.Cos(omega * a);
+                var s0 = Math.Sin(omega * a);
+                var c1 = Math.Cos(omega * b);
+                var s1 = Math.Sin(omega * b);
                 refCos += (r0 * c0 + r1 * c1) * 0.5 * dt;
                 refSin += (r0 * s0 + r1 * s1) * 0.5 * dt;
                 tgtCos += (g0 * c0 + g1 * c1) * 0.5 * dt;
@@ -194,26 +222,41 @@ namespace ElectroForge.Core
                 voltage.Values == null || current.Values == null ||
                 time.Count < 2 || voltage.Values.Count != time.Count || current.Values.Count != time.Count)
                 return double.NaN;
-            var start = fromSeconds ?? time[0];
-            var end = toSeconds ?? time[time.Count - 1];
+            var start = Math.Max(time[0], fromSeconds ?? time[0]);
+            var end = Math.Min(time[time.Count - 1], toSeconds ?? time[time.Count - 1]);
             if (end <= start) return double.NaN;
             var first = LowerBound(time, start);
             var last = LowerBound(time, end);
             if (last >= time.Count) last = time.Count - 1;
-            if (last - first < 1) return double.NaN;
 
             double energy = 0, duration = 0;
-            for (var index = first + 1; index <= last; index++)
+            for (var index = Math.Max(1, first); index <= last; index++)
             {
-                var dt = time[index] - time[index - 1];
+                var t0 = time[index - 1];
+                var t1 = time[index];
+                if (t1 <= start) continue;
+                if (t0 >= end) break;
+                var a = Math.Max(t0, start);
+                var b = Math.Min(t1, end);
+                var dt = b - a;
                 if (dt <= 0) continue;
-                var p0 = voltage.Values[index - 1] * current.Values[index - 1];
-                var p1 = voltage.Values[index] * current.Values[index];
-                if (!Circuit.Finite(p0) || !Circuit.Finite(p1)) return double.NaN;
-                energy += (p0 + p1) * 0.5 * dt;
+                var ua = Lerp(t0, voltage.Values[index - 1], t1, voltage.Values[index], a);
+                var ub = Lerp(t0, voltage.Values[index - 1], t1, voltage.Values[index], b);
+                var ia = Lerp(t0, current.Values[index - 1], t1, current.Values[index], a);
+                var ib = Lerp(t0, current.Values[index - 1], t1, current.Values[index], b);
+                if (!Circuit.Finite(ua) || !Circuit.Finite(ub) || !Circuit.Finite(ia) || !Circuit.Finite(ib))
+                    return double.NaN;
+                energy += (ua * ia + 0.5 * (ua * ib + ub * ia) + ub * ib) * (dt / 3.0);
                 duration += dt;
             }
             return duration > 0 ? energy / duration : double.NaN;
+        }
+
+        private static double Lerp(double t0, double v0, double t1, double v1, double t)
+        {
+            if (t <= t0 || t1 <= t0) return v0;
+            if (t >= t1) return v1;
+            return v0 + (v1 - v0) * ((t - t0) / (t1 - t0));
         }
 
         private static int LowerBound(IList<double> time, double value)

@@ -106,9 +106,11 @@ namespace ElectroForge.Desktop
             Dock = DockStyle.Fill;
             BackColor = Theme.Surface;
             var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 8, Padding = new Padding(12, 8, 12, 6) };
-            for (var row = 0; row < 6; row++) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            for (var row = 0; row < 4; row++) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
             Controls.Add(layout);
 
             timebase = Workspace.Picker(new[] { "全程" }.Concat(MillisecondsPerDivision.Skip(1)
@@ -142,7 +144,7 @@ namespace ElectroForge.Desktop
             layout.Controls.Add(measurements, 0, 5);
             source.Dock = DockStyle.Fill;
             layout.Controls.Add(source, 0, 6);
-            note = Readout(Theme.Faint, "示波器定义说明");
+            note = Readout(Theme.Muted, "示波器定义说明");
             note.Text = "测量定义：V(A+) − V(A−)、V(B+) − V(B−)；有效值与频率在可见时间窗内按梯形积分与均值过零统计。";
             note.Dock = DockStyle.Fill;
             layout.Controls.Add(note, 0, 7);
@@ -198,7 +200,7 @@ namespace ElectroForge.Desktop
         {
             var picker = Workspace.Picker(new[] { "自动量程" }.Concat(Ranges.Skip(1)
                 .Select(item => item.ToString("G4", CultureInfo.InvariantCulture) + " V/格")).ToArray());
-            picker.Width = 104;
+            picker.Width = 132;
             picker.SelectedIndex = InstrumentFormat.Nearest(Ranges, value);
             picker.AccessibleName = channel + " 通道量程";
             return picker;
@@ -357,7 +359,7 @@ namespace ElectroForge.Desktop
             var strip = new TableLayoutPanel { ColumnCount = 2, RowCount = 1, Dock = DockStyle.Fill, AutoSize = true, Margin = new Padding(0, 2, 0, 2) };
             strip.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             strip.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            strip.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 112));
+            strip.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 140));
             connection.AutoSize = false;
             connection.AutoEllipsis = true;
             connection.Dock = DockStyle.Fill;

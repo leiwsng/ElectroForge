@@ -20,10 +20,11 @@ ElectroForge 自有工程格式、代码、符号绘制、图标与文本工具�
 | `sndfile.dll` | libsndfile 1.2.2，© 1999–2012 Erik de Castro Lopo 等，LGPL-2.1-or-later。SHA-256 `4e3bd2de8e1485110eaebef8e1239471f73d608773831c323bf528e05645655e`。二进制也含 FLAC 1.4.2、Opus 1.4、Vorbis 1.3.7 的版本字符串，涉及 Xiph.Org Foundation 等的 BSD 系列许可。 [libsndfile 源码](https://github.com/libsndfile/libsndfile/tree/1.2.2) [FLAC](https://github.com/xiph/flac/tree/1.4.2) [Opus](https://github.com/xiph/opus/tree/v1.4) [Vorbis](https://github.com/xiph/vorbis/tree/v1.3.7) |
 | `libomp140.x86_64.dll` | 来自 ngspice 47 原包，PE 声明 LLVM、产品版本 5.0。SHA-256 `644c49149f8a5d9275a83e9331a0adbd14620f930190e985d30b842107123597`。随附 LLVM OpenMP 5.0 上游 NCSA/MIT 许可。原包未标明该 DLL 的具体重编译提交。 [OpenMP 5.0 源码树](https://github.com/llvm-mirror/openmp/tree/release_50) |
 
-`COPYING` 列出的适用条目包括 LGPL 的 KLU 与 numparam，以及 XSPICE 的 GPLv2 或更新版本的表模型。成品携带原版 `table.cm`。MPL 等其他条目以原清单和实际构建为准。另行再分发时，按实际二进制随附通知和相应的完整对应源码，或提供许可证允许且能兑现的取得方式。对于适用的 LGPL 组合，保障替换、重新链接及调试修改的权利，并按相应版本提供需要的源码、构建材料或对象文件。进程边界不能代替许可判断。源码链接标识对应的上游版本，本机交付尚未复现原 Windows 包的全部构建配置及音频运行库的传递组成。涉及 AGPL 的上游如将来采用，还须核对交互网络服务的源码义务。Spacebench、KiCad、OpenModelica 等调查对象的软件和资产不属于该独立成品。 [ngspice 许可全文](https://github.com/imr/ngspice/blob/a80f6e3e95d51534905b1f23410a951802666656/COPYING)
+`COPYING` 列出的适用条目包括 LGPL 的 KLU 与 numparam，以及 XSPICE 的 GPLv2 或更新版本的表模型。成品携带原版 `table.cm`。MPL 等其他条目以原清单和实际构建为准。另行再分发时，按实际二进制随附通知和相应的完整对应源码，或提供许可证允许且能兑现的取得方式。对于适用的 LGPL 组合，保障替换、重新链接及调试修改的权利，并按相应版本提供需要的源码、构建材料或对象文件。进程边界不能代替许可判断。源码链接标识对应的上游版本，本机交付尚未复现原 Windows 包的全部构建配置及音频运行库的传递组成。涉及 AGPL 的上游如将来采用，还须核对交互网络服务的源码义务。 [ngspice 许可全文](https://github.com/imr/ngspice/blob/a80f6e3e95d51534905b1f23410a951802666656/COPYING)
 
 ## 模型与资产
 
 - 标准无源件与电压源使用 SPICE 基础模型。LED、光控、温控与等效风扇是 ElectroForge 示例的通用参数组合，来源和假设见 [架构](docs/ARCHITECTURE.md)。
-- 三维设备块、连线及二维元件符号由代码生成。参考的 EDA 界面或符号库中的图标、网格文件和字体不随包。
+- 三维设备块、连线及内置仿真专用符号由代码生成。
 - `monitor.csv` 是 ElectroForge 自建的合成测量示例。用户选择的照片、固件和 OBJ/STL 仅保留本地引用。
+- KiCad 官方符号库由 KiCad 社区维护。本发行在 `kicad-symbols-9.0.0` 目录随附 9.0.0 标签下未经修改的 Device、Diode、Simulation_SPICE 和 Switch 四个库，以及同版本的原始 LICENSE.md。库文件适用 CC BY-SA 4.0 与 KiCad 库例外条款。电路编辑器读取图形与引脚并映射到 ElectroForge 求解模型，工程保留库标识。 [9.0.0 源码与许可](https://gitlab.com/kicad/libraries/kicad-symbols/-/tree/9.0.0)

@@ -109,6 +109,7 @@ namespace ElectroForge.Desktop
                 FocusPartSearch();
                 return true;
             }
+            if (keyData == Keys.Escape && view.CancelPlacement()) return true;
             if (view.ContainsFocus && keyData == Keys.Escape && view.ClearInteraction()) return true;
             if (view.ContainsFocus && HandleCanvasShortcut(keyData)) return true;
             if (view.ContainsFocus && !running && !instrumentRunning && view.SelectedItems.Length > 0 &&

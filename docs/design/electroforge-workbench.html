@@ -1,0 +1,61 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ElectroForge · 仿真工作台原型</title><style>
+*{box-sizing:border-box}body{margin:0;background:#eef2f5;color:#172b3a;font:14px "Segoe UI","Microsoft YaHei",sans-serif}header,nav,footer{padding:12px 20px;background:#fff;border-bottom:1px solid #cbd6df;display:flex;align-items:center;gap:12px}header{background:#142b3b;color:#fff;justify-content:space-between}header strong{font-size:20px}small{color:#516675}header small{color:#bfd1df}button,input,select{font:inherit;padding:8px;border:1px solid #aebec9;border-radius:5px;background:white;color:inherit}button{cursor:pointer}button:hover,button[aria-pressed=true]{background:#d9eef0}button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #d47815}.primary{background:#006e69;color:white}.primary:hover{background:#005954}main{display:grid;grid-template-columns:195px minmax(320px,1fr) 278px;gap:1px;background:#cbd6df}aside,section{background:white;padding:14px}aside label{display:grid;gap:5px;margin:12px 0}aside button{display:block;margin:8px 0;width:100%;text-align:left}h2{font-size:15px;margin:0 0 10px}#board{padding:0;background-color:#f8fafb;background-image:radial-gradient(#bdcad3 1px,transparent 1px);background-size:16px 16px;width:100%;height:310px;display:block}#plot{width:100%;height:190px;background:#142b3b;display:block;border-radius:6px}#results{border-top:1px solid #d4dee5}#results h2{display:flex;justify-content:space-between}#readout{min-height:25px;font-variant-numeric:tabular-nums}#status{font-weight:600}#hint{min-height:38px;margin:0;padding:9px 14px;background:#e5f3f2}#board [role=button]{cursor:pointer}#board [role=button]:focus{outline:none;stroke:#bc6810;stroke-width:4}.layoutTitle{padding:12px 14px;background:white;border-bottom:1px solid #d4dee5}.muted{color:#516675}hr{border:0;border-top:1px solid #d4dee5;margin:18px 0} @media(max-width:850px){main{grid-template-columns:143px 1fr}main>aside:last-child{grid-column:1/-1}nav{flex-wrap:wrap}} </style>
+<header><strong>ElectroForge <small>／ 电路工作台</small></strong><small>交互原型 · RC 示例 · 解析演示</small></header>
+<nav aria-label="工作台工具"><button id="wire" aria-pressed="false">连线 W</button><button id="undo">撤销</button><button id="reset">重置示例</button><span style="flex:1"></span><button class="primary" id="run">运行分析 F5</button></nav>
+<main><aside><h2>元器件</h2><label>搜索<input id="search" type="search" placeholder="电阻、GND…"></label><div id="parts"></div><hr><h2>测量工具</h2><button id="scope">示波器 · 双通道</button><button id="meter">万用表 · DC 电压</button><small>从原理图选择测量端点</small></aside>
+<div><div class="layoutTitle"><strong>原理图</strong> <small>／ RC 低通 · 5 V 阶跃</small></div><div id="hint" role="status"></div><svg id="board" viewBox="0 0 640 310" aria-label="RC 电路原理图"></svg><section id="results"><h2><span id="resultTitle">结果</span><small id="stamp"></small></h2><canvas id="plot" aria-label="波形预览"></canvas><p id="readout"></p><label id="cursorLabel">时间游标 <input type="range" id="cursor" min="0" max="100" value="25"></label></section></div>
+<aside><h2>分析设置</h2><label>类型<select id="analysis"><option value="tran">瞬态</option><option value="op">直流工作点</option></select></label><label id="duration">结束时间 (ms)<input id="time" type="number" min=".1" max="100" step=".1" value="4"></label><label>R1 阻值 (kΩ)<input id="res" type="number" min=".01" max="100" step=".01" value="1"></label><small>C1 = 1 µF · 原型固定值</small><hr><h2>仪器接线</h2><label>测量输入<select id="channel"><option>A</option><option>B</option><option value="M">万用表</option></select></label><button id="pos">选择正端</button><button id="neg">选择参考端</button><div id="bindings"></div><hr><p id="status" role="status"></p><small id="note">示例仅支持固定 RC 电路。新增符号和导线用于体验编辑，运行前请撤销这些编辑。</small></aside></main>
+<footer><small>W 连线 · Esc 退出当前工具 · F5 运行 · Tab 可选择端点</small></footer>
+<script>
+const el=id=>document.getElementById(id);
+const base={vin:[112,105],r1:[208,105],out:[384,105],c1:[384,161],c0:[384,223],gnd:[384,251],v0:[112,251]};
+let points,lines,extra,history,mode,first,result,kind,bindings,runCount=0;
+function init(){points={...base};lines=[['vin','r1'],['out','c1'],['c0','gnd'],['gnd','v0']];extra=[];history=[];mode='';first=null;result=null;kind='scope';bindings={A:['out','gnd'],B:['vin','gnd'],M:['out','gnd']};el('analysis').value='tran';el('time').value=4;el('res').value=1;el('channel').value='A';render();}
+function invalidate(){result=null;render();}
+function edit(){history.push(JSON.stringify({points,lines,extra}));result=null;}
+function setMode(next){mode=next;first=null;render();}
+function route(a,b){return a[0]+','+a[1]+' '+b[0]+','+a[1]+' '+b[0]+','+b[1];}
+function terminal(id){if(mode==='wire'){if(!first){first=id;render();return;}if(first!==id&&!lines.some(([a,b])=>a===first&&b===id||b===first&&a===id)){edit();lines.push([first,id]);}first=null;}else if(mode==='pos'||mode==='neg'){bindings[el('channel').value][mode==='pos'?0:1]=id;mode='';}render();}
+function symbolPath(shape,x,y){const start='M'+(x-23)+' '+y;return start+({R:'h7l5 -7 7 14 7 -14 7 14 5 -7h8',C:'h18m0 -12v24m10 -24v24m0 -12h18',V:'h9m0 0a14 14 0 1 1 28 0a14 14 0 1 1 -28 0m28 0h9m-21 -4h8m-4 -4v8m-4 7h8',GND:'m23 0v8m-10 0h20m-16 5h12m-9 5h6'})[shape];}
+function render(){
+const board=el('board');
+board.innerHTML='<g stroke="#284657" stroke-width="2.5" fill="none"><path d="M112 105V145 M112 193V251 M208 105h25l8 -10 12 20 12 -20 12 20 12 -20 12 20 8 -10h75 M384 161v23m-16 0h32m-32 13h32m-16 0v26 M384 251v14m-13 0h26m-21 6h16m-12 6h8"/><circle cx="112" cy="169" r="24"/><path d="M106 159h12m-6 -6v12m-6 14h12"/></g><g fill="#213847" font-size="16"><text x="147" y="161">V1 · 5 V</text><text x="245" y="76">R1 · '+Number(el('res').value)+' kΩ</text><text x="410" y="195">C1 · 1 µF</text><text x="395" y="91">OUT</text><text x="80" y="86">IN</text></g>'+
+lines.map(([a,b],i)=>'<polyline fill="none" stroke="'+(i<4?'#297b79':'#198657')+'" stroke-width="3" points="'+route(points[a],points[b])+'"/>').join('')+
+extra.map(({label,x,y,shape})=>'<g fill="#283e4c" pointer-events="none"><path stroke="#283e4c" stroke-width="2" fill="none" d="'+symbolPath(shape,x,y)+'"/><text x="'+(x-23)+'" y="'+(y-15)+'">'+label+'</text></g>').join('')+
+Object.entries(points).map(([id,p])=>'<circle data-pin="'+id+'" role="button" tabindex="0" aria-label="端点 '+id+'" cx="'+p[0]+'" cy="'+p[1]+'" r="6" fill="'+(id===first?'#cc751a':'white')+'" stroke="'+(id===first?'#cc751a':'#146f69')+'" stroke-width="2"><title>'+id+'</title></circle>').join('');
+const selected=bindings[el('channel').value];el('bindings').textContent='＋ '+selected[0]+'　− '+selected[1];
+el('wire').setAttribute('aria-pressed',mode==='wire');el('duration').hidden=el('analysis').value==='op';el('duration').style.display=el('analysis').value==='op'?'none':'grid';
+el('hint').textContent=mode==='wire'?(first?'起点 '+first+' · 选择终点':'选择起始端点'):mode==='pos'||mode==='neg'?'点选原理图端点，绑定 '+el('channel').value+' 的'+(mode==='pos'?'正端':'参考端'):mode.startsWith('put:')?'点击画布放置 · Esc 取消':'可直接运行示例，或在右侧选择仪器端点';
+el('status').textContent=result?'第 '+result.id+' 次运行 · 已完成':extra.length||lines.length!==4?'含编辑演示内容 · 撤销后可运行':'等待运行';
+draw();
+}
+function voltage(pin,t,steady,r){if(pin==='vin'||pin==='r1')return 5;if(pin==='out'||pin==='c1')return steady?5:5*(1-Math.exp(-t/r));if(pin==='gnd'||pin==='c0'||pin==='v0')return 0;return NaN;}
+function diff(ch,t){return voltage(bindings[ch][0],t,result.op,result.r)-voltage(bindings[ch][1],t,result.op,result.r);}
+function draw(){
+el('resultTitle').textContent=kind==='meter'?'万用表 · DC 电压':'示波器 · A / B';
+el('stamp').textContent=result?'运行 #'+result.id+' · '+(result.op?'直流工作点':'瞬态'):'等待读数';
+const canvas=el('plot'),w=canvas.clientWidth||500,h=190;canvas.width=w;canvas.height=h;
+const ctx=canvas.getContext('2d');ctx.clearRect(0,0,w,h);ctx.font='12px sans-serif';ctx.fillStyle='#dbe9f3';
+const compatible=result&&(kind==='meter'?result.op:!result.op);
+el('cursorLabel').style.display=compatible&&kind==='scope'?'block':'none';
+if(!compatible){ctx.fillText(kind==='meter'?'运行直流工作点后显示电压':'运行瞬态后显示波形',20,38);el('readout').textContent=result?'当前分析与仪器不匹配。':'尚无本次运行结果。';return;}
+if(kind==='meter'){ctx.font='36px sans-serif';ctx.fillStyle='#9ef1cc';ctx.fillText(diff('M',0).toFixed(3)+' V',20,75);el('readout').textContent='DC · V('+bindings.M.join(') − V(')+')';return;}
+const left=45,right=w-18,top=18,bottom=150,y=v=>top+(5-v)/10*(bottom-top);ctx.strokeStyle='#456073';
+for(let i=0;i<=4;i++){const yy=top+(bottom-top)*i/4;ctx.beginPath();ctx.moveTo(left,yy);ctx.lineTo(right,yy);ctx.stroke();ctx.fillText((5-2.5*i)+' V',4,yy+4);const xx=left+(right-left)*i/4;ctx.fillText((result.t*i/4).toFixed(1),xx-6,170);}
+ctx.fillText('ms',right-12,185);
+for(const [ch,color,dash] of [['A','#69e5c1',[]],['B','#ffc579',[6,4]]]){ctx.strokeStyle=color;ctx.lineWidth=2;ctx.setLineDash(dash);ctx.beginPath();for(let i=0;i<=150;i++){const x=left+(right-left)*i/150,yy=y(diff(ch,result.t*i/150));if(i===0)ctx.moveTo(x,yy);else ctx.lineTo(x,yy);}ctx.stroke();}ctx.setLineDash([]);
+const fraction=Number(el('cursor').value)/100,t=fraction*result.t,x=left+fraction*(right-left);ctx.strokeStyle='#fff';ctx.beginPath();ctx.moveTo(x,top);ctx.lineTo(x,bottom);ctx.stroke();
+el('readout').textContent='t = '+t.toFixed(2)+' ms  ／  A 实线 '+diff('A',t).toFixed(3)+' V  ／  B 虚线 '+diff('B',t).toFixed(3)+' V';
+}
+function run(){if(extra.length||lines.length!==4){el('status').textContent='请撤销编辑，恢复固定 RC 示范电路。';return;}const op=el('analysis').value==='op',r=el('res').valueAsNumber,t=el('time').valueAsNumber;if(!el('res').checkValidity()||!Number.isFinite(r)||!op&&(!el('time').checkValidity()||!Number.isFinite(t))){el('status').textContent='请检查阻值和结束时间的范围。';return;}result={op,r,t,id:++runCount};kind=op?'meter':'scope';el('channel').value=op?'M':'A';render();}
+function parts(){const terms=['电阻 R','电容 C','电压源 V','接地 GND'];el('parts').replaceChildren(...terms.filter(s=>s.toLowerCase().includes(el('search').value.toLowerCase())).map(label=>{const b=document.createElement('button');b.textContent=label;b.onclick=()=>setMode('put:'+label);return b;}));}
+el('board').onclick=e=>{const id=e.target.dataset.pin;if(id){terminal(id);return;}if(!mode.startsWith('put:'))return;const svg=el('board'),pt=svg.createSVGPoint();pt.x=e.clientX;pt.y=e.clientY;const p=pt.matrixTransform(svg.getScreenCTM().inverse()),x=Math.max(30,Math.min(610,Math.round(p.x/8)*8)),y=Math.max(32,Math.min(280,Math.round(p.y/8)*8));edit();const id2='P'+(extra.length+1);const label=mode.slice(4),shape=label.split(' ').at(-1);extra.push({label:label+' · '+id2,x,y,shape});if(shape==='GND'){points[id2]=[x,y];}else{points[id2+'+']=[x-23,y];points[id2+'-']=[x+23,y];}setMode('');};
+el('board').onkeydown=e=>{if(e.target.dataset.pin&&['Enter',' '].includes(e.key)){e.preventDefault();const pin=e.target.dataset.pin;terminal(pin);el('board').querySelector('[data-pin="'+pin+'"]')?.focus();}};
+el('search').oninput=parts;el('wire').onclick=()=>setMode(mode==='wire'?'':'wire');el('pos').onclick=()=>setMode('pos');el('neg').onclick=()=>setMode('neg');
+el('channel').onchange=()=>setMode('');el('run').onclick=run;el('reset').onclick=init;el('cursor').oninput=draw;
+el('scope').onclick=()=>{kind='scope';el('channel').value='A';setMode('');};el('meter').onclick=()=>{kind='meter';el('channel').value='M';setMode('');};
+el('undo').onclick=()=>{if(history.length){const state=JSON.parse(history.pop());({points,lines,extra}=state);for(const pair of Object.values(bindings))for(let i=0;i<2;i++)if(!points[pair[i]])pair[i]=i?'gnd':'out';invalidate();}};
+for(const id of ['analysis','time','res'])el(id).oninput=invalidate;
+document.addEventListener('keydown',e=>{if(e.key==='F5'){e.preventDefault();run();}if(e.key==='Escape')setMode('');if(e.key.toLowerCase()==='w'&&!['INPUT','SELECT'].includes(e.target.tagName))setMode('wire');});window.addEventListener('resize',draw);
+parts();init();
+</script></html>

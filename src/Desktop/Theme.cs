@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using ElectroForge.Core;
 
@@ -9,55 +10,55 @@ namespace ElectroForge.Desktop
     /// <summary>Design tokens and shared drawing helpers for the desktop shell.</summary>
     internal static class Theme
     {
-        // Surfaces
-        public static readonly Color AppBg = Color.FromArgb(238, 242, 247);
-        public static readonly Color Surface = Color.FromArgb(255, 255, 255);
-        public static readonly Color SurfaceAlt = Color.FromArgb(247, 249, 252);
-        public static readonly Color SurfaceHover = Color.FromArgb(243, 246, 251);
-        public static readonly Color SurfaceSunken = Color.FromArgb(232, 237, 244);
-        public static readonly Color Border = Color.FromArgb(222, 228, 237);
-        public static readonly Color BorderStrong = Color.FromArgb(196, 206, 221);
+        // Surfaces (Modern Dark Lab Workbench)
+        public static readonly Color AppBg = Color.FromArgb(15, 19, 28);
+        public static readonly Color Surface = Color.FromArgb(22, 27, 38);
+        public static readonly Color SurfaceAlt = Color.FromArgb(28, 34, 48);
+        public static readonly Color SurfaceHover = Color.FromArgb(36, 44, 62);
+        public static readonly Color SurfaceSunken = Color.FromArgb(18, 22, 32);
+        public static readonly Color Border = Color.FromArgb(43, 52, 70);
+        public static readonly Color BorderStrong = Color.FromArgb(62, 74, 98);
 
         // Text
-        public static readonly Color Ink = Color.FromArgb(17, 27, 44);
-        public static readonly Color InkSoft = Color.FromArgb(51, 65, 87);
-        public static readonly Color Muted = Color.FromArgb(104, 118, 139);
-        public static readonly Color Faint = Color.FromArgb(150, 162, 180);
+        public static readonly Color Ink = Color.FromArgb(238, 242, 249);
+        public static readonly Color InkSoft = Color.FromArgb(201, 211, 228);
+        public static readonly Color Muted = Color.FromArgb(146, 160, 184);
+        public static readonly Color Faint = Color.FromArgb(102, 116, 140);
 
         // Brand
-        public static readonly Color Accent = Color.FromArgb(37, 99, 235);
-        public static readonly Color AccentHover = Color.FromArgb(29, 78, 216);
-        public static readonly Color AccentPressed = Color.FromArgb(30, 64, 175);
-        public static readonly Color AccentSoft = Color.FromArgb(233, 241, 255);
-        public static readonly Color AccentSoftHover = Color.FromArgb(221, 233, 255);
-        public static readonly Color AccentBorder = Color.FromArgb(191, 214, 253);
-        public static readonly Color Teal = Color.FromArgb(13, 148, 136);
-        public static readonly Color TealSoft = Color.FromArgb(222, 246, 242);
+        public static readonly Color Accent = Color.FromArgb(56, 139, 253);
+        public static readonly Color AccentHover = Color.FromArgb(82, 158, 255);
+        public static readonly Color AccentPressed = Color.FromArgb(38, 114, 224);
+        public static readonly Color AccentSoft = Color.FromArgb(27, 46, 77);
+        public static readonly Color AccentSoftHover = Color.FromArgb(34, 58, 96);
+        public static readonly Color AccentBorder = Color.FromArgb(66, 128, 220);
+        public static readonly Color Teal = Color.FromArgb(45, 212, 191);
+        public static readonly Color TealSoft = Color.FromArgb(19, 54, 56);
 
         // Chrome
-        public static readonly Color ChromeTop = Color.FromArgb(11, 20, 38);
-        public static readonly Color ChromeBottom = Color.FromArgb(21, 37, 62);
-        public static readonly Color ChromeText = Color.FromArgb(238, 243, 250);
-        public static readonly Color ChromeMuted = Color.FromArgb(147, 167, 196);
-        public static readonly Color ChromeLine = Color.FromArgb(40, 58, 88);
+        public static readonly Color ChromeTop = Color.FromArgb(12, 16, 24);
+        public static readonly Color ChromeBottom = Color.FromArgb(17, 22, 33);
+        public static readonly Color ChromeText = Color.FromArgb(241, 245, 252);
+        public static readonly Color ChromeMuted = Color.FromArgb(138, 154, 180);
+        public static readonly Color ChromeLine = Color.FromArgb(34, 43, 61);
 
         // Semantic
-        public static readonly Color Success = Color.FromArgb(12, 138, 102);
-        public static readonly Color SuccessSoft = Color.FromArgb(225, 246, 239);
-        public static readonly Color Warning = Color.FromArgb(202, 112, 10);
-        public static readonly Color Danger = Color.FromArgb(200, 48, 56);
-        public static readonly Color DangerSoft = Color.FromArgb(253, 235, 235);
+        public static readonly Color Success = Color.FromArgb(52, 211, 153);
+        public static readonly Color SuccessSoft = Color.FromArgb(18, 52, 42);
+        public static readonly Color Warning = Color.FromArgb(251, 191, 36);
+        public static readonly Color Danger = Color.FromArgb(248, 113, 113);
+        public static readonly Color DangerSoft = Color.FromArgb(66, 26, 32);
 
         // Canvas and signals
-        public static readonly Color Canvas = Color.FromArgb(252, 253, 255);
-        public static readonly Color CanvasDot = Color.FromArgb(214, 223, 236);
-        public static readonly Color Symbol = Color.FromArgb(27, 42, 68);
-        public static readonly Color Wire = Color.FromArgb(13, 122, 110);
-        public static readonly Color WireSoft = Color.FromArgb(160, 214, 206);
-        public static readonly Color Ground = Color.FromArgb(92, 106, 128);
-        public static readonly Color TraceA = Color.FromArgb(37, 99, 235);
-        public static readonly Color TraceB = Color.FromArgb(124, 58, 237);
-        public static readonly Color ChartGrid = Color.FromArgb(230, 236, 244);
+        public static readonly Color Canvas = Color.FromArgb(16, 21, 31);
+        public static readonly Color CanvasDot = Color.FromArgb(44, 56, 78);
+        public static readonly Color Symbol = Color.FromArgb(226, 234, 246);
+        public static readonly Color Wire = Color.FromArgb(45, 212, 191);
+        public static readonly Color WireSoft = Color.FromArgb(36, 98, 96);
+        public static readonly Color Ground = Color.FromArgb(148, 163, 184);
+        public static readonly Color TraceA = Color.FromArgb(56, 189, 248);
+        public static readonly Color TraceB = Color.FromArgb(192, 132, 252);
+        public static readonly Color ChartGrid = Color.FromArgb(38, 48, 66);
 
         // Type
         public static readonly Font Body = new Font("Microsoft YaHei UI", 9.5f);
@@ -147,6 +148,12 @@ namespace ElectroForge.Desktop
                 return;
             }
             var key = tag == "diagram" ? "grid" : tag == "preview" ? "cube" : tag == "components" ? "list" :
+                tag == "schematic_oscilloscope" ? "scope" :
+                tag == "schematic_funcgen" ? "live" :
+                tag == "schematic_bode" ? "sweep" :
+                tag == "schematic_wattmeter" ? "bolt" :
+                tag == "schematic_logic" ? "grid" :
+                tag == "schematic_voltmeter" || tag == "schematic_ammeter" || tag == "schematic_multimeter" ? "op" :
                 group ? "folder" : "dot";
             DrawIcon(g, key, box, color);
         }
@@ -191,6 +198,10 @@ namespace ElectroForge.Desktop
                         break;
                     case "play":
                         g.FillPolygon(brush, new[] { at(4.8f, 2.9f), at(13.2f, 8), at(4.8f, 13.1f) });
+                        break;
+                    case "pause":
+                        g.FillRectangle(brush, at(4.2f, 3.2f).X, at(4.2f, 3.2f).Y, span(2.6f, 9.6f).Width, span(2.6f, 9.6f).Height);
+                        g.FillRectangle(brush, at(9.2f, 3.2f).X, at(9.2f, 3.2f).Y, span(2.6f, 9.6f).Width, span(2.6f, 9.6f).Height);
                         break;
                     case "stop":
                         g.FillRectangle(brush, at(4.2f, 4.2f).X, at(4.2f, 4.2f).Y, span(7.6f, 7.6f).Width, span(7.6f, 7.6f).Height);
@@ -391,13 +402,14 @@ namespace ElectroForge.Desktop
             grid.DefaultCellStyle.SelectionBackColor = AccentSoft;
             grid.DefaultCellStyle.SelectionForeColor = Ink;
             grid.DefaultCellStyle.Padding = new Padding(9, 0, 9, 0);
-            grid.AlternatingRowsDefaultCellStyle.BackColor = Color.FromArgb(250, 251, 253);
+            grid.AlternatingRowsDefaultCellStyle.BackColor = SurfaceAlt;
             grid.CellPainting += delegate(object sender, DataGridViewCellPaintingEventArgs e)
             {
                 if (e.RowIndex != -1 || e.ColumnIndex < 0) return;
                 using (var pen = new Pen(Border))
                     e.Graphics.DrawLine(pen, e.CellBounds.Left, e.CellBounds.Bottom - 1, e.CellBounds.Right, e.CellBounds.Bottom - 1);
             };
+            ApplyDarkScrollBar(grid);
             return grid;
         }
 
@@ -410,7 +422,44 @@ namespace ElectroForge.Desktop
 
         public static ToolTip Tip()
         {
-            return new ToolTip { BackColor = Ink, ForeColor = Color.White, InitialDelay = 350, ReshowDelay = 120 };
+            return new ToolTip { BackColor = SurfaceAlt, ForeColor = Ink, InitialDelay = 350, ReshowDelay = 120 };
+        }
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attribute, ref int value, int size);
+
+        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
+        private static extern int SetWindowTheme(IntPtr hwnd, string subAppName, string subIdList);
+
+        public static void ApplyDarkScrollBar(Control control)
+        {
+            if (control == null) return;
+            Action apply = delegate
+            {
+                if (!control.IsHandleCreated) return;
+                try { SetWindowTheme(control.Handle, "DarkMode_Explorer", null); }
+                catch { }
+            };
+            if (control.IsHandleCreated) apply();
+            control.HandleCreated += delegate { apply(); };
+        }
+
+        public static void ApplyDarkTitleBar(Form form)
+        {
+            if (form == null) return;
+            Action apply = delegate
+            {
+                if (!form.IsHandleCreated) return;
+                try
+                {
+                    var enabled = 1;
+                    if (DwmSetWindowAttribute(form.Handle, 20, ref enabled, sizeof(int)) != 0)
+                        DwmSetWindowAttribute(form.Handle, 19, ref enabled, sizeof(int));
+                }
+                catch { }
+            };
+            if (form.IsHandleCreated) apply();
+            form.HandleCreated += delegate { apply(); };
         }
     }
 }

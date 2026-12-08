@@ -36,7 +36,7 @@ namespace ElectroForge.Desktop
             var drawing = symbol == null ? null : symbol.Preview ?? symbol.Drawing;
             if (drawing == null || drawing.Strokes == null || drawing.Strokes.Count == 0)
             {
-                Theme.Label(g, symbol == null ? "选择符号查看预览" : "无可用图形", Theme.Small,
+                Theme.Label(g, symbol == null ? "符号\n预览" : "无图形", Theme.Small,
                     box, Theme.Faint, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
                 return;
             }
@@ -76,6 +76,7 @@ namespace ElectroForge.Desktop
         private readonly Label hint = new Label { Dock = DockStyle.Fill, Font = Theme.Small, ForeColor = Theme.Faint,
             AutoEllipsis = true, TextAlign = ContentAlignment.TopLeft, Margin = new Padding(0, 4, 0, 0) };
         private KiCadLibrarySymbol symbol;
+        private Action placeAction;
 
         internal string TitleText { get { return title.Text; } }
         internal string MetaText { get { return meta.Text; } }
@@ -111,7 +112,11 @@ namespace ElectroForge.Desktop
             Controls.Add(hint, 0, 1);
             var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty };
             favorite.Click += delegate { if (symbol != null && FavoriteRequested != null) FavoriteRequested(symbol); };
-            place.Click += delegate { if (symbol != null && PlaceRequested != null) PlaceRequested(symbol); };
+            place.Click += delegate
+            {
+                if (symbol != null && PlaceRequested != null) PlaceRequested(symbol);
+                else if (placeAction != null) placeAction();
+            };
             map.Click += delegate { if (symbol != null && MapRequested != null) MapRequested(symbol); };
             buttons.Controls.AddRange(new Control[] { favorite, place, map });
             Controls.Add(buttons, 0, 2);
@@ -121,9 +126,10 @@ namespace ElectroForge.Desktop
             Show(null);
         }
 
-        internal void ShowInfo(string titleText, string metaText, string footText, bool canPlace)
+        internal void ShowInfo(string titleText, string metaText, string footText, bool canPlace, Action onPlace = null)
         {
             symbol = null;
+            placeAction = onPlace;
             preview.Symbol = null;
             title.Text = titleText;
             meta.Text = metaText;
@@ -138,6 +144,7 @@ namespace ElectroForge.Desktop
         internal void Show(KiCadLibrarySymbol value, bool isFavorite = false)
         {
             symbol = value;
+            placeAction = null;
             preview.Symbol = value;
             favorite.Enabled = place.Enabled = map.Enabled = value != null;
             if (value == null)

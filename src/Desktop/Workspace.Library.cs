@@ -118,10 +118,20 @@ namespace ElectroForge.Desktop
                 return;
             }
             var kind = explorer.SelectedNode == null ? null : explorer.SelectedNode.Tag as string;
+            if (SchematicEditor.IsInstrumentItem(kind))
+            {
+                var instrumentKind = SchematicEditor.InstrumentKind(kind);
+                libraryDetail.ShowInfo(SchematicInstrument.Label(instrumentKind),
+                    "虚拟仪器 · " + SchematicInstrument.Model(instrumentKind),
+                    "拖入画布或双击后点击落位；连接端子后双击仪器打开独立面板。", true,
+                    () => BeginSchematicPlacement(kind));
+                return;
+            }
             if (kind != null && (Array.IndexOf(Circuit.Kinds, kind) >= 0 || kind == SchematicEditor.GroundItem))
             {
                 var label = kind == SchematicEditor.GroundItem ? "GND 接地" : Circuit.Label(kind);
-                libraryDetail.ShowInfo(label, "内置仿真元件 · " + PartChoice.BuiltInCategory(kind), "由 ElectroForge 直接求解，无需外部符号。", true);
+                libraryDetail.ShowInfo(label, "内置仿真元件 · " + PartChoice.BuiltInCategory(kind), "由 ElectroForge 直接求解，无需外部符号。", true,
+                    () => BeginSchematicPlacement(kind));
                 return;
             }
             libraryDetail.Show(null);
@@ -298,7 +308,8 @@ namespace ElectroForge.Desktop
                     }
                     else
                     {
-                        detail.ShowInfo(choice.Name, "内置仿真元件 · " + choice.Category, "无需外部符号，直接由 ElectroForge 求解。", true);
+                        detail.ShowInfo(choice.Name, "内置仿真元件 · " + choice.Category, "无需外部符号，直接由 ElectroForge 求解。", true,
+                            () => { dialog.DialogResult = DialogResult.OK; });
                         explanation.Text = choice.Name + " · 内置仿真模型，不依赖 KiCad 符号。";
                     }
                 };

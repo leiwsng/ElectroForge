@@ -31,7 +31,7 @@ namespace ElectroForge.Desktop
         {
             DoubleBuffered = true;
             ResizeRedraw = true;
-            BackColor = Color.White;
+            BackColor = Theme.Canvas;
             AccessibleName = "交流有效值相量图";
         }
 
@@ -63,7 +63,7 @@ namespace ElectroForge.Desktop
 
         private void DrawScene(Graphics g, Rectangle bounds, float scale)
         {
-            g.Clear(Color.White);
+            g.Clear(Theme.Canvas);
             using (var titleFont = new Font("Microsoft YaHei UI", 9.5f * scale, FontStyle.Bold))
             using (var labelFont = new Font("Microsoft YaHei UI", 8.2f * scale, FontStyle.Regular))
             using (var smallFont = new Font("Microsoft YaHei UI", 7.8f * scale, FontStyle.Regular))

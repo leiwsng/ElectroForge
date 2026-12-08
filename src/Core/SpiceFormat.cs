@@ -94,6 +94,8 @@ namespace ElectroForge.Core
                 default: throw new InvalidDataException("当前支持 R、C、L、直流电压源 V 和直流电流源 I。");
             }
             var source = kind == Circuit.Voltage || kind == Circuit.CurrentSource;
+            if (kind == Circuit.Voltage && TryReadTimeSource(project, refName, fields, line))
+                return;
             var valueIndex = source && fields[3].Equals("DC", StringComparison.OrdinalIgnoreCase) ? 4 : 3;
             var acIndex = fields.Length - 2;
             var hasAc = kind == Circuit.Voltage && acIndex >= 3 && fields[acIndex].Equals("AC", StringComparison.OrdinalIgnoreCase);
@@ -116,6 +118,43 @@ namespace ElectroForge.Core
             }
             var part = project.Add(kind, Circuit.Net(fields[1]), Circuit.Net(fields[2]), value);
             part.Designator = refName;
+        }
+
+        private static bool TryReadTimeSource(Project project, string refName, string[] fields, string line)
+        {
+            var sinMatch = Regex.Match(line, @"\bSIN\s*\(([^)]+)\)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            if (sinMatch.Success)
+            {
+                var args = sinMatch.Groups[1].Value.Split(new[] { ' ', '\t', ',' }, StringSplitOptions.RemoveEmptyEntries);
+                if (args.Length < 3 || args.Length > 6)
+                    throw new InvalidDataException("SIN 源需要 3–6 个参数：SIN(Voff Vamp Freq [Td [Theta [Phase]]])。");
+                var offset = ParseValue(args[0]);
+                if (Math.Abs(offset) > 1e-12)
+                    throw new InvalidDataException("当前正弦源仅支持零直流偏置（Voff=0）。");
+                var amp = ParseValue(args[1]);
+                var freq = ParseValue(args[2]);
+                var phase = args.Length >= 6 ? ParseValue(args[5]) : 0.0;
+                var part = project.Add(Circuit.Sine, Circuit.Net(fields[1]), Circuit.Net(fields[2]), amp);
+                part.Designator = refName;
+                part.FrequencyHz = freq;
+                part.PhaseDegrees = phase;
+                return true;
+            }
+            var pulseMatch = Regex.Match(line, @"\bPULSE\s*\(([^)]+)\)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            if (pulseMatch.Success)
+            {
+                var args = pulseMatch.Groups[1].Value.Split(new[] { ' ', '\t', ',' }, StringSplitOptions.RemoveEmptyEntries);
+                if (args.Length < 2 || args.Length > 7)
+                    throw new InvalidDataException("PULSE 源需要 2–7 个参数：PULSE(V1 V2 [Td [Tr [Tf [Pw [Per]]]]])。");
+                var v1 = ParseValue(args[0]);
+                if (Math.Abs(v1) > 1e-12)
+                    throw new InvalidDataException("当前阶跃源仅支持初始值 V1=0。");
+                var v2 = ParseValue(args[1]);
+                var part = project.Add(Circuit.Pulse, Circuit.Net(fields[1]), Circuit.Net(fields[2]), v2);
+                part.Designator = refName;
+                return true;
+            }
+            return false;
         }
 
         private static double ParseValue(string text)
@@ -152,28 +191,87 @@ namespace ElectroForge.Core
             var parts = Devices.Expand(project);
             if (parts.Count == 0) throw new InvalidDataException("工程没有可导出到 Multisim 的元件。");
 
-            var deck = new StringBuilder("ElectroForge Multisim export\n");
+            var groundAlias = ResolveGroundAlias(parts);
+            var mode = project.PreferredAnalysis ?? (parts.Exists(part => Circuit.IsTimeSource(part.Kind)) ? "tran" : "op");
+            var deck = new StringBuilder();
+            deck.AppendLine("ElectroForge Multisim export");
+            deck.AppendLine("* Compatible with NI Multisim File > Open (.cir) and Arbitrary SPICE Block");
+            if (mode == "tran")
+                deck.AppendLine("* Suggested Multisim Analysis: Transient, Stop=" + MultisimNumber(project.Stop) +
+                    "s, MaxStep=" + MultisimNumber(project.Step) + "s");
+            else if (mode == "ac" && project.AcSweep != null)
+                deck.AppendLine("* Suggested Multisim Analysis: AC Sweep, " + project.AcSweep.Spacing +
+                    " " + project.AcSweep.Points.ToString(CultureInfo.InvariantCulture) + "pts " +
+                    MultisimNumber(project.AcSweep.StartHz) + "Hz to " + MultisimNumber(project.AcSweep.StopHz) + "Hz");
+            else
+                deck.AppendLine("* Suggested Multisim Analysis: DC Operating Point");
+
             foreach (var part in parts)
             {
+                var pos = FormatMultisimNode(part.Positive, groundAlias);
+                var neg = FormatMultisimNode(part.Negative, groundAlias);
                 switch (part.Kind)
                 {
                     case Circuit.Voltage:
                     case Circuit.Battery:
                     case Circuit.CurrentSource:
+                        deck.AppendLine(string.Join(" ", part.Designator, pos, neg, "DC", MultisimNumber(part.Value)));
+                        break;
                     case Circuit.Resistor:
                     case Circuit.Capacitor:
                     case Circuit.PolarizedCapacitor:
                     case Circuit.Inductor:
+                        deck.AppendLine(string.Join(" ", part.Designator, pos, neg, MultisimNumber(part.Value)));
                         break;
+                    case Circuit.Pulse:
+                    {
+                        var rise = MultisimNumber(Math.Min(project.Step / 50.0, 1e-9));
+                        var pw = MultisimNumber(project.Stop * 2.0);
+                        var per = MultisimNumber(project.Stop * 4.0);
+                        deck.AppendLine(string.Join(" ", part.Designator, pos, neg,
+                            "PULSE(0 " + MultisimNumber(part.Value) + " 0 " + rise + " " + rise + " " + pw + " " + per + ")"));
+                        break;
+                    }
+                    case Circuit.Sine:
+                    {
+                        var amp = MultisimNumber(part.Value);
+                        var freq = MultisimNumber(part.EffectiveFrequencyHz);
+                        var phase = MultisimNumber(part.PhaseDegrees);
+                        deck.AppendLine(string.Join(" ", part.Designator, pos, neg,
+                            "AC", amp, phase,
+                            "SIN(0 " + amp + " " + freq + " 0 0 " + phase + ")"));
+                        break;
+                    }
                     default:
                         throw new InvalidDataException(part.Designator + "（" + Circuit.Label(part.Kind) +
                             "）超出 Multisim 基础网表的导出范围。请改用通用 SPICE 导出并检查模型兼容性。");
                 }
-                deck.AppendLine(string.Join(" ", part.Designator, Circuit.Net(part.Positive), Circuit.Net(part.Negative),
-                    Circuit.Number(part.Value)));
             }
             deck.AppendLine(".END");
             File.WriteAllText(path, deck.ToString(), Encoding.ASCII);
+        }
+
+        private static string MultisimNumber(double value)
+        {
+            return value.ToString("G15", CultureInfo.InvariantCulture);
+        }
+
+        private static string ResolveGroundAlias(System.Collections.Generic.List<Part> parts)
+        {
+            var names = new System.Collections.Generic.HashSet<string>();
+            foreach (var part in parts)
+                for (var pin = 0; pin < Circuit.PinCount(part.Kind); pin++)
+                    names.Add(Circuit.Net(part.GetNet(pin)));
+            if (!names.Contains("gnd")) return null;
+            var alias = "ef_net_gnd";
+            for (var index = 2; names.Contains(alias); index++) alias = "ef_net_gnd" + index;
+            return alias;
+        }
+
+        private static string FormatMultisimNode(string node, string groundAlias)
+        {
+            node = Circuit.Net(node);
+            return node == "gnd" && groundAlias != null ? groundAlias : node;
         }
     }
 }

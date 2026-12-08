@@ -10,13 +10,16 @@ namespace ElectroForge.Desktop
     {
         internal static void Paint(Graphics graphics, Pen outline, ImportedSymbol symbol)
         {
+            if (graphics == null || outline == null || symbol == null || symbol.Strokes == null) return;
             foreach (var stroke in symbol.Strokes)
             {
-                var xy = stroke.XY;
+                var xy = stroke == null ? null : stroke.XY;
+                if (xy == null || xy.Length < 2) continue;
                 var points = Enumerable.Range(0, xy.Length / 2)
                     .Select(index => new PointF((float)xy[2 * index], (float)xy[2 * index + 1])).ToArray();
                 if (stroke.Shape == "text")
                 {
+                    if (points.Length < 2 || points[1].Y <= 0 || string.IsNullOrEmpty(stroke.Text)) continue;
                     using (var font = new Font(FontFamily.GenericSansSerif, points[1].Y, GraphicsUnit.Pixel))
                     using (var format = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
                         graphics.DrawString(stroke.Text, font, outline.Brush, points[0], format);
@@ -41,7 +44,8 @@ namespace ElectroForge.Desktop
                         default: path.AddLines(points); break;
                     }
                     if (stroke.Fill == "outline") graphics.FillPath(pen.Brush, path);
-                    else if (stroke.Fill == "background") graphics.FillPath(Brushes.White, path);
+                    else if (stroke.Fill == "background")
+                        using (var bg = new SolidBrush(Theme.Canvas)) graphics.FillPath(bg, path);
                     graphics.DrawPath(pen, path);
                 }
             }
