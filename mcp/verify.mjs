@@ -20,7 +20,7 @@ try {
     env: { ...process.env, ELECTROFORGE_CLI: cli }, stderr: "pipe" })
   await client.connect(transport)
   const tools = new Set((await client.listTools()).tools.map(item => item.name))
-  for (const name of ["connect_wire", "list_modules", "assemble_thermal_fan", "read_multimeter", "read_oscilloscope", "ac_power_report", "list_course_cases", "verify_course_case", "generate_lab_report"])
+  for (const name of ["connect_wire", "list_modules", "assemble_thermal_fan", "read_multimeter", "read_oscilloscope", "ac_power_report", "list_course_cases", "verify_course_case", "generate_lab_report", "assemble_electric_car", "set_mechanical_property", "simulate_mechanical"])
     assert.ok(tools.has(name), name)
   const call = (name, args) => client.callTool({ name, arguments: args })
   const original = await call("simulate", { project: "base.efproj", analysis: "op" })
@@ -39,6 +39,14 @@ try {
   const labReport = (await call("generate_lab_report", { project: "three-phase.efproj", analysis: "tran", output: "three-phase-report.md" })).structuredContent
   assert.equal(labReport.file, "three-phase-report.md")
   assert.ok(labReport.markdown.includes("交流稳态功率"))
+  const car = (await call("assemble_electric_car", { output: "car.efproj", batteryVolts: 12, chassisMassKg: 1.8, slopeDegrees: 0 })).structuredContent
+  assert.equal(car.file, "car.efproj")
+  const flatCar = (await call("simulate_mechanical", { project: "car.efproj" })).structuredContent
+  assert.ok(flatCar.finalSpeedMps > 0.8)
+  await call("set_mechanical_property", { project: "car.efproj", output: "car-slope.efproj", property: "slope", value: 15 })
+  const slopeCar = (await call("simulate_mechanical", { project: "car-slope.efproj" })).structuredContent
+  assert.ok(slopeCar.motors[0].finalCurrentAmps > flatCar.motors[0].finalCurrentAmps * 2)
+  assert.ok(slopeCar.finalSpeedMps < flatCar.finalSpeedMps)
   assert.equal(original.structuredContent.signals.find(signal => signal.name === "v(out)").values[0], 2.5)
   const ac = (await call("simulate", { project: "rc.efproj", analysis: "ac" })).structuredContent
   assert.ok(ac.frequencyHz.length > 100)

@@ -80,6 +80,7 @@ namespace ElectroForge.Core
         [DataMember(Name = "oscilloscopes", EmitDefaultValue = false, Order = 30)] public List<SchematicInstrument> Oscilloscopes { get; set; }
         [IgnoreDataMember] public List<SchematicInstrument> Instruments { get { return Oscilloscopes; } }
         [DataMember(Name = "acSweep", EmitDefaultValue = false, Order = 15)] public AcSweep AcSweep { get; set; }
+        [DataMember(Name = "mechanical", EmitDefaultValue = false, Order = 16)] public MechanicalWorld Mechanical { get; set; }
 
         public static Project Create(string name)
         {
@@ -360,6 +361,7 @@ namespace ElectroForge.Core
             (project.Environment ?? Conditions.Default()).Validate();
             if (project.Sweep != null) project.Sweep.Validate();
             if (project.AcSweep != null) project.AcSweep.Validate();
+            if (project.Mechanical != null) project.Mechanical.Validate();
             if (project.PreferredAnalysis != null && project.PreferredAnalysis != "op" &&
                 project.PreferredAnalysis != "tran" && project.PreferredAnalysis != "dc" && project.PreferredAnalysis != "ac")
                 throw new InvalidDataException("工程包含未知分析方式。");

@@ -72,3 +72,10 @@
 - **里程碑 1.5（已完成并通过真实 ngspice / CLI / MCP 回归）**：
   - 在 100% 保持既有 2 端 `.efproj` 工程兼容的前提下，扩展 `Part`（`ControlPositive` / `ControlNegative`、`PinCount` / `PinNames`）、`SchematicConnections`、`ElectricalRules`、`SpiceSolver` 与桌面端原理图引脚布局，新增 5 种大学电路课程核心多端器件：压控电压源（`vcvs`）、压控电流源（`vccs`）、理想运算放大器（`opamp`）、NPN 三极管（`bjt_npn`）与理想变压器（`transformer`）。
   - 同步补齐《电路（第六版）》/ GB/T 4728 规范符号（菱形受控源、三角形运放、NPN 三极管、双线圈带铁芯与同名端 `·` 变压器）、元件库搜索分类、MCP Schema 及全部 5 类器件的真实 ngspice 数值验证。
+
+## 阶段二推进记录（AI Agent 驱动设备创造与机电联合仿真）
+
+- **里程碑 2.1（已完成并通过真实 ngspice / CLI / MCP 回归）**：
+  - 完成物理引擎选型评估（`docs/PHASE2_PHYSICS_EVALUATION.md`），采用引擎无关的通用机械装配模型（`src/Core/MechanicalWorld.cs`：刚体、质量、转动惯量、碰撞体、关节、电机轴耦合、物理环境重力/摩擦/坡度/滚阻/障碍物），作为 `.efproj` 可选 `mechanical` 字段 100% 兼容旧工程。
+  - 实现真实 `ngspice` 双向机电紧耦合联合仿真（`src/Core/ElectromechanicalSim.cs`）：电池内阻、主开关、驱动回路、双电机电枢与反电动势同刚体等效惯量、坡度重力 $mg\sin\theta$、滚动阻力、轮阻堵转及差速偏航动力学同步求解。
+  - 提供从空白工程自动组装双电机差速电动小车的 `MechanicalBuilder.AssembleDualMotorCar`，同步打通 CLI（`assemble-car`/`set-mechanical`/`sim-mechanical`）与 MCP（`assemble_electric_car`/`set_mechanical_property`/`simulate_mechanical`），并通过全部 9 项小车验收准则（断电失力、增重降加速、15° 爬坡增流与电池压降、车轮堵转、降压降速、差速转向、保存重开一致、MCP 端到端组装运行）。

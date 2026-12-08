@@ -156,6 +156,30 @@ tool("generate_lab_report", "Run real ngspice and generate a structured Chinese 
   }
   return data
 })
+tool("assemble_electric_car", "Assemble a complete dual-motor differential-drive electric car (battery, internal resistance, switch, dual motors, chassis, wheels, joints, shaft couplings, environment) in a new .efproj", {
+  output: projectArg,
+  batteryVolts: z.number().finite().min(1).max(100).default(12),
+  chassisMassKg: z.number().finite().min(0.1).max(500).default(1.8),
+  slopeDegrees: z.number().finite().min(-45).max(45).default(0),
+}, async ({ output, batteryVolts, chassisMassKg, slopeDegrees }) => writeProject(output, async target => {
+  const data = JSON.parse(await command(["assemble-car", target, String(batteryVolts), String(chassisMassKg), String(slopeDegrees)]))
+  return { file: relative(root, target), project: data }
+}))
+tool("set_mechanical_property", "Modify slope, friction, chassis mass, or wheel blockage in a new copy of a mechanical project", {
+  project: projectArg,
+  output: projectArg,
+  property: z.enum(["slope", "friction", "mass", "block-left", "block-right"]),
+  value: z.number().finite(),
+}, async ({ project, output, property, value }) => {
+  const input = await readPath(project, ".efproj")
+  return writeProject(output, async target => ({
+    file: relative(root, target),
+    project: JSON.parse(await command(["set-mechanical", input, target, property, String(value)])),
+  }))
+})
+tool("simulate_mechanical", "Run true bidirectional ngspice electrical-mechanical co-simulation and return vehicle speed, distance, yaw, battery sag and motor current/RPM/torque", {
+  project: projectArg,
+}, async ({ project }) => JSON.parse(await command(["sim-mechanical", await readPath(project, ".efproj")])))
 tool("add_part", "Add an electrical component to a new copy of the project", {
   ...editShape, target: editShape.target.optional(), kind,
   positive: net.optional(), negative: net.optional(), value: z.number().finite(),

@@ -102,6 +102,47 @@ namespace ElectroForge.Cli
                         var mdReport = LabReport.Generate(ProjectStore.Load(args[1]), solver, args.Length == 4 ? args[3] : null);
                         File.WriteAllText(args[2], mdReport.Markdown, new UTF8Encoding(true));
                         break;
+                    case "assemble-car":
+                    {
+                        if (args.Length < 2 || args.Length > 5) throw new ArgumentException("用法：assemble-car <输出.efproj> [电压V] [底盘质量kg] [坡度deg]");
+                        var volts = args.Length >= 3 ? ParseNumber(args[2]) : 12.0;
+                        var mass = args.Length >= 4 ? ParseNumber(args[3]) : 1.8;
+                        var slope = args.Length >= 5 ? ParseNumber(args[4]) : 0.0;
+                        var car = MechanicalBuilder.AssembleDualMotorCar("双电机差速电动小车", volts, mass, slope);
+                        ProjectStore.Save(args[1], car);
+                        Emit(car);
+                        break;
+                    }
+                    case "set-mechanical":
+                    {
+                        Require(args, 5);
+                        var mechProj = ProjectStore.Load(args[1]);
+                        if (mechProj.Mechanical == null) throw new InvalidDataException("工程未包含机械装配定义。");
+                        var field = args[3].ToLowerInvariant();
+                        var val = ParseNumber(args[4]);
+                        if (field == "slope") mechProj.Mechanical.Environment.SlopeDegrees = val;
+                        else if (field == "friction") mechProj.Mechanical.Environment.GroundFriction = val;
+                        else if (field == "mass")
+                        {
+                            var chassis = mechProj.Mechanical.Bodies.FirstOrDefault(b => b.Role == "chassis") ?? mechProj.Mechanical.Bodies.First();
+                            chassis.MassKg = val;
+                        }
+                        else if (field == "block-left" || field == "block-right")
+                        {
+                            var side = field == "block-left" ? "left" : "right";
+                            var link = mechProj.Mechanical.MotorLinks.First(l => string.Equals(l.Side, side, StringComparison.OrdinalIgnoreCase));
+                            var joint = mechProj.Mechanical.Joints.First(j => string.Equals(j.Id, link.JointId, StringComparison.OrdinalIgnoreCase));
+                            joint.Blocked = val != 0;
+                        }
+                        else throw new ArgumentException("支持 slope、friction、mass、block-left、block-right。");
+                        ProjectStore.Save(args[2], mechProj);
+                        Emit(mechProj);
+                        break;
+                    }
+                    case "sim-mechanical":
+                        Require(args, 2);
+                        Emit(ElectromechanicalSim.Run(ProjectStore.Load(args[1]), SpiceSolver.Find()));
+                        break;
                     case "list-kicad-symbols":
                         Require(args, 2);
                         Emit(KiCadLibrary.Read(args[1]));

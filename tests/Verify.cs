@@ -942,6 +942,89 @@ internal static class Verify
         var xfTran = solver.Run(xf, "tran");
         var u2Rms = SignalMetrics.AnalyzeLastPeriods(xfTran.Time, SimulationProbes.Voltage(xfTran, "sec")).Rms;
         Near(u2Rms, 20.0 / Math.Sqrt(2), 0.15, "1:2 Transformer secondary voltage RMS (V)");
+
+        // Phase 2: Dual-motor electric car bidirectional electromechanical co-simulation (all 9 acceptance checks).
+        VerifyDualMotorCar();
+    }
+
+    private static void VerifyDualMotorCar()
+    {
+        var baseCar = MechanicalBuilder.AssembleDualMotorCar("电动小车基线", 12.0, 1.8, 0.0);
+        baseCar.Stop = 0.4;
+        baseCar.Step = 0.002;
+        var flat = ElectromechanicalSim.Run(baseCar);
+        if (flat.FinalSpeedMps < 0.8 || Math.Abs(flat.FinalYawDegrees) > 0.5)
+            throw new Exception("Baseline flat-ground car must move forward straight: v=" + flat.FinalSpeedMps + ", yaw=" + flat.FinalYawDegrees);
+        Console.WriteLine("Car flat 12V speed (m/s): " + flat.FinalSpeedMps.ToString("G5", CultureInfo.InvariantCulture));
+
+        // 1. Disconnect power switch => car loses drive force.
+        var noPower = ProjectStore.Copy(baseCar);
+        noPower.Parts.Single(p => p.Kind == Circuit.ManualSwitch).Value = 0;
+        var off = ElectromechanicalSim.Run(noPower);
+        if (Math.Abs(off.FinalSpeedMps) > 1e-4 || Math.Abs(off.Motors[0].FinalCurrentAmps) > 1e-4)
+            throw new Exception("Disconnected power must yield zero speed and zero current.");
+        Console.WriteLine("Car power-off speed (m/s): " + off.FinalSpeedMps.ToString("G4", CultureInfo.InvariantCulture));
+
+        // 2. Increase mass (1.8 kg -> 7.8 kg chassis) => slower acceleration during startup transient.
+        var heavyCar = ProjectStore.Copy(baseCar);
+        heavyCar.Stop = 0.25;
+        heavyCar.Mechanical.Bodies.First(b => b.Role == "chassis").MassKg = 7.8;
+        var lightShort = ProjectStore.Copy(baseCar);
+        lightShort.Stop = 0.25;
+        var lightRun = ElectromechanicalSim.Run(lightShort);
+        var heavyRun = ElectromechanicalSim.Run(heavyCar);
+        if (heavyRun.SpeedAtQuarterTimeMps >= lightRun.SpeedAtQuarterTimeMps * 0.85)
+            throw new Exception("Heavier car must accelerate more slowly: light=" + lightRun.SpeedAtQuarterTimeMps + ", heavy=" + heavyRun.SpeedAtQuarterTimeMps);
+        Console.WriteLine("Car mass accel check (m/s @ t/4): light=" + lightRun.SpeedAtQuarterTimeMps.ToString("G4", CultureInfo.InvariantCulture) +
+            " vs heavy=" + heavyRun.SpeedAtQuarterTimeMps.ToString("G4", CultureInfo.InvariantCulture));
+
+        // 3. Increase slope (0 -> 15 deg) => higher motor current, lower speed, greater battery sag.
+        var slopeCar = ProjectStore.Copy(baseCar);
+        slopeCar.Mechanical.Environment.SlopeDegrees = 15.0;
+        var uphill = ElectromechanicalSim.Run(slopeCar);
+        if (uphill.Motors[0].FinalCurrentAmps <= flat.Motors[0].FinalCurrentAmps * 2.0 ||
+            uphill.FinalSpeedMps >= flat.FinalSpeedMps ||
+            uphill.BatteryTerminalVolts >= flat.BatteryTerminalVolts)
+            throw new Exception("Uphill slope must raise motor current, lower speed, and increase battery voltage sag.");
+        Console.WriteLine("Car 15-deg slope: v=" + uphill.FinalSpeedMps.ToString("G4", CultureInfo.InvariantCulture) +
+            " m/s, I=" + uphill.Motors[0].FinalCurrentAmps.ToString("G4", CultureInfo.InvariantCulture) +
+            " A, Vbat=" + uphill.BatteryTerminalVolts.ToString("G4", CultureInfo.InvariantCulture) + " V");
+
+        // 4. Blocked wheel => stall behavior (near-zero wheel speed, high stall current).
+        var stalledCar = ProjectStore.Copy(baseCar);
+        stalledCar.Mechanical.Joints[0].Blocked = true;
+        var stall = ElectromechanicalSim.Run(stalledCar);
+        if (Math.Abs(stall.Motors[0].FinalWheelSpeedMps) > 0.01 || stall.Motors[0].FinalCurrentAmps < 3.0)
+            throw new Exception("Blocked wheel must stall motor with high current: v=" + stall.Motors[0].FinalWheelSpeedMps + ", I=" + stall.Motors[0].FinalCurrentAmps);
+        Console.WriteLine("Car blocked wheel stall: v=" + stall.Motors[0].FinalWheelSpeedMps.ToString("G4", CultureInfo.InvariantCulture) +
+            " m/s, I_stall=" + stall.Motors[0].FinalCurrentAmps.ToString("G4", CultureInfo.InvariantCulture) + " A");
+
+        // 5. Lower battery voltage (12 V -> 6 V) => speed drops proportionally.
+        var lowVoltCar = ProjectStore.Copy(baseCar);
+        lowVoltCar.Parts.Single(p => p.Kind == Circuit.Battery).Value = 6.0;
+        var halfV = ElectromechanicalSim.Run(lowVoltCar);
+        if (halfV.FinalSpeedMps >= flat.FinalSpeedMps * 0.6 || halfV.FinalSpeedMps <= flat.FinalSpeedMps * 0.35)
+            throw new Exception("6 V battery must yield roughly half speed: 12V=" + flat.FinalSpeedMps + ", 6V=" + halfV.FinalSpeedMps);
+        Console.WriteLine("Car 6V speed (m/s): " + halfV.FinalSpeedMps.ToString("G5", CultureInfo.InvariantCulture));
+
+        // 6. Differential steering (higher series resistance on left drive => right wheel faster => positive yaw).
+        var turnCar = ProjectStore.Copy(baseCar);
+        turnCar.Parts.Single(p => p.Negative == "left_drv").Value = 8.0;
+        var turn = ElectromechanicalSim.Run(turnCar);
+        if (turn.FinalYawDegrees < 10.0)
+            throw new Exception("Differential drive must produce measurable yaw turning: yaw=" + turn.FinalYawDegrees);
+        Console.WriteLine("Car differential steering yaw (deg): " + turn.FinalYawDegrees.ToString("G5", CultureInfo.InvariantCulture));
+
+        // 7. Save & reopen .efproj round-trip preserves mechanical world and identical simulation result.
+        var path = Path.Combine(Path.GetTempPath(), "electroforge-car-" + Guid.NewGuid().ToString("N") + ".efproj");
+        try
+        {
+            ProjectStore.Save(path, slopeCar);
+            var reopened = ProjectStore.Load(path);
+            var replay = ElectromechanicalSim.Run(reopened);
+            Near(replay.FinalSpeedMps, uphill.FinalSpeedMps, 1e-6, "Car save/reopen speed parity (m/s)");
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
     }
 
     private static void VerifyMultisimExport(ISolver solver, Project project)
