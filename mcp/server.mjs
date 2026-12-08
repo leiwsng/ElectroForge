@@ -180,6 +180,54 @@ tool("set_mechanical_property", "Modify slope, friction, chassis mass, or wheel 
 tool("simulate_mechanical", "Run true bidirectional ngspice electrical-mechanical co-simulation and return vehicle speed, distance, yaw, battery sag and motor current/RPM/torque", {
   project: projectArg,
 }, async ({ project }) => JSON.parse(await command(["sim-mechanical", await readPath(project, ".efproj")])))
+tool("list_block_catalog", "List all 17 Forge3D SI engineering block types (structure, drive/joints, electrical) with grid sizes, masses, and terminals", {},
+  async () => ({ blocks: JSON.parse(await command(["blocks-catalog"])) }))
+tool("create_blocks_demo", "Create a Forge3D Besiege-style grid-snapped demo car project (7 blocks, 5 wires) in a new .efproj", {
+  output: projectArg,
+}, async ({ output }) => writeProject(output, async target => ({
+  file: relative(root, target),
+  summary: JSON.parse(await command(["blocks-demo", target])),
+})))
+tool("place_block", "Place a Forge3D engineering block on the 20mm grid in a new copy of a project (rejects overlap or floating blocks)", {
+  project: projectArg,
+  output: projectArg,
+  type: z.string().min(1).max(64),
+  x: z.number().int().min(-256).max(256),
+  y: z.number().int().min(-256).max(256),
+  z: z.number().int().min(-256).max(256),
+  orient: z.number().int().min(0).max(23).default(0),
+}, async ({ project, output, type, x, y, z: gz, orient }) => {
+  const input = await readPath(project, ".efproj")
+  return writeProject(output, async target => ({
+    file: relative(root, target),
+    block: JSON.parse(await command(["blocks-place", input, target, type, String(x), String(y), String(gz), String(orient)])),
+  }))
+})
+tool("wire_blocks", "Connect two electrical terminals between Forge3D blocks in a new copy of a project", {
+  project: projectArg,
+  output: projectArg,
+  fromBlockId: z.string().uuid(),
+  fromTerminal: z.string().min(1).max(16),
+  toBlockId: z.string().uuid(),
+  toTerminal: z.string().min(1).max(16),
+}, async ({ project, output, fromBlockId, fromTerminal, toBlockId, toTerminal }) => {
+  const input = await readPath(project, ".efproj")
+  return writeProject(output, async target => ({
+    file: relative(root, target),
+    wire: JSON.parse(await command(["blocks-wire", input, target, fromBlockId, fromTerminal, toBlockId, toTerminal])),
+  }))
+})
+tool("export_mjcf", "Compile a Forge3D block assembly into a MuJoCo MJCF XML scene file and return engineering summary", {
+  project: projectArg,
+  output: projectArg,
+}, async ({ project, output }) => {
+  const input = await readPath(project, ".efproj")
+  const destination = await newFile(output, ".xml")
+  const summary = JSON.parse(await command(["export-mjcf", input, destination]))
+  return { file: relative(root, destination), summary }
+})
+tool("probe_mujoco", "Check whether native mujoco.dll is installed and return its exact version via mj_version()", {},
+  async () => JSON.parse(await command(["mujoco-probe"])))
 tool("add_part", "Add an electrical component to a new copy of the project", {
   ...editShape, target: editShape.target.optional(), kind,
   positive: net.optional(), negative: net.optional(), value: z.number().finite(),

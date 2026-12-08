@@ -410,6 +410,11 @@ namespace ElectroForge.Desktop
                         project.Mechanical = world;
                         Changed();
                     };
+                    modelView.BlocksChanged += blocks =>
+                    {
+                        project.Blocks = blocks;
+                        Changed();
+                    };
                     modelView.LoadCarRequested += delegate
                     {
                         if (!CanReplace()) return;
@@ -654,9 +659,11 @@ namespace ElectroForge.Desktop
 
         internal static Form Window(string title, int width, int height)
         {
-            return new Form { Text = title, StartPosition = FormStartPosition.CenterParent, Width = width, Height = height,
+            var form = new Form { Text = title, StartPosition = FormStartPosition.CenterParent, Width = width, Height = height,
                 Font = Theme.Body, BackColor = Theme.Surface, ForeColor = Theme.Ink, ShowInTaskbar = false, MinimizeBox = false,
                 AutoScaleMode = AutoScaleMode.Dpi, AutoScaleDimensions = new SizeF(96, 96) };
+            Theme.ApplyDarkTitleBar(form);
+            return form;
         }
 
         private int Choose(string title, string[] choices)

@@ -143,6 +143,87 @@ namespace ElectroForge.Cli
                         Require(args, 2);
                         Emit(ElectromechanicalSim.Run(ProjectStore.Load(args[1]), SpiceSolver.Find()));
                         break;
+                    case "blocks-demo":
+                    {
+                        Require(args, 2);
+                        var demoProj = Project.Create("Forge3D 积木示例小车");
+                        demoProj.Blocks = BlockAssembly.DemoCar();
+                        ProjectStore.Save(args[1], demoProj);
+                        Emit(demoProj.Blocks.Summarize());
+                        break;
+                    }
+                    case "blocks-summary":
+                    {
+                        Require(args, 2);
+                        var bProj = ProjectStore.Load(args[1]);
+                        if (bProj.Blocks == null) throw new InvalidDataException("工程未包含积木装配（blocks）。");
+                        Emit(bProj.Blocks.Summarize());
+                        break;
+                    }
+                    case "export-mjcf":
+                    {
+                        Require(args, 3);
+                        var bProj = ProjectStore.Load(args[1]);
+                        if (bProj.Blocks == null) throw new InvalidDataException("工程未包含积木装配（blocks）。");
+                        var xml = bProj.Blocks.ToMjcf(bProj.Name);
+                        File.WriteAllText(args[2], xml, new UTF8Encoding(false));
+                        Emit(bProj.Blocks.Summarize());
+                        break;
+                    }
+                    case "blocks-catalog":
+                        Emit(BlockCatalog.All.ToArray());
+                        break;
+                    case "blocks-place":
+                    {
+                        if (args.Length < 7 || args.Length > 8)
+                            throw new ArgumentException("用法：blocks-place <工程> <输出> <类型> <x> <y> <z> [朝向0-23]");
+                        var bp = ProjectStore.Load(args[1]);
+                        if (bp.Blocks == null) bp.Blocks = BlockAssembly.Create();
+                        var orient = args.Length == 8 ? int.Parse(args[7], CultureInfo.InvariantCulture) : 0;
+                        var placed = bp.Blocks.Place(args[3],
+                            int.Parse(args[4], CultureInfo.InvariantCulture),
+                            int.Parse(args[5], CultureInfo.InvariantCulture),
+                            int.Parse(args[6], CultureInfo.InvariantCulture), orient);
+                        ProjectStore.Save(args[2], bp);
+                        Emit(placed);
+                        break;
+                    }
+                    case "blocks-wire":
+                    {
+                        Require(args, 7);
+                        var bw = ProjectStore.Load(args[1]);
+                        if (bw.Blocks == null) throw new InvalidDataException("工程未包含积木装配（blocks）。");
+                        var wire = bw.Blocks.Wire(args[3], args[4], args[5], args[6]);
+                        ProjectStore.Save(args[2], bw);
+                        Emit(wire);
+                        break;
+                    }
+                    case "mujoco-probe":
+                        Emit(MuJoCoRuntime.Probe());
+                        break;
+                    case "mujoco-step":
+                    {
+                        if (args.Length < 2 || args.Length > 3)
+                            throw new ArgumentException("用法：mujoco-step <工程> [时长秒]");
+                        var mp = ProjectStore.Load(args[1]);
+                        if (mp.Blocks == null) throw new InvalidDataException("工程未包含积木装配（blocks）。");
+                        var secs = args.Length == 3 ? ParseNumber(args[2]) : 1.0;
+                        Emit(MuJoCoRuntime.StepMjcf(mp.Blocks.ToMjcf(mp.Name), secs));
+                        break;
+                    }
+                    case "ai-build-blocks":
+                    {
+                        if (args.Length < 7 || args.Length > 8)
+                            throw new ArgumentException("用法：ai-build-blocks <工程> <输出> <openai|gemini|claude> <endpoint> <model> <goal> [apiKeyEnv]");
+                        var ap = ProjectStore.Load(args[1]);
+                        var key = args.Length == 8 ? Environment.GetEnvironmentVariable(args[7]) : null;
+                        var provider = ModelProviderFactory.Create(args[3], args[4], args[5], key, 2048);
+                        var run = BlockAgent.Run(ap.Blocks, args[6], provider, 16, null, System.Threading.CancellationToken.None);
+                        ap.Blocks = run.Draft;
+                        ProjectStore.Save(args[2], ap);
+                        Emit(run);
+                        break;
+                    }
                     case "list-kicad-symbols":
                         Require(args, 2);
                         Emit(KiCadLibrary.Read(args[1]));
@@ -221,6 +302,10 @@ namespace ElectroForge.Cli
                         Require(args, 3);
                         new SpiceFormat().Save(args[2], ProjectStore.Load(args[1]));
                         break;
+                    case "export-multisim":
+                        Require(args, 3);
+                        new SpiceFormat().SaveForMultisim(args[2], ProjectStore.Load(args[1]));
+                        break;
                     case "export-kicad":
                         Require(args, 3);
                         new KiCadFormat().Save(args[2], ProjectStore.Load(args[1]));
@@ -253,7 +338,7 @@ namespace ElectroForge.Cli
                         Emit(PluginCatalog.LoadDevice(package, args[6]));
                         break;
                     default:
-                        Console.Error.WriteLine("用法：sample | simulate | logic-capture | monte-carlo | sweep-parameter | sweep-temperature | measure | power | validate | erc | read | resolve-nets | edit | list-modules | list-kicad-symbols | place-kicad-symbol | assemble-fan | assemble-motor-fan | assemble-drive | diagnose | design-light | import-spice | export-spice | export-kicad | pack | instantiate | plugin | plugin-index | plugin-device");
+                        Console.Error.WriteLine("用法：sample | simulate | logic-capture | monte-carlo | sweep-parameter | sweep-temperature | measure | power | ac-power | course-list | course-export | course-verify | report | export-report | validate | erc | read | resolve-nets | edit | list-modules | list-kicad-symbols | place-kicad-symbol | assemble-fan | assemble-motor-fan | assemble-drive | diagnose | design-light | import-spice | export-spice | export-multisim | export-kicad | pack | instantiate | plugin | plugin-index | plugin-device");
                         return 2;
                 }
                 return 0;

@@ -762,6 +762,84 @@ internal static class Verify
         Near(stats.Mean, 0, 0.01, "AC mean of symmetric sine (V)");
         var phasor = SignalMetrics.FromPhasor(new Signal { Name = "v(vin)", Unit = "V", Values = new System.Collections.Generic.List<double> { 5 } });
         Near(phasor.Rms, 5 / Math.Sqrt(2), 1e-12, "Phasor RMS of 5 V amplitude (V)");
+
+        // New virtual instruments: Function Generator, DMM (DCV + Ohm), Bode Plotter, Wattmeter, Logic Analyzer.
+        var fgProj = Project.Create("Function Generator + Bode");
+        fgProj.Stop = 0.004;
+        fgProj.Step = 0.00001;
+        fgProj.AcSweep = new AcSweep { StartHz = 10, StopHz = 10000, Points = 40, Spacing = "dec" };
+        var fgR = fgProj.Add(Circuit.Resistor, "vin", "out", 1000);
+        var fgC = fgProj.Add(Circuit.Capacitor, "out", "0", 1e-6);
+        var fg = SchematicConnections.PlaceInstrument(fgProj, SchematicInstrument.FunctionGenerator, 100, 100);
+        fg.Waveform = SchematicInstrument.WaveSine;
+        fg.Amplitude = 5;
+        fg.FrequencyHz = 1000;
+        fgProj = SchematicConnections.Connect(fgProj, new SchematicTerminal(fg.Id, 0), new SchematicTerminal(fgR.Id, 0));
+        fgProj = SchematicConnections.Connect(fgProj, new SchematicTerminal(fg.Id, 1), new SchematicTerminal(fgC.Id, 1));
+        var bodeInst = SchematicConnections.PlaceInstrument(fgProj, SchematicInstrument.BodePlotter, 400, 100);
+        fgProj = SchematicConnections.Connect(fgProj, new SchematicTerminal(bodeInst.Id, 0), new SchematicTerminal(fgR.Id, 0));
+        fgProj = SchematicConnections.Connect(fgProj, new SchematicTerminal(bodeInst.Id, 2), new SchematicTerminal(fgC.Id, 0));
+        var fgTran = solver.Run(fgProj, "tran");
+        var fgInStats = SignalMetrics.AnalyzeLastPeriods(fgTran.Time, SimulationProbes.Voltage(fgTran, "vin"));
+        Near(fgInStats.Rms, 5 / Math.Sqrt(2), 0.02, "Function generator 1 kHz 5 Vpk sine RMS (V)");
+        Near(fgInStats.FrequencyHz, 1000, 5, "Function generator frequency (Hz)");
+        var fgAc = solver.Run(fgProj, "ac");
+        BodeReading bodeRead;
+        string bodeTarget, bodeNote;
+        if (!InstrumentModels.TryReadBode(fgProj, fgAc, bodeInst, out bodeRead, out bodeTarget, out bodeNote))
+            throw new Exception("Bode plotter must resolve RC low-pass transfer function.");
+        Near(bodeRead.LowFrequencyGainDb, 0, 0.05, "Bode RC low-frequency gain (dB)");
+        Near(bodeRead.CutoffFrequencyHz, 159.155, 2.0, "Bode RC -3 dB cutoff (Hz)");
+
+        // DMM Ohmmeter measures a passive 2.2 kOhm resistor accurately.
+        var ohmProj = Project.Create("DMM Ohm test");
+        var dutR = ohmProj.Add(Circuit.Resistor, "a", "0", 2200);
+        var dmm = SchematicConnections.PlaceInstrument(ohmProj, SchematicInstrument.Multimeter, 300, 100);
+        dmm.MeterMode = SchematicInstrument.ModeOhm;
+        ohmProj = SchematicConnections.Connect(ohmProj, new SchematicTerminal(dmm.Id, 0), new SchematicTerminal(dutR.Id, 0));
+        ohmProj = SchematicConnections.Connect(ohmProj, new SchematicTerminal(dmm.Id, 1), new SchematicTerminal(dutR.Id, 1));
+        double dmmVal;
+        string dmmUnit, dmmTarget, dmmNote;
+        WaveformStatistics dmmStats;
+        if (!InstrumentModels.TryReadMultimeter(ohmProj, solver.Run(ohmProj, "op"), dmm, out dmmVal, out dmmUnit, out dmmTarget, out dmmNote, out dmmStats))
+            throw new Exception("DMM ohmmeter must read passive resistor.");
+        Near(dmmVal, 2200, 0.2, "DMM Ohmmeter reading of 2.2 kOhm (Ohm)");
+
+        // Wattmeter measures DC power accurately.
+        var wattProj = Project.Create("Wattmeter DC test");
+        var wV = wattProj.Add(Circuit.Voltage, "vin", "0", 10);
+        var wR = wattProj.Add(Circuit.Resistor, "load", "0", 100);
+        var watt = SchematicConnections.PlaceInstrument(wattProj, SchematicInstrument.Wattmeter, 320, 100);
+        wattProj = SchematicConnections.Connect(wattProj, new SchematicTerminal(watt.Id, 0), new SchematicTerminal(wR.Id, 0));
+        wattProj = SchematicConnections.Connect(wattProj, new SchematicTerminal(watt.Id, 2), new SchematicTerminal(wV.Id, 0));
+        wattProj = SchematicConnections.Connect(wattProj, new SchematicTerminal(watt.Id, 3), new SchematicTerminal(wR.Id, 0));
+        WattmeterReading wattRead;
+        string wattTarget, wattNote;
+        if (!InstrumentModels.TryReadWattmeter(wattProj, solver.Run(wattProj, "op"), watt, out wattRead, out wattTarget, out wattNote))
+            throw new Exception("Wattmeter must read DC load power.");
+        var expectedI = 10.0 / 100.1;
+        Near(wattRead.ActivePowerWatts, expectedI * expectedI * 100.0, 1e-4, "Wattmeter DC active power (W)");
+
+        // Logic analyzer captures square wave from function generator.
+        var logicProj = Project.Create("Logic Analyzer test");
+        logicProj.Stop = 0.003;
+        logicProj.Step = 0.00001;
+        var lR = logicProj.Add(Circuit.Resistor, "clk", "0", 1000);
+        var lFg = SchematicConnections.PlaceInstrument(logicProj, SchematicInstrument.FunctionGenerator, 100, 100);
+        lFg.Waveform = SchematicInstrument.WaveSquare;
+        lFg.Amplitude = 2.5;
+        lFg.OffsetVolts = 2.5;
+        lFg.FrequencyHz = 1000;
+        logicProj = SchematicConnections.Connect(logicProj, new SchematicTerminal(lFg.Id, 0), new SchematicTerminal(lR.Id, 0));
+        var la = SchematicConnections.PlaceInstrument(logicProj, SchematicInstrument.LogicAnalyzer, 360, 100);
+        la.ThresholdVolts = 2.5;
+        logicProj = SchematicConnections.Connect(logicProj, new SchematicTerminal(la.Id, 0), new SchematicTerminal(lR.Id, 0));
+        LogicCapture laCap;
+        string laTarget, laNote;
+        if (!InstrumentModels.TryReadLogic(logicProj, solver.Run(logicProj, "tran"), la, out laCap, out laTarget, out laNote) ||
+            laCap.Channels.Count != 1 || !laCap.Channels[0].States.Contains(0) || !laCap.Channels[0].States.Contains(1))
+            throw new Exception("Logic analyzer must capture both 0 and 1 states from square wave.");
+        Console.WriteLine("Logic analyzer square wave capture: OK (" + laCap.Time.Count + " samples)");
     }
 
     private static void VerifyAcFrequencyAndPower(ISolver solver)
@@ -877,16 +955,37 @@ internal static class Verify
             }
             Console.WriteLine("Course " + report.Number + " (" + report.Key + "): PASS (" + report.Checks.Count + " checks)");
         }
+        var theveninCheck = courseReports.Single(r => r.Key == CourseCases.Thevenin);
+        if (!theveninCheck.Checks.Any(c => c.Metric.Contains("Uoc")) || !theveninCheck.Checks.Any(c => c.Metric.Contains("Req")))
+            throw new Exception("Thevenin course verification must explicitly verify Uoc and Req.");
+        var pfCourseCheck = courseReports.Single(r => r.Key == CourseCases.PowerFactor);
+        if (!pfCourseCheck.Checks.Any(c => c.Metric.Contains("补偿前")))
+            throw new Exception("Power-factor course verification must compare before vs after compensation.");
+        var rlcAcPower = PowerReport.CalculateAc(CourseCases.Create(CourseCases.RlcResonance), solver);
+        if (rlcAcPower.Branches.Single(b => b.Part == "L1").Nature != "感性（电流滞后）")
+            throw new Exception("Pure inductor L1 must be classified as inductive, not power source: " + rlcAcPower.Branches.Single(b => b.Part == "L1").Nature);
+        var pfAcPower = PowerReport.CalculateAc(CourseCases.Create(CourseCases.PowerFactor), solver);
+        if (pfAcPower.Branches.Single(b => b.Part == "C1").Nature != "容性（电流超前）")
+            throw new Exception("Pure capacitor C1 must be classified as capacitive, not power source: " + pfAcPower.Branches.Single(b => b.Part == "C1").Nature);
 
         // 7. Lab report generation produces real-solver-backed Markdown and structured data.
         var rlcReport = LabReport.Generate(CourseCases.Create(CourseCases.RlcResonance), solver, "tran");
         if (rlcReport.AcPower == null || rlcReport.CourseVerification == null || !rlcReport.CourseVerification.Passed ||
             !rlcReport.Markdown.Contains("交流稳态功率") || !rlcReport.Markdown.Contains("理论计算与真实仿真误差对照"))
             throw new Exception("Lab report must include AC power and course error comparison for RLC resonance.");
+        var rlcR1Sig = rlcReport.Signals.Single(s => string.Equals(s.Name, "i(r1)", StringComparison.OrdinalIgnoreCase));
+        if (!rlcR1Sig.FrequencyHz.HasValue || Math.Abs(rlcR1Sig.FrequencyHz.Value - 1000.0) > 2.0)
+            throw new Exception("RLC resonance i(r1) frequency must be detected near 1000 Hz.");
+        var rlcN1Sig = rlcReport.Signals.Single(s => string.Equals(s.Name, "v(n1)", StringComparison.OrdinalIgnoreCase));
+        if (!rlcN1Sig.Rms.HasValue || rlcN1Sig.Rms.Value > 0.02)
+            throw new Exception("RLC resonance steady-state v(n1) RMS must reflect steady state (~0 V), got " + rlcN1Sig.Rms);
+        var rcReport = LabReport.Generate(CourseCases.Create(CourseCases.RcTransient), solver, "tran");
+        if (!rcReport.Markdown.Contains("## 4.") || !rcReport.Markdown.Contains("瞬态关键时刻采样"))
+            throw new Exception("Transient lab report must keep sequential section numbering and include key-timepoint sampling.");
         var dcReport = LabReport.Generate(CourseCases.Create(CourseCases.KclKvl), solver, "op");
         if (dcReport.DcPower == null || !dcReport.Markdown.Contains("直流功率分析"))
             throw new Exception("Lab report must include DC power analysis for operating point circuits.");
-        Console.WriteLine("Lab report generation (DC + AC + course error table): OK");
+        Console.WriteLine("Lab report generation (DC + AC + transient + course error table): OK");
 
         // 8. Multi-terminal university course devices (VCVS, VCCS, Ideal OpAmp, NPN BJT, Ideal Transformer).
         VerifyMultiTerminalDevices(solver);
@@ -945,6 +1044,68 @@ internal static class Verify
 
         // Phase 2: Dual-motor electric car bidirectional electromechanical co-simulation (all 9 acceptance checks).
         VerifyDualMotorCar();
+        // Phase 3 Milestone 3.1: Forge3D grid-snapped block assembly, 24 orientations, MJCF compilation & persistence.
+        VerifyForge3DBlocks();
+    }
+
+    private static void VerifyForge3DBlocks()
+    {
+        var car = BlockAssembly.DemoCar();
+        var summary = car.Summarize();
+        if (summary.BlockCount != 7 || summary.WireCount != 5 || summary.ActuatorCount != 2 || summary.JointCount != 2)
+            throw new Exception("Forge3D DemoCar counts mismatch.");
+        if (summary.Warnings.Count != 0)
+            throw new Exception("Forge3D DemoCar must have zero warnings: " + string.Join("; ", summary.Warnings));
+        Near(summary.TotalMassKg, 0.428, 1e-6, "Forge3D DemoCar total mass (kg)");
+
+        // Orientation group closure: 4x Yaw and 4x Pitch return to 0; beam_2020 (5x1x1) rotates to (1x5x1)
+        var o = 0;
+        for (var i = 0; i < 4; i++) o = BlockOrientation.RotateYaw(o);
+        if (o != 0) throw new Exception("4x RotateYaw must return to orientation 0.");
+        for (var i = 0; i < 4; i++) o = BlockOrientation.RotatePitch(o);
+        if (o != 0) throw new Exception("4x RotatePitch must return to orientation 0.");
+        var rotYaw = BlockOrientation.RotateYaw(0);
+        var rotSz = BlockOrientation.RotatedSize(rotYaw, 5, 1, 1);
+        if (rotSz[0] != 1 || rotSz[1] != 5 || rotSz[2] != 1)
+            throw new Exception("Yaw-rotated 5x1x1 beam must occupy 1x5x1.");
+
+        // Reject floating and overlapping placement
+        ExpectInvalid(() => car.Place("cube_alu", 10, 10, 10), "Floating block placement");
+        ExpectInvalid(() => car.Place("cube_alu", 0, 0, 1), "Overlapping block placement");
+
+        // MJCF output: exact 65mm wheel radius (0.0325 m), contact exclusions, actuators
+        var mjcf = car.ToMjcf("demo_car");
+        if (!mjcf.Contains("<mujoco model=\"demo_car\">") || !mjcf.Contains("size=\"0.0325 0.01\"") ||
+            !mjcf.Contains("<exclude ") || !mjcf.Contains("<actuator>"))
+            throw new Exception("Forge3D MJCF compilation missing required elements.");
+
+        // Remove cleans up attached wires and inputs
+        var swId = car.Instances.Single(b => b.Type == "switch_toggle").Id;
+        if (!car.Remove(swId) || car.Wires.Count != 2 || car.Inputs.Count != 0)
+            throw new Exception("Removing switch must cascade-delete attached wires and inputs.");
+
+        // Save/load round-trip inside .efproj
+        var proj = Project.Create("Forge3D RoundTrip");
+        proj.Blocks = BlockAssembly.DemoCar();
+        var tmp = Path.Combine(Path.GetTempPath(), "ef_forge3d_" + Guid.NewGuid().ToString("N") + ".efproj");
+        try
+        {
+            ProjectStore.Save(tmp, proj);
+            var reloaded = ProjectStore.Load(tmp);
+            if (reloaded.Blocks == null || reloaded.Blocks.Instances.Count != 7 || reloaded.Blocks.Wires.Count != 5)
+                throw new Exception("Project save/reload lost Forge3D blocks or wires.");
+            Near(reloaded.Blocks.TotalMassKg(), 0.428, 1e-6, "Reloaded Forge3D mass (kg)");
+        }
+        finally { if (File.Exists(tmp)) File.Delete(tmp); }
+        // Drive requirement engineering estimate & non-crashing MuJoCo probe
+        var est = BlockAgent.EstimateDrive(2.0, 15.0, 0.0325, 48.0, 0.85, 0.02);
+        var expectedForce = 2.0 * 9.81 * (Math.Sin(15.0 * Math.PI / 180.0) + 0.02 * Math.Cos(15.0 * Math.PI / 180.0));
+        Near(est.RequiredForceNewtons, expectedForce, 1e-6, "Forge3D 15-deg climb force (N)");
+        var mjStatus = MuJoCoRuntime.Probe();
+        if (mjStatus == null || string.IsNullOrWhiteSpace(mjStatus.Message))
+            throw new Exception("MuJoCoRuntime.Probe must return structured status.");
+        Console.WriteLine("Forge3D BlockAssembly (7 blocks, 24 orientations, MJCF, round-trip, MuJoCo probe=" +
+            (mjStatus.Available ? mjStatus.VersionString : "not-installed") + "): OK");
     }
 
     private static void VerifyDualMotorCar()
@@ -1042,11 +1203,48 @@ internal static class Verify
                     actual.Designator == expected.Designator && actual.Positive == expected.Positive &&
                     actual.Negative == expected.Negative && actual.Value == expected.Value).All(match => match))
                 throw new Exception("Multisim export must preserve the parts and connections without analysis commands.");
-            var unsupported = Samples.Create(Samples.Rc);
-            ExpectInvalid(() => format.SaveForMultisim(file, unsupported), "Multisim unsupported source");
+            var unsupported = Samples.Create(Samples.Fan);
+            ExpectInvalid(() => format.SaveForMultisim(file, unsupported), "Multisim unsupported thermal switch");
             if (File.ReadAllText(file) != deck)
                 throw new Exception("An unsupported circuit must leave an existing Multisim export intact.");
             Near(Signal(solver.Run(imported, "op"), "v(out)").Values[0], 2.5, 1e-6, "Multisim netlist round-trip output (V)");
+
+            // All 9 core university experiments must export cleanly to Multisim and round-trip with identical physics.
+            var courseKeys = new[] {
+                CourseCases.Thevenin, CourseCases.RcTransient, CourseCases.RlTransient,
+                CourseCases.RlcResonance, CourseCases.AcSteady, CourseCases.ThreePhaseY,
+                CourseCases.ThreePhaseDelta, CourseCases.ThreePhaseUnbalanced, CourseCases.PowerFactor
+            };
+            foreach (var key in courseKeys)
+            {
+                var courseProj = CourseCases.Create(key);
+                format.SaveForMultisim(file, courseProj);
+                var msText = File.ReadAllText(file);
+                if (msText.Any(ch => ch > 127) || !msText.Contains(".END"))
+                    throw new Exception("Multisim export for " + key + " must be pure ASCII ending with .END.");
+                var roundTrip = format.Open(file);
+                if (roundTrip.PreferredAnalysis != null || roundTrip.Parts.Count != courseProj.Parts.Count)
+                    throw new Exception("Multisim round-trip for " + key + " lost parts or emitted analysis commands.");
+                for (var idx = 0; idx < courseProj.Parts.Count; idx++)
+                {
+                    var exp = courseProj.Parts[idx];
+                    var act = roundTrip.Parts[idx];
+                    if (act.Kind != exp.Kind || act.Designator != exp.Designator ||
+                        act.Positive != exp.Positive || act.Negative != exp.Negative ||
+                        Math.Abs(act.Value - exp.Value) > Math.Max(1e-12, Math.Abs(exp.Value) * 1e-9) ||
+                        (exp.Kind == Circuit.Sine && (Math.Abs(act.EffectiveFrequencyHz - exp.EffectiveFrequencyHz) > 1e-6 ||
+                            Math.Abs(act.PhaseDegrees - exp.PhaseDegrees) > 1e-6)))
+                        throw new Exception("Multisim round-trip mismatch in " + key + " part " + exp.Designator);
+                }
+                roundTrip.Stop = courseProj.Stop;
+                roundTrip.Step = courseProj.Step;
+                if (key == CourseCases.RcTransient)
+                    Near(Sample(solver.Run(roundTrip, "tran"), "v(out)", 0.001), 5 * (1 - Math.Exp(-1)), 0.004, "Multisim RC round-trip at 1 ms (V)");
+                else if (key == CourseCases.ThreePhaseUnbalanced)
+                    Near(SignalMetrics.AnalyzeLastPeriods(solver.Run(roundTrip, "tran").Time,
+                        SimulationProbes.Voltage(solver.Run(roundTrip, "tran"), "neutral")).Rms,
+                        (12 / Math.Sqrt(2)) / Math.Sqrt(7), 0.01, "Multisim 3-phase unbalanced neutral round-trip (V)");
+            }
         }
         finally
         {

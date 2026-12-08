@@ -38,9 +38,11 @@ namespace ElectroForge.Desktop
         private readonly CheckBox blockLeft = new CheckBox { Text = "左轮堵转", AutoSize = true };
         private readonly CheckBox blockRight = new CheckBox { Text = "右轮堵转", AutoSize = true };
         private readonly Label telemetry = new Label { AutoSize = true, ForeColor = Theme.InkSoft, Font = Theme.Small, Padding = new Padding(8, 7, 6, 4) };
-        private readonly UiButton runBtn, playBtn, resetBtn, carBtn, enableBtn;
+        private readonly UiButton runBtn, playBtn, resetBtn, carBtn, enableBtn, forgeBtn;
         private readonly Panel inspector = new Panel { Dock = DockStyle.Right, Width = 296, BackColor = Theme.SurfaceAlt, AutoScroll = true, Padding = new Padding(10) };
         private readonly Timer playback = new Timer { Interval = 30 };
+        private Forge3DView forgeView;
+        private bool forgeMode;
 
         private ModelVisual3D attached;
         private ModelVisual3D assemblyGroup;
@@ -54,6 +56,7 @@ namespace ElectroForge.Desktop
         private string selectedBodyId;
 
         internal event Action<MechanicalWorld> MechanicalChanged;
+        internal event Action<BlockAssembly> BlocksChanged;
         internal event Action LoadCarRequested;
 
         public Preview3D()
@@ -73,14 +76,15 @@ namespace ElectroForge.Desktop
             topBar.Padding = new Padding(8, 4, 8, 4);
             topBar.BackColor = Theme.SurfaceAlt;
 
-            carBtn = Workspace.Button("载入双电机小车", "cube", delegate { if (LoadCarRequested != null) LoadCarRequested(); }, true);
+            forgeBtn = Workspace.Button("积木构建 (Forge3D)", "cube", delegate { ShowForge3D(true); }, true);
+            carBtn = Workspace.Button("载入双电机小车", "cube", delegate { if (LoadCarRequested != null) LoadCarRequested(); }, false);
             enableBtn = Workspace.Button("新建三维装配", "plus", delegate { EnableMechanicalAssembly(); });
             runBtn = Workspace.Button("运行机电仿真", "play", delegate { RunElectromechanical(); });
             playBtn = Workspace.Button("播放", "play", delegate { TogglePlayback(); });
             resetBtn = Workspace.Button("重置", "undo", delegate { ResetPlayback(); });
             playBtn.Enabled = resetBtn.Enabled = false;
             telemetry.Text = "右键旋转 · 滚轮缩放 · 右侧可手动编辑三维部件与环境";
-            topBar.Controls.AddRange(new Control[] { carBtn, enableBtn, runBtn, playBtn, resetBtn, telemetry });
+            topBar.Controls.AddRange(new Control[] { forgeBtn, carBtn, enableBtn, runBtn, playBtn, resetBtn, telemetry });
 
             BuildInspector();
             var host = new ElementHost { Dock = DockStyle.Fill, Child = viewport, AccessibleName = "三维装配与运行视口" };
@@ -160,6 +164,32 @@ namespace ElectroForge.Desktop
             table.Controls.Add(input);
         }
 
+        private void ShowForge3D(bool enable)
+        {
+            forgeMode = enable;
+            if (enable)
+            {
+                if (forgeView == null)
+                {
+                    forgeView = new Forge3DView();
+                    forgeView.BlocksChanged += blocks =>
+                    {
+                        if (currentProject != null) currentProject.Blocks = blocks;
+                        if (BlocksChanged != null) BlocksChanged(blocks);
+                    };
+                    forgeView.SwitchToLegacyRequested += delegate { ShowForge3D(false); };
+                    Controls.Add(forgeView);
+                }
+                forgeView.Visible = true;
+                forgeView.BringToFront();
+                forgeView.Render(currentProject);
+            }
+            else if (forgeView != null)
+            {
+                forgeView.Visible = false;
+            }
+        }
+
         public void Render(Project project)
         {
             currentProject = project;
@@ -167,6 +197,12 @@ namespace ElectroForge.Desktop
             playBtn.Text = "播放";
             simResult = null;
             playBtn.Enabled = resetBtn.Enabled = false;
+
+            if (forgeMode || (project != null && project.Blocks != null && project.Blocks.Instances != null && project.Blocks.Instances.Count > 0))
+            {
+                ShowForge3D(true);
+                return;
+            }
 
             var hasMech = project != null && project.Mechanical != null;
             enableBtn.Visible = !hasMech;

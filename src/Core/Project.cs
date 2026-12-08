@@ -81,6 +81,7 @@ namespace ElectroForge.Core
         [IgnoreDataMember] public List<SchematicInstrument> Instruments { get { return Oscilloscopes; } }
         [DataMember(Name = "acSweep", EmitDefaultValue = false, Order = 15)] public AcSweep AcSweep { get; set; }
         [DataMember(Name = "mechanical", EmitDefaultValue = false, Order = 16)] public MechanicalWorld Mechanical { get; set; }
+        [DataMember(Name = "blocks", EmitDefaultValue = false, Order = 17)] public BlockAssembly Blocks { get; set; }
 
         public static Project Create(string name)
         {
@@ -362,13 +363,19 @@ namespace ElectroForge.Core
             if (project.Sweep != null) project.Sweep.Validate();
             if (project.AcSweep != null) project.AcSweep.Validate();
             if (project.Mechanical != null) project.Mechanical.Validate();
+            if (project.Blocks != null) project.Blocks.Validate();
             if (project.PreferredAnalysis != null && project.PreferredAnalysis != "op" &&
                 project.PreferredAnalysis != "tran" && project.PreferredAnalysis != "dc" && project.PreferredAnalysis != "ac")
                 throw new InvalidDataException("工程包含未知分析方式。");
             AssetReference.ValidateAll(project.References);
             var parts = Devices.Expand(project);
             if (parts.Count > 100) throw new InvalidDataException("展开后的工程支持最多 100 个元件。");
-            ValidateParts(parts, forSimulation);
+            ValidateParts(parts, false);
+            if (forSimulation)
+            {
+                var first = ElectricalRules.Evaluate(parts.Concat(InstrumentModels.Electrical(project)), false).FirstOrDefault();
+                if (first != null) throw new InvalidDataException(first.Message);
+            }
         }
 
         internal static void ValidateParts(IEnumerable<Part> parts, bool forSimulation)

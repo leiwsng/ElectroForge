@@ -20,7 +20,7 @@ try {
     env: { ...process.env, ELECTROFORGE_CLI: cli }, stderr: "pipe" })
   await client.connect(transport)
   const tools = new Set((await client.listTools()).tools.map(item => item.name))
-  for (const name of ["connect_wire", "list_modules", "assemble_thermal_fan", "read_multimeter", "read_oscilloscope", "ac_power_report", "list_course_cases", "verify_course_case", "generate_lab_report", "assemble_electric_car", "set_mechanical_property", "simulate_mechanical"])
+  for (const name of ["connect_wire", "list_modules", "assemble_thermal_fan", "read_multimeter", "read_oscilloscope", "ac_power_report", "list_course_cases", "verify_course_case", "generate_lab_report", "assemble_electric_car", "set_mechanical_property", "simulate_mechanical", "list_block_catalog", "create_blocks_demo", "place_block", "wire_blocks", "export_mjcf", "probe_mujoco"])
     assert.ok(tools.has(name), name)
   const call = (name, args) => client.callTool({ name, arguments: args })
   const original = await call("simulate", { project: "base.efproj", analysis: "op" })
@@ -126,6 +126,21 @@ try {
     assert.equal(drive.measurements[0].signal.unit, "m")
     assert.ok(Math.abs(drive.measurements[0].signal.values[0] - travel) < 0.001)
   }
+  // Forge3D blocks + MJCF + MuJoCo probe MCP verification
+  const catalog = (await call("list_block_catalog", {})).structuredContent.blocks
+  assert.ok(catalog.length >= 17)
+  const demoBlocks = (await call("create_blocks_demo", { output: "forge-demo.efproj" })).structuredContent
+  assert.equal(demoBlocks.summary.blockCount, 7)
+  assert.equal(demoBlocks.summary.wireCount, 5)
+  const placedBlock = (await call("place_block", { project: "forge-demo.efproj", output: "forge-plus.efproj", type: "ballast_500g", x: 4, y: 0, z: 2, orient: 0 })).structuredContent
+  assert.equal(placedBlock.block.type, "ballast_500g")
+  const floatingErr = await call("place_block", { project: "forge-demo.efproj", output: "forge-bad.efproj", type: "cube_alu", x: 20, y: 20, z: 20 })
+  assert.equal(floatingErr.isError, true)
+  const mjcfOut = (await call("export_mjcf", { project: "forge-plus.efproj", output: "forge-plus.xml" })).structuredContent
+  assert.equal(mjcfOut.file, "forge-plus.xml")
+  assert.equal(mjcfOut.summary.blockCount, 8)
+  const mjProbe = (await call("probe_mujoco", {})).structuredContent
+  assert.equal(typeof mjProbe.available, "boolean")
   assert.equal((await call("read_project", { project: "base.efproj" })).structuredContent.parts.length, 3)
   console.log("MCP stdio, ngspice instrument readouts, terminal wiring, registered modules, fan assembly, and workspace boundary: OK")
 } finally {

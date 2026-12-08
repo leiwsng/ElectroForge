@@ -40,7 +40,7 @@ finally { $archive.Dispose() }
 
 $coreSources = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src\Core') -Filter '*.cs' -File | Select-Object -ExpandProperty FullName)
 $desktopSources = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src\Desktop') -Filter '*.cs' -File | Select-Object -ExpandProperty FullName)
-$common = @('/nologo', '/platform:x64', '/codepage:65001', '/utf8output', '/optimize+', '/r:System.Runtime.Serialization.dll', '/r:System.Xml.dll', '/r:Microsoft.VisualBasic.dll')
+$common = @('/nologo', '/platform:x64', '/codepage:65001', '/utf8output', '/optimize+', '/r:System.Runtime.Serialization.dll', '/r:System.Xml.dll', '/r:System.Web.Extensions.dll', '/r:Microsoft.VisualBasic.dll')
 function Invoke-Compiler([string[]] $CompilerArguments) {
     & $compiler @CompilerArguments
     if ($LASTEXITCODE -ne 0) { throw 'Windows 编译失败。' }
