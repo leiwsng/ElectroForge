@@ -415,6 +415,14 @@ namespace ElectroForge.Desktop
                         project.Blocks = blocks;
                         Changed();
                     };
+                    modelView.SyncSchematicRequested += blocks =>
+                    {
+                        int nets;
+                        project.Blocks = blocks;
+                        BlockCircuitSync.SyncToProject(blocks, project, out nets);
+                        Refresh();
+                        Changed();
+                    };
                     modelView.LoadCarRequested += delegate
                     {
                         if (!CanReplace()) return;

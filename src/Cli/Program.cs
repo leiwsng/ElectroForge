@@ -198,6 +198,17 @@ namespace ElectroForge.Cli
                         Emit(wire);
                         break;
                     }
+                    case "blocks-sync":
+                    {
+                        Require(args, 3);
+                        var sp = ProjectStore.Load(args[1]);
+                        if (sp.Blocks == null) throw new InvalidDataException("工程未包含积木装配（blocks）。");
+                        int syncNets;
+                        BlockCircuitSync.SyncToProject(sp.Blocks, sp, out syncNets);
+                        ProjectStore.Save(args[2], sp);
+                        Emit(BlockCircuitSync.SolveElectrical(sp.Blocks, solver));
+                        break;
+                    }
                     case "mujoco-probe":
                         Emit(MuJoCoRuntime.Probe());
                         break;
@@ -222,6 +233,41 @@ namespace ElectroForge.Cli
                         ap.Blocks = run.Draft;
                         ProjectStore.Save(args[2], ap);
                         Emit(run);
+                        break;
+                    }
+                    case "blocks-verify-coupled":
+                    {
+                        Require(args, 2);
+                        var vp = ProjectStore.Load(args[1]);
+                        if (vp.Blocks == null) throw new InvalidDataException("工程未包含积木装配（blocks）。");
+                        Emit(MuJoCoSession.VerifyWithNgspice(vp.Blocks, solver));
+                        break;
+                    }
+                    case "blocks-optimize":
+                    {
+                        if (args.Length < 3 || args.Length > 5)
+                            throw new ArgumentException("用法：blocks-optimize <工程> <输出> [坡度deg] [目标位移m]");
+                        var op = ProjectStore.Load(args[1]);
+                        if (op.Blocks == null) throw new InvalidDataException("工程未包含积木装配（blocks）。");
+                        var req = MachineRequirement.DefaultClimb();
+                        if (args.Length >= 4) req.TargetSlopeDegrees = ParseNumber(args[3]);
+                        if (args.Length >= 5) req.MinDistanceMeters = ParseNumber(args[4]);
+                        var optRep = BlockAgent.OptimizeForRequirement(op.Blocks, req, solver);
+                        op.Blocks = optRep.BestDraft;
+                        ProjectStore.Save(args[2], op);
+                        Emit(optRep);
+                        break;
+                    }
+                    case "ai-visual-review":
+                    {
+                        if (args.Length < 6 || args.Length > 7)
+                            throw new ArgumentException("用法：ai-visual-review <工程> <截图.png> <openai|gemini|claude> <endpoint> <model> [apiKeyEnv]");
+                        var vrProj = ProjectStore.Load(args[1]);
+                        if (vrProj.Blocks == null) throw new InvalidDataException("工程未包含积木装配（blocks）。");
+                        var pngBytes = File.ReadAllBytes(args[2]);
+                        var vKey = args.Length == 7 ? Environment.GetEnvironmentVariable(args[6]) : null;
+                        var vProv = ModelProviderFactory.Create(args[3], args[4], args[5], vKey, 1024);
+                        Emit(BlockAgent.VisualSelfReview(vrProj.Blocks, pngBytes, vProv, solver));
                         break;
                     }
                     case "list-kicad-symbols":

@@ -31,6 +31,61 @@ namespace ElectroForge.Core
         [DataMember(Name = "requiredMotorTorqueNm")] public double RequiredMotorTorqueNm { get; set; }
     }
 
+    [DataContract]
+    public sealed class MachineRequirement
+    {
+        [DataMember(Name = "targetSlopeDegrees")] public double TargetSlopeDegrees { get; set; }
+        [DataMember(Name = "minDistanceMeters")] public double MinDistanceMeters { get; set; }
+        [DataMember(Name = "maxMassKg")] public double MaxMassKg { get; set; }
+        [DataMember(Name = "durationSeconds")] public double DurationSeconds { get; set; }
+        [DataMember(Name = "minBusVolts")] public double MinBusVolts { get; set; }
+
+        public static MachineRequirement DefaultClimb()
+        {
+            return new MachineRequirement
+            {
+                TargetSlopeDegrees = 10.0,
+                MinDistanceMeters = 0.08,
+                MaxMassKg = 2.5,
+                DurationSeconds = 0.8,
+                MinBusVolts = 6.0
+            };
+        }
+    }
+
+    [DataContract]
+    public sealed class RequirementEvalResult
+    {
+        [DataMember(Name = "label")] public string Label { get; set; }
+        [DataMember(Name = "passed")] public bool Passed { get; set; }
+        [DataMember(Name = "totalMassKg")] public double TotalMassKg { get; set; }
+        [DataMember(Name = "distanceMeters")] public double DistanceMeters { get; set; }
+        [DataMember(Name = "minBusVolts")] public double MinBusVolts { get; set; }
+        [DataMember(Name = "peakCurrentAmps")] public double PeakCurrentAmps { get; set; }
+        [DataMember(Name = "ngspiceWatts")] public double NgspiceWatts { get; set; }
+        [DataMember(Name = "failures")] public List<string> Failures { get; set; }
+    }
+
+    [DataContract]
+    public sealed class OptimizationReport
+    {
+        [DataMember(Name = "passed")] public bool Passed { get; set; }
+        [DataMember(Name = "baseline")] public RequirementEvalResult Baseline { get; set; }
+        [DataMember(Name = "best")] public RequirementEvalResult Best { get; set; }
+        [DataMember(Name = "candidates")] public List<RequirementEvalResult> Candidates { get; set; }
+        [DataMember(Name = "bestDraft")] public BlockAssembly BestDraft { get; set; }
+        [DataMember(Name = "summary")] public string Summary { get; set; }
+    }
+
+    [DataContract]
+    public sealed class VisualReviewReport
+    {
+        [DataMember(Name = "provider")] public string Provider { get; set; }
+        [DataMember(Name = "model")] public string Model { get; set; }
+        [DataMember(Name = "review")] public string Review { get; set; }
+        [DataMember(Name = "summary")] public BlockCompileSummary Summary { get; set; }
+    }
+
     /// <summary>
     /// Forge3D AI Co-Pilot agent: builds/modifies a draft BlockAssembly via native tool calls
     /// across OpenAI-compatible, Gemini, and Claude providers. Never mutates the live project until user approval.
@@ -292,6 +347,195 @@ namespace ElectroForge.Core
             var schema = new Dictionary<string, object> { { "type", "object" }, { "properties", props } };
             if (required != null && required.Length > 0) schema["required"] = required;
             return schema;
+        }
+
+        /// <summary>
+        /// Milestone 3.5: Sends the 3D viewport PNG screenshot + factual engineering telemetry to
+        /// Gemini / Claude / OpenAI for visual symmetry, center-of-mass, overhang, and wiring review.
+        /// </summary>
+        public static VisualReviewReport VisualSelfReview(BlockAssembly assembly, byte[] pngBytes, IModelProvider provider, ISolver solver)
+        {
+            if (assembly == null) throw new ArgumentNullException("assembly");
+            if (pngBytes == null || pngBytes.Length == 0) throw new ArgumentException("截图 PNG 数据为空。");
+            if (provider == null) throw new ArgumentNullException("provider");
+
+            var summary = assembly.Summarize();
+            var elec = solver != null ? BlockCircuitSync.SolveElectrical(assembly, solver) : null;
+            var inv = CultureInfo.InvariantCulture;
+            var facts = "已核实工程数据：\n" +
+                "- 积木总数：" + summary.BlockCount + "，总质量：" + summary.TotalMassKg.ToString("0.000", inv) + " kg\n" +
+                "- 质心 (m)：(" + summary.ComX.ToString("0.000", inv) + ", " + summary.ComY.ToString("0.000", inv) + ", " + summary.ComZ.ToString("0.000", inv) + ")\n" +
+                "- 刚体组：" + summary.RigidBodyCount + "，关节：" + summary.JointCount + "，执行器：" + summary.ActuatorCount + "，三维导线：" + summary.WireCount + "\n" +
+                "- 规则警告：" + (summary.Warnings.Count == 0 ? "无" : string.Join("；", summary.Warnings)) + "\n" +
+                (elec != null && elec.Solved
+                    ? "- 真实 ngspice 直流供电：" + elec.SuppliedWatts.ToString("0.00", inv) + " W\n"
+                    : "- 电气求解状态：" + (elec == null ? "未运行" : elec.Error) + "\n");
+
+            var sys = "你是 ElectroForge 三维机电结构审查专家。请结合附图与下方已核实工程数据，检查：\n" +
+                "1) 左右对称性与质心偏置；2) 轮子/支撑布局是否易前倾或侧翻；3) 电源/开关/电机接线完整性。\n" +
+                "严禁编造未提供的物理数值；给出 2–4 条具体、可执行的简体中文改进建议。";
+
+            var msg = new ModelMessage
+            {
+                Role = "user",
+                Content = facts + "\n请结合当前三维装配截图给出结构与电气审查意见。",
+                ImagePngBase64 = Convert.ToBase64String(pngBytes)
+            };
+            var reply = provider.CompleteWithTools(sys, new List<ModelMessage> { msg }, null);
+            return new VisualReviewReport
+            {
+                Provider = provider.ProviderName,
+                Model = provider.ModelId,
+                Review = string.IsNullOrWhiteSpace(reply.Text) ? "模型未返回审查文本。" : reply.Text,
+                Summary = summary
+            };
+        }
+
+        /// <summary>Evaluates a BlockAssembly against a MachineRequirement using real MuJoCo 4.1.0 + real ngspice.</summary>
+        public static RequirementEvalResult EvaluateRequirement(BlockAssembly assembly, MachineRequirement req, ISolver solver, string label)
+        {
+            var r = req ?? MachineRequirement.DefaultClimb();
+            var res = new RequirementEvalResult
+            {
+                Label = label,
+                TotalMassKg = assembly.TotalMassKg(),
+                Failures = new List<string>()
+            };
+
+            if (res.TotalMassKg > r.MaxMassKg)
+                res.Failures.Add("总质量 " + res.TotalMassKg.ToString("0.000", CultureInfo.InvariantCulture) + " kg 超出上限 " + r.MaxMassKg + " kg。");
+
+            var elec = BlockCircuitSync.SolveElectrical(assembly, solver);
+            if (!elec.Solved)
+                res.Failures.Add("ngspice 电气校验失败：" + elec.Error);
+            else
+                res.NgspiceWatts = elec.SuppliedWatts;
+
+            var plan = assembly.CompilePlan("req_eval", r.TargetSlopeDegrees);
+            var mj = MuJoCoRuntime.Probe();
+            if (!mj.Available)
+            {
+                res.Failures.Add("未检测到 mujoco.dll，无法进行物理运动验收。");
+                res.Passed = false;
+                return res;
+            }
+
+            using (var session = MuJoCoRuntime.CreateSession(plan))
+            {
+                var stepsTotal = Math.Max(8, (int)Math.Round(r.DurationSeconds / 0.002));
+                var chunks = Math.Max(1, stepsTotal / 8);
+                double minV = double.MaxValue;
+                double peakI = 0;
+                SimFrame last = null;
+                for (var i = 0; i < chunks; i++)
+                {
+                    last = session.StepCoupled(assembly, 1.0, 0.0, true, 8, false);
+                    if (last.BusVolts < minV) minV = last.BusVolts;
+                    if (last.TotalCurrentAmps > peakI) peakI = last.TotalCurrentAmps;
+                }
+                res.DistanceMeters = (last != null && last.Poses.Length > 0) ? last.Poses[0].X : 0;
+                res.MinBusVolts = minV == double.MaxValue ? 0 : minV;
+                res.PeakCurrentAmps = peakI;
+            }
+
+            if (res.DistanceMeters < r.MinDistanceMeters)
+                res.Failures.Add("坡度 " + r.TargetSlopeDegrees + "° 下 " + r.DurationSeconds + "s 位移仅 " +
+                    res.DistanceMeters.ToString("0.000", CultureInfo.InvariantCulture) + " m，低于目标 " + r.MinDistanceMeters + " m。");
+            if (res.MinBusVolts < r.MinBusVolts)
+                res.Failures.Add("负载下最低母线电压 " + res.MinBusVolts.ToString("0.00", CultureInfo.InvariantCulture) + " V 低于下限 " + r.MinBusVolts + " V。");
+
+            res.Passed = res.Failures.Count == 0;
+            return res;
+        }
+
+        /// <summary>
+        /// Milestone 3.5: Requirement-driven iterative optimization verified at every step by real MuJoCo 4.1.0 + real ngspice.
+        /// Evaluates baseline, then explores bounded engineering upgrades (battery upgrade, ballast reduction, 775 high-torque wheel upgrade)
+        /// until requirements pass or candidates are exhausted.
+        /// </summary>
+        public static OptimizationReport OptimizeForRequirement(BlockAssembly initial, MachineRequirement req, ISolver solver)
+        {
+            if (initial == null) throw new ArgumentNullException("initial");
+            var r = req ?? MachineRequirement.DefaultClimb();
+            var baseline = EvaluateRequirement(initial, r, solver, "基线方案");
+            var report = new OptimizationReport
+            {
+                Baseline = baseline,
+                Best = baseline,
+                BestDraft = initial.Copy(),
+                Candidates = new List<RequirementEvalResult> { baseline }
+            };
+
+            if (baseline.Passed)
+            {
+                report.Passed = true;
+                report.Summary = "基线方案已满足全部爬坡、电压与质量约束。";
+                return report;
+            }
+
+            var working = initial.Copy();
+
+            // Candidate 1: upgrade 2S battery -> 3S battery if present
+            if (working.Instances.Any(b => string.Equals(b.Type, "battery_2s", StringComparison.OrdinalIgnoreCase)))
+            {
+                foreach (var b in working.Instances.Where(x => string.Equals(x.Type, "battery_2s", StringComparison.OrdinalIgnoreCase)))
+                    b.Type = "battery_3s";
+                TryCandidate(working.Copy(), "候选 1：升级 3S 11.1V 电池包", r, solver, report);
+            }
+
+            // Candidate 2: shed ballast blocks if mass or climb distance failed
+            if (!report.Passed && working.Instances.Any(b => string.Equals(b.Type, "ballast_500g", StringComparison.OrdinalIgnoreCase)))
+            {
+                foreach (var id in working.Instances.Where(x => string.Equals(x.Type, "ballast_500g", StringComparison.OrdinalIgnoreCase)).Select(x => x.Id).ToList())
+                    working.Remove(id);
+                TryCandidate(working.Copy(), "候选 2：移除多余 500g 配重减轻爬坡负载", r, solver, report);
+            }
+
+            // Candidate 3: upgrade TT 65mm wheels -> 775 90mm high-torque off-road wheels
+            if (!report.Passed && working.Instances.Any(b => string.Equals(b.Type, "wheel_65", StringComparison.OrdinalIgnoreCase)))
+            {
+                foreach (var w in working.Instances.Where(x => string.Equals(x.Type, "wheel_65", StringComparison.OrdinalIgnoreCase)))
+                {
+                    w.Type = "wheel_90";
+                    if (w.Y < 0) w.Y -= 1;
+                }
+                TryCandidate(working.Copy(), "候选 3：升级 775 电机 + 90mm 高扭矩越野轮", r, solver, report);
+            }
+
+            report.Summary = report.Passed
+                ? "自动优化通过：" + report.Best.Label + "（" + r.TargetSlopeDegrees + "° 坡位移 " +
+                  report.Best.DistanceMeters.ToString("0.000", CultureInfo.InvariantCulture) + " m，母线 " +
+                  report.Best.MinBusVolts.ToString("0.00", CultureInfo.InvariantCulture) + " V）。"
+                : "已评估 " + report.Candidates.Count + " 组候选，尚未全部达标；最优为 " + report.Best.Label + "。";
+            return report;
+        }
+
+        private static void TryCandidate(BlockAssembly candidate, string label, MachineRequirement req, ISolver solver, OptimizationReport report)
+        {
+            try
+            {
+                candidate.Validate();
+                var eval = EvaluateRequirement(candidate, req, solver, label);
+                report.Candidates.Add(eval);
+                var better = eval.Passed ||
+                    (!report.Best.Passed && (eval.Failures.Count < report.Best.Failures.Count ||
+                        (eval.Failures.Count == report.Best.Failures.Count && eval.DistanceMeters > report.Best.DistanceMeters)));
+                if (better)
+                {
+                    report.Best = eval;
+                    report.BestDraft = candidate.Copy();
+                    if (eval.Passed) report.Passed = true;
+                }
+            }
+            catch (Exception ex)
+            {
+                report.Candidates.Add(new RequirementEvalResult
+                {
+                    Label = label,
+                    Passed = false,
+                    Failures = new List<string> { "候选方案几何校验未通过：" + ex.Message }
+                });
+            }
         }
     }
 }

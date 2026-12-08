@@ -5,3 +5,4 @@ node_modules/
 *.exe
 *.pdb
 *.user
+/third_party/mujoco/

@@ -57,6 +57,7 @@ namespace ElectroForge.Desktop
 
         internal event Action<MechanicalWorld> MechanicalChanged;
         internal event Action<BlockAssembly> BlocksChanged;
+        internal event Action<BlockAssembly> SyncSchematicRequested;
         internal event Action LoadCarRequested;
 
         public Preview3D()
@@ -176,6 +177,10 @@ namespace ElectroForge.Desktop
                     {
                         if (currentProject != null) currentProject.Blocks = blocks;
                         if (BlocksChanged != null) BlocksChanged(blocks);
+                    };
+                    forgeView.SyncSchematicRequested += blocks =>
+                    {
+                        if (SyncSchematicRequested != null) SyncSchematicRequested(blocks);
                     };
                     forgeView.SwitchToLegacyRequested += delegate { ShowForge3D(false); };
                     Controls.Add(forgeView);

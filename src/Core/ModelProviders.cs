@@ -24,6 +24,7 @@ namespace ElectroForge.Core
     {
         public string Role { get; set; }        // "user", "assistant", "tool"
         public string Content { get; set; }
+        public string ImagePngBase64 { get; set; }
         public string ToolCallId { get; set; }
         public string ToolName { get; set; }
         public List<ModelToolCall> ToolCalls { get; set; }
@@ -184,6 +185,23 @@ namespace ElectroForge.Core
                         { "tool_calls", calls }
                     });
                 }
+                else if (!string.IsNullOrEmpty(m.ImagePngBase64))
+                {
+                    wireMsgs.Add(new Dictionary<string, object>
+                    {
+                        { "role", m.Role },
+                        { "content", new object[]
+                            {
+                                new Dictionary<string, object> { { "type", "text" }, { "text", m.Content ?? "" } },
+                                new Dictionary<string, object>
+                                {
+                                    { "type", "image_url" },
+                                    { "image_url", new Dictionary<string, object> { { "url", "data:image/png;base64," + m.ImagePngBase64 } } }
+                                }
+                            }
+                        }
+                    });
+                }
                 else
                 {
                     wireMsgs.Add(new Dictionary<string, object> { { "role", m.Role }, { "content", m.Content ?? "" } });
@@ -313,10 +331,18 @@ namespace ElectroForge.Core
                 }
                 else
                 {
+                    var parts = new List<object> { new Dictionary<string, object> { { "text", m.Content ?? "" } } };
+                    if (!string.IsNullOrEmpty(m.ImagePngBase64))
+                    {
+                        parts.Add(new Dictionary<string, object>
+                        {
+                            { "inlineData", new Dictionary<string, object> { { "mimeType", "image/png" }, { "data", m.ImagePngBase64 } } }
+                        });
+                    }
                     contents.Add(new Dictionary<string, object>
                     {
                         { "role", m.Role == "assistant" ? "model" : "user" },
-                        { "parts", new object[] { new Dictionary<string, object> { { "text", m.Content ?? "" } } } }
+                        { "parts", parts.ToArray() }
                     });
                 }
             }
@@ -443,6 +469,29 @@ namespace ElectroForge.Core
                         });
                     }
                     wireMsgs.Add(new Dictionary<string, object> { { "role", "assistant" }, { "content", blocks.ToArray() } });
+                }
+                else if (!string.IsNullOrEmpty(m.ImagePngBase64))
+                {
+                    wireMsgs.Add(new Dictionary<string, object>
+                    {
+                        { "role", m.Role },
+                        { "content", new object[]
+                            {
+                                new Dictionary<string, object>
+                                {
+                                    { "type", "image" },
+                                    { "source", new Dictionary<string, object>
+                                        {
+                                            { "type", "base64" },
+                                            { "media_type", "image/png" },
+                                            { "data", m.ImagePngBase64 }
+                                        }
+                                    }
+                                },
+                                new Dictionary<string, object> { { "type", "text" }, { "text", m.Content ?? "" } }
+                            }
+                        }
+                    });
                 }
                 else
                 {

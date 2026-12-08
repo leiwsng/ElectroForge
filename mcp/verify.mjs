@@ -139,8 +139,21 @@ try {
   const mjcfOut = (await call("export_mjcf", { project: "forge-plus.efproj", output: "forge-plus.xml" })).structuredContent
   assert.equal(mjcfOut.file, "forge-plus.xml")
   assert.equal(mjcfOut.summary.blockCount, 8)
+  const synced = (await call("sync_blocks_to_circuit", { project: "forge-demo.efproj", output: "forge-synced.efproj" })).structuredContent
+  assert.equal(synced.report.solved, true)
+  assert.ok(synced.report.partCount >= 5)
+  assert.ok(synced.report.suppliedWatts > 0.1)
+  assert.ok(synced.report.bom.length >= 4)
   const mjProbe = (await call("probe_mujoco", {})).structuredContent
   assert.equal(typeof mjProbe.available, "boolean")
+  const coupled = (await call("verify_coupled_physics", { project: "forge-demo.efproj" })).structuredContent
+  assert.equal(coupled.ngspiceSolved, true)
+  if (mjProbe.available) {
+    assert.ok(coupled.realtimeCurrentAmps > 1.0)
+    const optMcp = (await call("optimize_blocks_for_requirement", { project: "forge-plus.efproj", output: "forge-opt.efproj", targetSlopeDegrees: 8, minDistanceMeters: 0.05 })).structuredContent
+    assert.equal(optMcp.file, "forge-opt.efproj")
+    assert.ok(optMcp.report.candidates.length >= 1)
+  }
   assert.equal((await call("read_project", { project: "base.efproj" })).structuredContent.parts.length, 3)
   console.log("MCP stdio, ngspice instrument readouts, terminal wiring, registered modules, fan assembly, and workspace boundary: OK")
 } finally {

@@ -323,12 +323,23 @@ namespace ElectroForge.Core
         /// </summary>
         public string ToMjcf(string modelName)
         {
+            return CompilePlan(modelName).MjcfXml;
+        }
+
+        /// <summary>
+        /// Compiles to a MuJoCo MJCF scene plus body/actuator metadata for live 60fps MuJoCoSession driving.
+        /// </summary>
+        public CompiledMachinePlan CompilePlan(string modelName, double slopeDegrees = 0.0)
+        {
             Validate();
             var safeName = string.IsNullOrWhiteSpace(modelName) ? "electroforge_machine" :
                 new string(modelName.Select(c => char.IsLetterOrDigit(c) || c == '_' ? c : '_').ToArray());
             var g = GridMeters;
             var inv = CultureInfo.InvariantCulture;
             Func<double, string> f = v => v.ToString("0.#####", inv);
+            var slopeRad = slopeDegrees * Math.PI / 180.0;
+            var gx = -9.81 * Math.Sin(slopeRad);
+            var gz = -9.81 * Math.Cos(slopeRad);
 
             var structural = Instances.Where(i => !BlockCatalog.Get(i.Type).IsArticulated).ToList();
             var articulated = Instances.Where(i => BlockCatalog.Get(i.Type).IsArticulated).ToList();
@@ -336,9 +347,11 @@ namespace ElectroForge.Core
 
             // Compute vertical clearance so lowest geometry sits slightly above z = 0
             double minZ = 0;
+            double midY = 0;
             if (Instances.Count > 0)
             {
                 minZ = double.MaxValue;
+                midY = Instances.Average(b => (b.Y + EffectiveSize(b)[1] * 0.5) * g);
                 foreach (var b in Instances)
                 {
                     var d = BlockCatalog.Get(b.Type);
@@ -350,13 +363,20 @@ namespace ElectroForge.Core
             }
             var liftZ = -minZ + 0.005;
 
+            var plan = new CompiledMachinePlan
+            {
+                LiftZ = liftZ,
+                Bodies = new List<CompiledBodySpec>(),
+                Actuators = new List<CompiledActuatorSpec>()
+            };
+
             var sb = new StringBuilder();
             sb.AppendLine("<mujoco model=\"" + safeName + "\">");
             sb.AppendLine("  <compiler angle=\"radian\" autolimits=\"true\"/>");
-            sb.AppendLine("  <option timestep=\"0.002\" integrator=\"implicitfast\"/>");
+            sb.AppendLine("  <option timestep=\"0.002\" integrator=\"implicitfast\" gravity=\"" + f(gx) + " 0 " + f(gz) + "\"/>");
             sb.AppendLine("  <default>");
-            sb.AppendLine("    <joint damping=\"0.002\" armature=\"0.0005\"/>");
-            sb.AppendLine("    <geom condim=\"4\" friction=\"0.8 0.02 0.002\" solref=\"0.008 1\" solimp=\"0.95 0.99 0.001\"/>");
+            sb.AppendLine("    <joint damping=\"0.015\" armature=\"0.002\"/>");
+            sb.AppendLine("    <geom condim=\"4\" friction=\"0.8 0.02 0.002\" solref=\"0.01 1\" solimp=\"0.95 0.99 0.001\"/>");
             sb.AppendLine("  </default>");
             sb.AppendLine("  <worldbody>");
             sb.AppendLine("    <light pos=\"0 0 3\" dir=\"0 0 -1\"/>");
@@ -366,13 +386,16 @@ namespace ElectroForge.Core
             var excludes = new List<string>();
             var attachedArticulated = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var geomIndex = 0;
+            var nextDof = 0;
 
             for (var cIdx = 0; cIdx < clusters.Count; cIdx++)
             {
                 var cluster = clusters[cIdx];
                 var bodyName = "chassis_" + cIdx;
+                plan.Bodies.Add(new CompiledBodySpec { BodyName = bodyName, IsCenteredLocal = false, Blocks = cluster.ToList() });
                 sb.AppendLine("    <body name=\"" + bodyName + "\" pos=\"0 0 " + f(liftZ) + "\">");
                 sb.AppendLine("      <freejoint name=\"" + bodyName + "_free\"/>");
+                nextDof += 6;
 
                 foreach (var b in cluster)
                 {
@@ -394,7 +417,7 @@ namespace ElectroForge.Core
                     if (attachedArticulated.Contains(a.Id)) continue;
                     if (!cluster.Any(s => Touches(s, a))) continue;
                     attachedArticulated.Add(a.Id);
-                    EmitArticulatedChild(sb, bodyName, a, g, f, ref geomIndex, actuators, excludes);
+                    EmitArticulatedChild(sb, bodyName, a, g, midY, f, ref geomIndex, ref nextDof, actuators, excludes, plan);
                 }
 
                 sb.AppendLine("    </body>");
@@ -410,8 +433,10 @@ namespace ElectroForge.Core
                 var cy = (a.Y + sz[1] * 0.5) * g;
                 var cz = (a.Z + sz[2] * 0.5) * g + liftZ;
                 var name = d.Type + "_" + (geomIndex++);
+                plan.Bodies.Add(new CompiledBodySpec { BodyName = name, IsCenteredLocal = true, Blocks = new List<BlockInstance> { a } });
                 sb.AppendLine("    <body name=\"" + name + "\" pos=\"" + f(cx) + " " + f(cy) + " " + f(cz) + "\">");
                 sb.AppendLine("      <freejoint name=\"" + name + "_free\"/>");
+                nextDof += 6;
                 EmitArticulatedGeom(sb, name, a, d, g, f);
                 sb.AppendLine("    </body>");
             }
@@ -430,11 +455,12 @@ namespace ElectroForge.Core
                 sb.AppendLine("  </actuator>");
             }
             sb.AppendLine("</mujoco>");
-            return sb.ToString();
+            plan.MjcfXml = sb.ToString();
+            return plan;
         }
 
-        private static void EmitArticulatedChild(StringBuilder sb, string parentBody, BlockInstance a, double g,
-            Func<double, string> f, ref int geomIndex, List<string> actuators, List<string> excludes)
+        private static void EmitArticulatedChild(StringBuilder sb, string parentBody, BlockInstance a, double g, double midY,
+            Func<double, string> f, ref int geomIndex, ref int nextDof, List<string> actuators, List<string> excludes, CompiledMachinePlan plan)
         {
             var d = BlockCatalog.Get(a.Type);
             var sz = EffectiveSize(a);
@@ -443,18 +469,24 @@ namespace ElectroForge.Core
             var cz = (a.Z + sz[2] * 0.5) * g;
             var name = d.Type + "_" + (geomIndex++);
             var axis = BlockOrientation.RotateVector(a.Orient, d.AxisX, d.AxisY, d.AxisZ);
+            var side = cy > midY + 1e-4 ? "left" : (cy < midY - 1e-4 ? "right" : "center");
+            var dofIdx = nextDof++;
+
+            plan.Bodies.Add(new CompiledBodySpec { BodyName = name, IsCenteredLocal = true, Blocks = new List<BlockInstance> { a } });
 
             sb.AppendLine("      <body name=\"" + name + "\" pos=\"" + f(cx) + " " + f(cy) + " " + f(cz) + "\">");
             if (d.Kind == "linear")
             {
                 sb.AppendLine("        <joint name=\"" + name + "_slide\" type=\"slide\" axis=\"" +
                     axis[0] + " " + axis[1] + " " + axis[2] + "\" range=\"0 0.06\"/>");
+                plan.Actuators.Add(new CompiledActuatorSpec { Index = actuators.Count, DofIndex = dofIdx, BlockId = a.Id, BlockType = a.Type, Name = name + "_motor", Kind = "linear", Side = side, MaxCtrl = 1.0 });
                 actuators.Add("<motor name=\"" + name + "_motor\" joint=\"" + name + "_slide\" gear=\"50\" ctrlrange=\"-1 1\"/>");
             }
             else if (d.Kind == "hinge")
             {
                 sb.AppendLine("        <joint name=\"" + name + "_hinge\" type=\"hinge\" axis=\"" +
                     axis[0] + " " + axis[1] + " " + axis[2] + "\" range=\"-1.5708 1.5708\"/>");
+                plan.Actuators.Add(new CompiledActuatorSpec { Index = actuators.Count, DofIndex = dofIdx, BlockId = a.Id, BlockType = a.Type, Name = name + "_servo", Kind = "hinge", Side = side, MaxCtrl = 1.5708 });
                 actuators.Add("<position name=\"" + name + "_servo\" joint=\"" + name + "_hinge\" kp=\"12\" ctrlrange=\"-1.5708 1.5708\"/>");
             }
             else
@@ -463,8 +495,10 @@ namespace ElectroForge.Core
                     axis[0] + " " + axis[1] + " " + axis[2] + "\"/>");
                 if (d.Actuated)
                 {
-                    actuators.Add("<motor name=\"" + name + "_motor\" joint=\"" + name + "_axle\" gear=\"" +
-                        f(d.GearRatio) + "\" ctrlrange=\"-0.12 0.12\"/>");
+                    var maxNm = d.Type.Equals("wheel_90", StringComparison.OrdinalIgnoreCase) ? 0.35 : 0.08;
+                    plan.Actuators.Add(new CompiledActuatorSpec { Index = actuators.Count, DofIndex = dofIdx, BlockId = a.Id, BlockType = a.Type, Name = name + "_motor", Kind = "wheel", Side = side, MaxCtrl = maxNm });
+                    actuators.Add("<motor name=\"" + name + "_motor\" joint=\"" + name + "_axle\" gear=\"1\" ctrlrange=\"" +
+                        f(-maxNm) + " " + f(maxNm) + "\"/>");
                 }
             }
             EmitArticulatedGeom(sb, name, a, d, g, f);
@@ -664,6 +698,33 @@ namespace ElectroForge.Core
             }
             return 0;
         }
+    }
+
+    public sealed class CompiledMachinePlan
+    {
+        public string MjcfXml { get; set; }
+        public double LiftZ { get; set; }
+        public List<CompiledBodySpec> Bodies { get; set; }
+        public List<CompiledActuatorSpec> Actuators { get; set; }
+    }
+
+    public sealed class CompiledBodySpec
+    {
+        public string BodyName { get; set; }
+        public bool IsCenteredLocal { get; set; }
+        public List<BlockInstance> Blocks { get; set; }
+    }
+
+    public sealed class CompiledActuatorSpec
+    {
+        public int Index { get; set; }
+        public int DofIndex { get; set; }
+        public string BlockId { get; set; }
+        public string BlockType { get; set; }
+        public string Name { get; set; }
+        public string Kind { get; set; }
+        public string Side { get; set; }
+        public double MaxCtrl { get; set; }
     }
 
     public sealed class BlockDefinition

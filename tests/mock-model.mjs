@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { once } from "node:events"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { createServer } from "node:http"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
@@ -169,5 +169,52 @@ for (const provider of ["openai", "gemini", "claude"]) {
     aiServer.close()
   }
 }
+
+// Phase 3 Milestone 3.5: verify multimodal PNG visual self-review across OpenAI, Gemini, and Claude
+const demoForVisual = join(tmpDir, "visual-demo.efproj")
+const tinyPng = join(tmpDir, "view.png")
+await run(cliExe, ["blocks-demo", demoForVisual], { env: { ...process.env, ELECTROFORGE_NGSPICE: solver }, windowsHide: true })
+writeFileSync(tinyPng, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"))
+
+for (const provider of ["openai", "gemini", "claude"]) {
+  const visServer = createServer(async (req, res) => {
+    try {
+      let raw = ""
+      for await (const chunk of req) raw += chunk
+      const parsed = JSON.parse(raw)
+      if (provider === "openai") {
+        const parts = parsed.messages[1].content
+        assert.ok(parts.some(p => p.type === "image_url" && p.image_url.url.startsWith("data:image/png;base64,")))
+      } else if (provider === "gemini") {
+        const parts = parsed.contents[0].parts
+        assert.ok(parts.some(p => p.inlineData?.mimeType === "image/png" && p.inlineData?.data?.length > 10))
+      } else {
+        const parts = parsed.messages[0].content
+        assert.ok(parts.some(p => p.type === "image" && p.source?.media_type === "image/png" && p.source?.data?.length > 10))
+      }
+      const reviewText = `已通过 ${provider} 结合截图与实测数据完成审查：左右轮对称，建议前部增加万向轮防前倾。`
+      res.setHeader("Content-Type", "application/json")
+      if (provider === "openai") res.end(JSON.stringify({ choices: [{ message: { content: reviewText } }] }))
+      else if (provider === "gemini") res.end(JSON.stringify({ candidates: [{ content: { role: "model", parts: [{ text: reviewText }] } }] }))
+      else res.end(JSON.stringify({ content: [{ type: "text", text: reviewText }] }))
+    } catch (err) {
+      res.writeHead(400).end(String(err))
+    }
+  })
+  visServer.listen(0, "127.0.0.1")
+  await once(visServer, "listening")
+  try {
+    const { stdout: visOut } = await run(cliExe, [
+      "ai-visual-review", demoForVisual, tinyPng, provider,
+      `http://127.0.0.1:${visServer.address().port}/mock`, `mock-${provider}-vision`,
+    ], { env: { ...process.env, ELECTROFORGE_NGSPICE: solver }, encoding: "utf8", timeout: 20000, windowsHide: true })
+    const visRes = JSON.parse(visOut)
+    assert.equal(visRes.provider, provider)
+    assert.match(visRes.review, /万向轮/)
+  } finally {
+    visServer.close()
+  }
+}
+
 rmSync(tmpDir, { recursive: true, force: true })
-console.log("Forge3D native tool-calling adapters (openai, gemini, claude): OK")
+console.log("Forge3D native tool-calling + multimodal visual self-review (openai, gemini, claude): OK")

@@ -11,6 +11,7 @@ using System.Windows.Forms;
 using System.Windows.Forms.Integration;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Media.Media3D;
 using ElectroForge.Core;
 using HelixToolkit.Wpf;
@@ -79,9 +80,33 @@ namespace ElectroForge.Desktop
 
         private readonly UiButton mirrorBtn;
         private readonly UiButton modeBtn;
+        private readonly UiButton wireBtn;
         private readonly UiButton undoBtn;
         private readonly UiButton redoBtn;
         private readonly UiButton mujocoBtn;
+        private readonly UiButton syncBtn;
+        private readonly Panel runControlBar = new Panel
+        {
+            Dock = DockStyle.Top,
+            Height = 40,
+            Visible = false,
+            BackColor = System.Drawing.Color.FromArgb(232, 242, 252),
+            Padding = new Padding(8, 5, 8, 5)
+        };
+        private readonly TrackBar throttleSlider = new TrackBar { Minimum = -100, Maximum = 100, Value = 60, Width = 120, TickStyle = TickStyle.None };
+        private readonly TrackBar steerSlider = new TrackBar { Minimum = -100, Maximum = 100, Value = 0, Width = 100, TickStyle = TickStyle.None };
+        private readonly CheckBox powerSwitch = new CheckBox { Text = "主电源通电 (Space)", Checked = true, AutoSize = true };
+        private readonly System.Windows.Forms.Timer liveTimer = new System.Windows.Forms.Timer { Interval = 16 };
+        private MuJoCoSession liveSession;
+        private bool runMode = false;
+        private bool replayMode = false;
+        private int replayIndex = 0;
+        private readonly List<QuaternionRotation3D> bodyQuats = new List<QuaternionRotation3D>();
+        private readonly List<TranslateTransform3D> bodyTranslates = new List<TranslateTransform3D>();
+        private bool wireMode = false;
+        private string wireStartBlockId;
+        private string wireStartTerminal;
+        private Dictionary<string, double> wireCurrents = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
         private readonly UiPicker aiProviderPicker = Workspace.Picker("openai", "gemini", "claude");
         private readonly UiTextBox aiEndpointBox = new UiTextBox { AccessibleName = "AI 端点" };
         private readonly UiTextBox aiModelBox = new UiTextBox { AccessibleName = "AI 模型" };
@@ -121,6 +146,7 @@ namespace ElectroForge.Desktop
         private string activeCategory = "全部";
 
         internal event Action<BlockAssembly> BlocksChanged;
+        internal event Action<BlockAssembly> SyncSchematicRequested;
         internal event Action SwitchToLegacyRequested;
 
         public Forge3DView()
@@ -159,10 +185,13 @@ namespace ElectroForge.Desktop
             var pitchBtn = Workspace.Button("俯仰旋转 (F)", "rotate", delegate { RotatePitch(); });
             mirrorBtn = Workspace.Button("镜像: 关 (M)", "cube", delegate { ToggleMirror(); });
             modeBtn = Workspace.Button("模式: 放置", "plus", delegate { ToggleDeleteMode(); });
+            wireBtn = Workspace.Button("接线 (W)", "wire", delegate { ToggleWireMode(); });
             undoBtn = Workspace.Button("撤销", "undo", delegate { Undo(); });
             redoBtn = Workspace.Button("重做", "redo", delegate { Redo(); });
+            syncBtn = Workspace.Button("同步原理图 & 测电流", "play", delegate { SyncAndSolveElectrical(); });
+            var bomBtn = Workspace.Button("导出 BOM…", "export", delegate { ExportBom(); });
             var exportBtn = Workspace.Button("导出 MJCF…", "export", delegate { ExportMjcf(); });
-            mujocoBtn = Workspace.Button("运行 MuJoCo", "play", delegate { RunMuJoCoStep(); });
+            mujocoBtn = Workspace.Button("运行物理 (MuJoCo)", "play", delegate { ToggleRunMode(); }, true);
 
             aiRunBtn = Workspace.Button("AI 生成草稿", "play", delegate { RunAiBuild(); }, true);
             aiApplyBtn = Workspace.Button("应用草稿", "check", delegate { ApplyAiDraft(); });
@@ -176,9 +205,10 @@ namespace ElectroForge.Desktop
             statusLabel.Text = "左键贴面放置 · 右键拖动旋转视角 · R/F 旋转积木 · M 对称镜像 · Alt+左键快速删除";
             topBar.Controls.AddRange(new Control[]
             {
-                legacyBtn, demoBtn, clearBtn, yawBtn, pitchBtn, mirrorBtn, modeBtn, undoBtn, redoBtn, exportBtn, mujocoBtn, statusLabel
+                legacyBtn, demoBtn, clearBtn, yawBtn, pitchBtn, mirrorBtn, modeBtn, wireBtn, undoBtn, redoBtn, syncBtn, bomBtn, exportBtn, mujocoBtn, statusLabel
             });
 
+            BuildRunControlBar();
             BuildSidePanel();
             BuildPalette();
 
@@ -186,14 +216,54 @@ namespace ElectroForge.Desktop
             Controls.Add(host);
             Controls.Add(sidePanel);
             Controls.Add(palette);
+            Controls.Add(runControlBar);
             Controls.Add(topBar);
+
+            liveTimer.Tick += delegate { OnLiveTick(); };
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                liveTimer.Stop();
+                if (liveSession != null) { liveSession.Dispose(); liveSession = null; }
+            }
+            base.Dispose(disposing);
+        }
+
+        private void BuildRunControlBar()
+        {
+            var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, AutoSize = false };
+            flow.Controls.Add(new Label { Text = "油门 (W/S):", AutoSize = true, Font = Theme.Small, Padding = new Padding(0, 6, 2, 0) });
+            flow.Controls.Add(throttleSlider);
+            flow.Controls.Add(new Label { Text = "差速转向 (A/D):", AutoSize = true, Font = Theme.Small, Padding = new Padding(8, 6, 2, 0) });
+            flow.Controls.Add(steerSlider);
+            powerSwitch.Margin = new Padding(10, 5, 8, 0);
+            flow.Controls.Add(powerSwitch);
+            flow.Controls.Add(Workspace.Button("重置位姿", "undo", delegate { ResetRunPose(); }));
+            flow.Controls.Add(Workspace.Button("回放录制", "play", delegate { StartReplay(); }));
+            flow.Controls.Add(Workspace.Button("ngspice 校核", "check", delegate { CrossCheckWithNgspice(); }));
+            runControlBar.Controls.Add(flow);
         }
 
         protected override bool ProcessCmdKey(ref System.Windows.Forms.Message msg, Keys keyData)
         {
+            if (runMode)
+            {
+                if (keyData == Keys.W || keyData == Keys.Up) { throttleSlider.Value = Math.Min(100, throttleSlider.Value + 20); return true; }
+                if (keyData == Keys.S || keyData == Keys.Down) { throttleSlider.Value = Math.Max(-100, throttleSlider.Value - 20); return true; }
+                if (keyData == Keys.A || keyData == Keys.Left) { steerSlider.Value = Math.Max(-100, steerSlider.Value - 25); return true; }
+                if (keyData == Keys.D || keyData == Keys.Right) { steerSlider.Value = Math.Min(100, steerSlider.Value + 25); return true; }
+                if (keyData == Keys.Space) { powerSwitch.Checked = !powerSwitch.Checked; return true; }
+                if (keyData == Keys.Escape) { ToggleRunMode(); return true; }
+                return base.ProcessCmdKey(ref msg, keyData);
+            }
             if (keyData == Keys.R) { RotateYaw(); return true; }
             if (keyData == Keys.F) { RotatePitch(); return true; }
             if (keyData == Keys.M) { ToggleMirror(); return true; }
+            if (keyData == Keys.W) { ToggleWireMode(); return true; }
+            if (keyData == Keys.Escape && wireMode) { wireStartBlockId = wireStartTerminal = null; ToggleWireMode(); return true; }
             if (keyData == Keys.Delete || keyData == Keys.X) { ToggleDeleteMode(); return true; }
             if (keyData == (Keys.Control | Keys.Z)) { Undo(); return true; }
             if (keyData == (Keys.Control | Keys.Y)) { Redo(); return true; }
@@ -234,7 +304,14 @@ namespace ElectroForge.Desktop
             aiGoalBox.Dock = DockStyle.Fill; aiPanel.Controls.Add(aiGoalBox);
             var aiBtns = Workspace.Toolbar();
             aiBtns.AutoSize = true;
-            aiBtns.Controls.AddRange(new Control[] { aiRunBtn, aiApplyBtn, aiDiscardBtn });
+            aiBtns.Controls.AddRange(new Control[]
+            {
+                aiRunBtn,
+                Workspace.Button("看图自查", "cube", delegate { RunAiVisualReview(); }),
+                Workspace.Button("需求自动优化", "play", delegate { RunRequirementOptimization(); }),
+                aiApplyBtn,
+                aiDiscardBtn
+            });
             aiPanel.Controls.Add(aiBtns);
 
             sidePanel.Controls.Add(aiLogLabel);
@@ -378,41 +455,369 @@ namespace ElectroForge.Desktop
         private void ToggleDeleteMode()
         {
             deleteMode = !deleteMode;
+            if (deleteMode) { wireMode = false; wireBtn.Text = "接线 (W)"; wireStartBlockId = wireStartTerminal = null; }
             modeBtn.Text = deleteMode ? "模式: 删除" : "模式: 放置";
             if (deleteMode) ClearGhost();
         }
 
-        private async void RunMuJoCoStep()
+        private void ToggleWireMode()
         {
-            if (assembly.Instances.Count == 0)
+            wireMode = !wireMode;
+            wireStartBlockId = wireStartTerminal = null;
+            if (wireMode)
             {
-                System.Windows.Forms.MessageBox.Show(this, "请先搭建积木或载入示例小车。", "MuJoCo 物理运行");
+                deleteMode = false;
+                modeBtn.Text = "模式: 放置";
+                ClearGhost();
+                wireBtn.Text = "接线: 开 (W)";
+                statusLabel.Text = "三维接线模式：左键点击任意电气/电机积木选择起点端子，再点击目标积木完成连线（Esc 退出）";
+            }
+            else
+            {
+                wireBtn.Text = "接线 (W)";
+                statusLabel.Text = "已退出接线模式 · 左键贴面放置积木";
+            }
+        }
+
+        private void HandleWireClick(BlockInstance hitBlock)
+        {
+            var def = BlockCatalog.Get(hitBlock.Type);
+            if (def.Terminals == null || def.Terminals.Length == 0)
+            {
+                statusLabel.Text = def.Name + " 为纯结构件，没有电气端子。";
                 return;
             }
-            mujocoBtn.Enabled = false;
-            statusLabel.Text = "正在调用 MuJoCo (mujoco.dll) 求解 1.0 s 多体动力学…";
+            var menu = new ContextMenuStrip();
+            foreach (var term in def.Terminals)
+            {
+                var t = term;
+                menu.Items.Add(def.Name + "  [" + t + "]", null, delegate
+                {
+                    if (wireStartBlockId == null)
+                    {
+                        wireStartBlockId = hitBlock.Id;
+                        wireStartTerminal = t;
+                        statusLabel.Text = "接线起点：" + def.Name + " [" + t + "] · 请点击目标积木选择终点端子";
+                    }
+                    else
+                    {
+                        try
+                        {
+                            PushUndo();
+                            assembly.Wire(wireStartBlockId, wireStartTerminal, hitBlock.Id, t);
+                            wireStartBlockId = wireStartTerminal = null;
+                            CommitAndRefresh(false);
+                            statusLabel.Text = "已连接三维导线至 " + def.Name + " [" + t + "] · 点击「同步原理图 & 测电流」可实时着色电流";
+                        }
+                        catch (Exception ex)
+                        {
+                            wireStartBlockId = wireStartTerminal = null;
+                            statusLabel.Text = "接线失败：" + ex.Message;
+                        }
+                    }
+                });
+            }
+            menu.Show(System.Windows.Forms.Cursor.Position);
+        }
+
+        private async void SyncAndSolveElectrical()
+        {
+            if (assembly.Instances.Count == 0) return;
+            syncBtn.Enabled = false;
+            statusLabel.Text = "正在同步到二维原理图并调用真实 ngspice 计算三维导线电流…";
             try
             {
-                var xml = assembly.ToMjcf(projectName);
-                var result = await Task.Run(() => MuJoCoRuntime.StepMjcf(xml, 1.0));
-                if (!result.Available)
+                if (SyncSchematicRequested != null) SyncSchematicRequested(assembly.Copy());
+                var snapshot = assembly.Copy();
+                var report = await Task.Run(() => BlockCircuitSync.SolveElectrical(snapshot, new SpiceSolver(SpiceSolver.Find())));
+                if (report.Solved)
                 {
-                    statusLabel.Text = "MuJoCo 未安装 · 需放入 third_party\\mujoco\\bin\\mujoco.dll";
-                    System.Windows.Forms.MessageBox.Show(this, result.Error, "MuJoCo 未就绪");
-                }
-                else if (!result.ModelLoaded)
-                {
-                    statusLabel.Text = "MuJoCo 加载 MJCF 失败：" + result.Error;
+                    wireCurrents = report.WireCurrentsAmps ?? new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+                    RebuildScene(false);
+                    var maxI = wireCurrents.Count == 0 ? 0 : wireCurrents.Values.Max();
+                    statusLabel.Text = "同步与真实 ngspice 求解完成：" + report.PartCount + " 元件 / " + report.NetCount +
+                        " 网络 · 供电 " + report.SuppliedWatts.ToString("0.00", CultureInfo.InvariantCulture) +
+                        " W · 最大导线电流 " + maxI.ToString("0.000", CultureInfo.InvariantCulture) + " A（三维导线已按电流着色）";
                 }
                 else
                 {
-                    statusLabel.Text = "MuJoCo " + result.VersionString + " 实测通过：" +
-                        result.StepsExecuted + " 步（" + result.SimulatedSeconds.ToString("0.00", CultureInfo.InvariantCulture) +
-                        " s），耗时 " + result.ElapsedMilliseconds + " ms";
+                    statusLabel.Text = "已同步原理图，但 ngspice 未求解：" + report.Error;
                 }
             }
-            catch (Exception ex) { statusLabel.Text = "MuJoCo 运行异常：" + ex.Message; }
-            finally { mujocoBtn.Enabled = true; }
+            catch (Exception ex) { statusLabel.Text = "同步求解失败：" + ex.Message; }
+            finally { syncBtn.Enabled = true; }
+        }
+
+        private void ExportBom()
+        {
+            if (assembly.Instances.Count == 0)
+            {
+                System.Windows.Forms.MessageBox.Show(this, "当前没有积木可导出 BOM。", "导出 BOM");
+                return;
+            }
+            using (var dlg = new SaveFileDialog
+            {
+                Title = "导出 Forge3D 物料清单 (BOM)",
+                Filter = "Markdown (*.md)|*.md",
+                FileName = "forge3d_bom.md"
+            })
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                File.WriteAllText(dlg.FileName, BlockCircuitSync.BuildBomMarkdown(assembly, projectName), new UTF8Encoding(true));
+                statusLabel.Text = "已导出 BOM：" + Path.GetFileName(dlg.FileName);
+            }
+        }
+
+        private void ToggleRunMode()
+        {
+            if (runMode)
+            {
+                liveTimer.Stop();
+                runMode = false;
+                replayMode = false;
+                if (liveSession != null) { liveSession.Dispose(); liveSession = null; }
+                runControlBar.Visible = false;
+                palette.Visible = true;
+                mujocoBtn.Text = "运行物理 (MuJoCo)";
+                RebuildScene(false);
+                statusLabel.Text = "已返回构建模式 · 左键贴面放置积木";
+                return;
+            }
+
+            if (assembly.Instances.Count == 0)
+            {
+                System.Windows.Forms.MessageBox.Show(this, "请先搭建积木或载入示例小车。", "MuJoCo 实时运行");
+                return;
+            }
+            try
+            {
+                var plan = assembly.CompilePlan(projectName);
+                liveSession = MuJoCoRuntime.CreateSession(plan);
+                BuildLiveScene(plan);
+                runMode = true;
+                replayMode = false;
+                palette.Visible = false;
+                runControlBar.Visible = true;
+                mujocoBtn.Text = "返回构建 (Esc)";
+                liveSession.SetControls(throttleSlider.Value / 100.0, steerSlider.Value / 100.0, powerSwitch.Checked);
+                ApplyLiveFrame(liveSession.CaptureFrame());
+                liveTimer.Start();
+                statusLabel.Text = "MuJoCo " + liveSession.VersionString + " 实时运行中 · W/S 油门 · A/D 转向 · Space 电源 · Esc 返回构建";
+            }
+            catch (Exception ex)
+            {
+                if (liveSession != null) { liveSession.Dispose(); liveSession = null; }
+                System.Windows.Forms.MessageBox.Show(this, ex.Message, "MuJoCo 实时运行失败");
+            }
+        }
+
+        private void BuildLiveScene(CompiledMachinePlan plan)
+        {
+            viewport.Children.Clear();
+            visualToBlock.Clear();
+            bodyQuats.Clear();
+            bodyTranslates.Clear();
+            ghostVisual = null;
+            hasGhost = false;
+
+            viewport.Children.Add(new DefaultLights());
+            var g = assembly.GridMeters;
+            viewport.Children.Add(new BoxVisual3D
+            {
+                Center = new Point3D(0, 0, -0.01),
+                Length = 6.0, Width = 6.0, Height = 0.02,
+                Fill = new SolidColorBrush(Color.FromRgb(218, 226, 236))
+            });
+            viewport.Children.Add(new GridLinesVisual3D
+            {
+                Center = new Point3D(0, 0, 0.0005),
+                Length = 6.0, Width = 6.0,
+                MinorDistance = 0.1, MajorDistance = 0.5, Thickness = 0.002,
+                Fill = new SolidColorBrush(Color.FromRgb(148, 163, 184))
+            });
+
+            foreach (var bodySpec in plan.Bodies)
+            {
+                var group = new ModelVisual3D();
+                var qRot = new QuaternionRotation3D(new Quaternion(0, 0, 0, 1));
+                var trans = new TranslateTransform3D(0, 0, 0);
+                var xform = new Transform3DGroup();
+                xform.Children.Add(new RotateTransform3D(qRot));
+                xform.Children.Add(trans);
+                group.Transform = xform;
+
+                foreach (var b in bodySpec.Blocks)
+                {
+                    if (bodySpec.IsCenteredLocal)
+                        group.Children.Add(CreateCenteredBlockVisual(b));
+                    else
+                        group.Children.Add(CreateBlockVisual(b, false, false));
+                }
+
+                bodyQuats.Add(qRot);
+                bodyTranslates.Add(trans);
+                viewport.Children.Add(group);
+            }
+        }
+
+        private Visual3D CreateCenteredBlockVisual(BlockInstance b)
+        {
+            var d = BlockCatalog.Get(b.Type);
+            var g = assembly.GridMeters;
+            var sz = BlockAssembly.EffectiveSize(b);
+            var brush = new SolidColorBrush(ParseRgba(d.Rgba));
+            if (d.Kind == "wheel" || d.Kind == "caster")
+            {
+                var axis = BlockOrientation.RotateVector(b.Orient, d.AxisX, d.AxisY, d.AxisZ);
+                var halfW = d.WidthMeters * 0.5;
+                return new PipeVisual3D
+                {
+                    Point1 = new Point3D(-axis[0] * halfW, -axis[1] * halfW, -axis[2] * halfW),
+                    Point2 = new Point3D(axis[0] * halfW, axis[1] * halfW, axis[2] * halfW),
+                    Diameter = d.RadiusMeters * 2,
+                    InnerDiameter = 0,
+                    Fill = brush
+                };
+            }
+            return new BoxVisual3D
+            {
+                Center = new Point3D(0, 0, 0),
+                Length = Math.Max(0.005, sz[0] * g - 0.0008),
+                Width = Math.Max(0.005, sz[1] * g - 0.0008),
+                Height = Math.Max(0.005, sz[2] * g - 0.0008),
+                Fill = brush
+            };
+        }
+
+        private void OnLiveTick()
+        {
+            if (!runMode || liveSession == null) { liveTimer.Stop(); return; }
+            try
+            {
+                if (replayMode)
+                {
+                    if (replayIndex >= liveSession.RecordedFrames.Count)
+                    {
+                        replayMode = false;
+                        liveTimer.Stop();
+                        statusLabel.Text = "录制回放完成（共 " + liveSession.RecordedFrames.Count + " 帧）";
+                        return;
+                    }
+                    ApplyLiveFrame(liveSession.RecordedFrames[replayIndex++]);
+                    return;
+                }
+
+                var frame = liveSession.StepCoupled(assembly, throttleSlider.Value / 100.0, steerSlider.Value / 100.0, powerSwitch.Checked, 8, true);
+                ApplyLiveFrame(frame);
+                var p0 = frame.Poses.Length > 0 ? frame.Poses[0] : new BodyPose();
+                var inv = CultureInfo.InvariantCulture;
+                statusLabel.Text = "MuJoCo " + liveSession.VersionString + " 机电耦合 · t=" + frame.TimeSeconds.ToString("0.00", inv) +
+                    "s · X=" + p0.X.ToString("0.00", inv) + "m · 母线 " + frame.BusVolts.ToString("0.00", inv) +
+                    "V · 电流 " + frame.TotalCurrentAmps.ToString("0.00", inv) + "A · 轮速 " +
+                    frame.MeanWheelRadPerSec.ToString("0.0", inv) + " rad/s · 录制 " + liveSession.RecordedFrames.Count + " 帧";
+            }
+            catch (Exception ex)
+            {
+                liveTimer.Stop();
+                statusLabel.Text = "物理步进异常：" + ex.Message;
+            }
+        }
+
+        private void ApplyLiveFrame(SimFrame frame)
+        {
+            if (frame == null || frame.Poses == null) return;
+            var count = Math.Min(frame.Poses.Length, bodyQuats.Count);
+            for (var i = 0; i < count; i++)
+            {
+                var p = frame.Poses[i];
+                // MuJoCo quaternion is (w, x, y, z); WPF Quaternion constructor is (x, y, z, w)
+                bodyQuats[i].Quaternion = new Quaternion(p.Qx, p.Qy, p.Qz, p.Qw);
+                bodyTranslates[i].OffsetX = p.X;
+                bodyTranslates[i].OffsetY = p.Y;
+                bodyTranslates[i].OffsetZ = p.Z;
+            }
+        }
+
+        private void ResetRunPose()
+        {
+            if (liveSession == null) return;
+            replayMode = false;
+            liveSession.Reset();
+            ApplyLiveFrame(liveSession.CaptureFrame());
+            if (!liveTimer.Enabled) liveTimer.Start();
+        }
+
+        private void StartReplay()
+        {
+            if (liveSession == null || liveSession.RecordedFrames.Count == 0) return;
+            replayMode = true;
+            replayIndex = 0;
+            if (!liveTimer.Enabled) liveTimer.Start();
+        }
+
+        private async void CrossCheckWithNgspice()
+        {
+            try
+            {
+                var snap = assembly.Copy();
+                var report = await Task.Run(() => MuJoCoSession.VerifyWithNgspice(snap, new SpiceSolver(SpiceSolver.Find())));
+                var inv = CultureInfo.InvariantCulture;
+                var msg = report.NgspiceSolved
+                    ? "实时耦合电流：" + report.RealtimeCurrentAmps.ToString("0.000", inv) + " A（母线 " + report.RealtimeBusVolts.ToString("0.00", inv) + " V）\n" +
+                      "ngspice 静态电流：" + report.NgspiceBatteryCurrentAmps.ToString("0.000", inv) + " A（供电 " + report.NgspiceSuppliedWatts.ToString("0.00", inv) + " W）\n" +
+                      "相对偏差：" + (report.RelativeCurrentDiff * 100.0).ToString("0.0", inv) + "%\n\n" + report.ModelScopeNote
+                    : "ngspice 校核失败：" + report.Error;
+                System.Windows.Forms.MessageBox.Show(this, msg, "ngspice 机电耦合校核");
+            }
+            catch (Exception ex) { System.Windows.Forms.MessageBox.Show(this, ex.Message, "ngspice 校核异常"); }
+        }
+
+        private byte[] CaptureViewportPng()
+        {
+            var w = Math.Max(320, (int)Math.Round(viewport.ActualWidth));
+            var h = Math.Max(240, (int)Math.Round(viewport.ActualHeight));
+            var rtb = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+            rtb.Render(viewport);
+            var enc = new PngBitmapEncoder();
+            enc.Frames.Add(BitmapFrame.Create(rtb));
+            using (var ms = new MemoryStream()) { enc.Save(ms); return ms.ToArray(); }
+        }
+
+        private async void RunAiVisualReview()
+        {
+            if (assembly.Instances.Count == 0) { aiLogLabel.Text = "请先搭建积木再执行看图自查。"; return; }
+            aiRunBtn.Enabled = false;
+            aiLogLabel.Text = "正在截取三维视口并发送给 AI 多模态审查…";
+            try
+            {
+                var png = CaptureViewportPng();
+                var providerName = (aiProviderPicker.SelectedItem as string) ?? "openai";
+                var provider = ModelProviderFactory.Create(providerName, aiEndpointBox.Text, aiModelBox.Text.Trim(), aiKeyBox.Text, 1024);
+                var snap = assembly.Copy();
+                var res = await Task.Run(() => BlockAgent.VisualSelfReview(snap, png, provider, new SpiceSolver(SpiceSolver.Find())));
+                aiLogLabel.Text = "[" + res.Provider + " 看图自查]\n" + res.Review;
+            }
+            catch (Exception ex) { aiLogLabel.Text = "看图自查失败：" + ex.Message; }
+            finally { aiRunBtn.Enabled = true; }
+        }
+
+        private async void RunRequirementOptimization()
+        {
+            if (assembly.Instances.Count == 0) { aiLogLabel.Text = "请先搭建积木或载入示例小车。"; return; }
+            aiRunBtn.Enabled = false;
+            aiLogLabel.Text = "正在运行真实 MuJoCo 4.1.0 + ngspice 需求驱动自动迭代优化（10° 爬坡）…";
+            try
+            {
+                var snap = assembly.Copy();
+                var req = MachineRequirement.DefaultClimb();
+                var rep = await Task.Run(() => BlockAgent.OptimizeForRequirement(snap, req, new SpiceSolver(SpiceSolver.Find())));
+                pendingAiDraft = rep.BestDraft;
+                ShowAiDraftGhost(pendingAiDraft);
+                aiApplyBtn.Enabled = aiDiscardBtn.Enabled = pendingAiDraft != null;
+                aiLogLabel.Text = rep.Summary + "\n已评估 " + rep.Candidates.Count + " 组候选，点击「应用草稿」采纳最优方案。";
+            }
+            catch (Exception ex) { aiLogLabel.Text = "自动优化失败：" + ex.Message; }
+            finally { aiRunBtn.Enabled = true; }
         }
 
         private async void RunAiBuild()
@@ -546,11 +951,19 @@ namespace ElectroForge.Desktop
                     var p1 = BlockCenter(from);
                     var p2 = BlockCenter(to);
                     var mid = new Point3D((p1.X + p2.X) * 0.5, (p1.Y + p2.Y) * 0.5, Math.Max(p1.Z, p2.Z) + g * 0.8);
+                    double amps = 0;
+                    var hasI = wireCurrents != null && wireCurrents.TryGetValue(w.Id, out amps);
+                    var wireColor = hasI
+                        ? (amps < 1e-4 ? Color.FromRgb(148, 163, 184)
+                            : amps < 0.2 ? Color.FromRgb(37, 99, 235)
+                            : amps < 1.0 ? Color.FromRgb(234, 88, 12)
+                            : Color.FromRgb(220, 38, 38))
+                        : (w.FromTerminal == "-" || w.ToTerminal == "-" || w.FromTerminal == "M-" || w.ToTerminal == "M-"
+                            ? Color.FromRgb(55, 65, 81) : Color.FromRgb(220, 38, 38));
                     viewport.Children.Add(new LinesVisual3D
                     {
-                        Color = w.FromTerminal == "-" || w.ToTerminal == "-" || w.FromTerminal == "M-" || w.ToTerminal == "M-"
-                            ? Color.FromRgb(55, 65, 81) : Color.FromRgb(220, 38, 38),
-                        Thickness = 2.5,
+                        Color = wireColor,
+                        Thickness = hasI && amps >= 0.2 ? 3.5 : 2.5,
                         Points = new Point3DCollection { p1, mid, p2 }
                     });
                 }
@@ -648,7 +1061,7 @@ namespace ElectroForge.Desktop
 
         private void OnViewportMouseMove(object sender, System.Windows.Input.MouseEventArgs e)
         {
-            if (deleteMode || Keyboard.Modifiers == System.Windows.Input.ModifierKeys.Alt)
+            if (runMode || wireMode || deleteMode || Keyboard.Modifiers == System.Windows.Input.ModifierKeys.Alt)
             {
                 ClearGhost();
                 return;
@@ -663,7 +1076,19 @@ namespace ElectroForge.Desktop
 
         private void OnViewportLeftDown(object sender, MouseButtonEventArgs e)
         {
+            if (runMode) return;
             var pos = e.GetPosition(viewport.Viewport);
+            if (wireMode)
+            {
+                BlockInstance hitWireBlock;
+                Point3D hitWirePt;
+                if (TryHitBlock(pos, out hitWireBlock, out hitWirePt))
+                {
+                    HandleWireClick(hitWireBlock);
+                    e.Handled = true;
+                }
+                return;
+            }
             var isDelete = deleteMode || Keyboard.Modifiers == System.Windows.Input.ModifierKeys.Alt;
 
             if (isDelete)

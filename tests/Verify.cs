@@ -1097,15 +1097,83 @@ internal static class Verify
             Near(reloaded.Blocks.TotalMassKg(), 0.428, 1e-6, "Reloaded Forge3D mass (kg)");
         }
         finally { if (File.Exists(tmp)) File.Delete(tmp); }
-        // Drive requirement engineering estimate & non-crashing MuJoCo probe
+        // Drive requirement engineering estimate & real ngspice 3D->2D circuit sync
         var est = BlockAgent.EstimateDrive(2.0, 15.0, 0.0325, 48.0, 0.85, 0.02);
         var expectedForce = 2.0 * 9.81 * (Math.Sin(15.0 * Math.PI / 180.0) + 0.02 * Math.Cos(15.0 * Math.PI / 180.0));
         Near(est.RequiredForceNewtons, expectedForce, 1e-6, "Forge3D 15-deg climb force (N)");
+
+        var syncCar = BlockAssembly.DemoCar();
+        var elec = BlockCircuitSync.SolveElectrical(syncCar, new SpiceSolver(SpiceSolver.Find()));
+        if (!elec.Solved || elec.PartCount != 5 || elec.SuppliedWatts <= 0.1 || elec.WireCurrentsAmps.Count != 5)
+            throw new Exception("Forge3D 3D->2D ngspice sync failed: " + elec.Error);
+        var bomMd = BlockCircuitSync.BuildBomMarkdown(syncCar, "DemoCar");
+        if (!bomMd.Contains("wheel_65") || !bomMd.Contains("0.428"))
+            throw new Exception("Forge3D BOM markdown missing expected rows.");
+
         var mjStatus = MuJoCoRuntime.Probe();
         if (mjStatus == null || string.IsNullOrWhiteSpace(mjStatus.Message))
             throw new Exception("MuJoCoRuntime.Probe must return structured status.");
-        Console.WriteLine("Forge3D BlockAssembly (7 blocks, 24 orientations, MJCF, round-trip, MuJoCo probe=" +
-            (mjStatus.Available ? mjStatus.VersionString : "not-installed") + "): OK");
+        if (mjStatus.Available)
+        {
+            var stepRes = MuJoCoRuntime.StepMjcf(syncCar.ToMjcf("verify_car"), 0.5);
+            if (!stepRes.ModelLoaded || stepRes.StepsExecuted != 250)
+                throw new Exception("Real MuJoCo StepMjcf failed: " + stepRes.Error);
+            Console.WriteLine("Real MuJoCo " + stepRes.VersionString + " stepped 250 steps (0.5 s) in " + stepRes.ElapsedMilliseconds + " ms");
+
+            // Milestone 3.2: real-time MuJoCoSession live control (power-off vs forward drive vs differential steer)
+            using (var session = MuJoCoRuntime.CreateSession(syncCar.CompilePlan("live_car")))
+            {
+                session.SetControls(1.0, 0.0, false);
+                var offFrame = session.Step(100, true);
+                if (Math.Abs(offFrame.Poses[0].X) > 0.03)
+                    throw new Exception("Power-off MuJoCo car must stay stationary, got X=" + offFrame.Poses[0].X);
+
+                session.Reset();
+                session.SetControls(1.0, 0.0, true);
+                SimFrame fwdFrame = null;
+                for (var k = 0; k < 63; k++) fwdFrame = session.Step(8, true); // ~1.0 s at 60fps stride
+                if (fwdFrame.Poses[0].X <= 0.08 || session.RecordedFrames.Count != 63)
+                    throw new Exception("Forward-driven MuJoCo car must travel along +X, got X=" + fwdFrame.Poses[0].X);
+
+                session.Reset();
+                session.SetControls(0.6, 1.0, true);
+                var turnFrame = session.Step(400, true);
+                if (Math.Abs(turnFrame.Poses[0].Qz) < 0.05)
+                    throw new Exception("Differential-steered MuJoCo car must yaw, got Qz=" + turnFrame.Poses[0].Qz);
+
+                Console.WriteLine("Real MuJoCo live session: powerOff X=" + offFrame.Poses[0].X.ToString("0.000", CultureInfo.InvariantCulture) +
+                    " m, forward 0.8s X=" + fwdFrame.Poses[0].X.ToString("0.000", CultureInfo.InvariantCulture) +
+                    " m, diff-steer Qz=" + turnFrame.Poses[0].Qz.ToString("0.000", CultureInfo.InvariantCulture));
+
+                // Milestone 3.3: Real-time coupled battery sag + back-EMF + ngspice cross-check
+                session.Reset();
+                var c0 = session.StepCoupled(syncCar, 1.0, 0.0, true, 1, false);
+                SimFrame cLate = null;
+                for (var k = 0; k < 40; k++) cLate = session.StepCoupled(syncCar, 1.0, 0.0, true, 8, false);
+                if (c0.BusVolts >= 11.1 || c0.BusVolts < 8.0 || c0.TotalCurrentAmps <= 1.0 || cLate.TotalCurrentAmps >= c0.TotalCurrentAmps)
+                    throw new Exception("Coupled MuJoCo+electrical must show battery sag and back-EMF current drop: I0=" +
+                        c0.TotalCurrentAmps + ", ILate=" + cLate.TotalCurrentAmps + ", Vbus=" + c0.BusVolts);
+                var cross = MuJoCoSession.VerifyWithNgspice(syncCar, new SpiceSolver(SpiceSolver.Find()));
+                if (!cross.NgspiceSolved || cross.NgspiceBatteryCurrentAmps <= 0.5)
+                    throw new Exception("ngspice cross-check failed: " + cross.Error);
+                Console.WriteLine("Real-time coupled MuJoCo+electrical: Vbus=" + c0.BusVolts.ToString("0.00", CultureInfo.InvariantCulture) +
+                    " V, I_start=" + c0.TotalCurrentAmps.ToString("0.00", CultureInfo.InvariantCulture) +
+                    " A -> I_run=" + cLate.TotalCurrentAmps.ToString("0.00", CultureInfo.InvariantCulture) +
+                    " A (ngspice DC=" + cross.NgspiceBatteryCurrentAmps.ToString("0.00", CultureInfo.InvariantCulture) + " A)");
+
+                // Milestone 3.5: Requirement-driven auto-optimization (overloaded 2S car on 10-deg slope -> upgraded & passed)
+                var weakCar = BlockAssembly.DemoCar();
+                weakCar.Instances.First(b => b.Type == "battery_3s").Type = "battery_2s";
+                weakCar.Place("ballast_500g", 4, 0, 2);
+                var req = new MachineRequirement { TargetSlopeDegrees = 10.0, MinDistanceMeters = 0.06, MaxMassKg = 0.85, DurationSeconds = 0.8, MinBusVolts = 7.5 };
+                var opt = BlockAgent.OptimizeForRequirement(weakCar, req, new SpiceSolver(SpiceSolver.Find()));
+                if (opt.Baseline.Passed || !opt.Passed || opt.Candidates.Count < 2)
+                    throw new Exception("Auto-optimization must turn a failing overloaded 2S car into a passing candidate: " + opt.Summary);
+                Console.WriteLine("Requirement-driven optimization: " + opt.Summary);
+            }
+        }
+        Console.WriteLine("Forge3D BlockAssembly + 3D->2D ngspice sync (" + elec.SuppliedWatts.ToString("0.00", CultureInfo.InvariantCulture) +
+            " W, MuJoCo=" + (mjStatus.Available ? mjStatus.VersionString : "not-installed") + "): OK");
     }
 
     private static void VerifyDualMotorCar()

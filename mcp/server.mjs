@@ -226,8 +226,33 @@ tool("export_mjcf", "Compile a Forge3D block assembly into a MuJoCo MJCF XML sce
   const summary = JSON.parse(await command(["export-mjcf", input, destination]))
   return { file: relative(root, destination), summary }
 })
+tool("sync_blocks_to_circuit", "Synchronize Forge3D electrical blocks and 3D wires into a 2D schematic .efproj copy, run real ngspice DC analysis, and return branch/wire currents and BOM", {
+  project: projectArg,
+  output: projectArg,
+}, async ({ project, output }) => {
+  const input = await readPath(project, ".efproj")
+  return writeProject(output, async target => ({
+    file: relative(root, target),
+    report: JSON.parse(await command(["blocks-sync", input, target])),
+  }))
+})
 tool("probe_mujoco", "Check whether native mujoco.dll is installed and return its exact version via mj_version()", {},
   async () => JSON.parse(await command(["mujoco-probe"])))
+tool("verify_coupled_physics", "Cross-check real-time MuJoCo electrical-mechanical coupled bus voltage and current against authoritative ngspice_con solve", {
+  project: projectArg,
+}, async ({ project }) => JSON.parse(await command(["blocks-verify-coupled", await readPath(project, ".efproj")])))
+tool("optimize_blocks_for_requirement", "Run requirement-driven iterative optimization verified by real MuJoCo 4.1.0 + real ngspice and write the best draft to a new .efproj", {
+  project: projectArg,
+  output: projectArg,
+  targetSlopeDegrees: z.number().finite().min(0).max(45).default(10),
+  minDistanceMeters: z.number().finite().min(0.01).max(10).default(0.08),
+}, async ({ project, output, targetSlopeDegrees, minDistanceMeters }) => {
+  const input = await readPath(project, ".efproj")
+  return writeProject(output, async target => ({
+    file: relative(root, target),
+    report: JSON.parse(await command(["blocks-optimize", input, target, String(targetSlopeDegrees), String(minDistanceMeters)])),
+  }))
+})
 tool("add_part", "Add an electrical component to a new copy of the project", {
   ...editShape, target: editShape.target.optional(), kind,
   positive: net.optional(), negative: net.optional(), value: z.number().finite(),
