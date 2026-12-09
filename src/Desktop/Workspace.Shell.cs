@@ -13,27 +13,33 @@ namespace ElectroForge.Desktop
         private readonly ToolTip tips = Theme.Tip();
         private ColumnStyle agentColumn;
         private bool agentVisible;
-        private Form detailsWindow;
 
         private Control Workbench()
         {
+            benchShell = new Panel { Dock = DockStyle.Fill, BackColor = Theme.AppBg, Margin = Padding.Empty };
+            workflowBar = new WorkflowGuideBar();
+            workflowBar.StepClicked += HandleWorkflowStep;
             var shell = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1,
-                Margin = new Padding(10, 8, 10, 8), BackColor = Theme.AppBg };
+                Padding = new Padding(8, 6, 8, 6), Margin = Padding.Empty, BackColor = Theme.AppBg };
             shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             agentColumn = new ColumnStyle(SizeType.Absolute, 0);
             shell.ColumnStyles.Add(agentColumn);
-            var design = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = Theme.AppBg };
-            design.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 272));
-            design.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            design.Controls.Add(Explorer(), 0, 0);
+
+            designLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = Theme.AppBg, Margin = Padding.Empty };
+            designLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 256));
+            designLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            explorerPanel = Explorer();
+            designLayout.Controls.Add(explorerPanel, 0, 0);
             tabs.Margin = Padding.Empty;
-            design.Controls.Add(tabs, 1, 0);
-            agentPanel.Margin = new Padding(10, 0, 0, 0);
-            shell.Controls.Add(design, 0, 0);
+            designLayout.Controls.Add(BuildBenchArea(), 1, 0);
+
+            agentPanel.Margin = new Padding(8, 0, 0, 0);
+            shell.Controls.Add(designLayout, 0, 0);
             shell.Controls.Add(agentPanel, 1, 0);
             agentPanel.Visible = false;
-            detailsWindow = CreateToolWindow("工程详情", 980, 540, details);
-            return shell;
+            benchShell.Controls.Add(shell);
+            benchShell.Controls.Add(workflowBar);
+            return benchShell;
         }
 
         private Form CreateToolWindow(string title, int width, int height, Control content)
@@ -51,25 +57,6 @@ namespace ElectroForge.Desktop
             return window;
         }
 
-        private void ShowDetails(int index)
-        {
-            details.SelectedIndex = index;
-            if (!detailsWindow.Visible)
-            {
-                if (detailsWindow.StartPosition != FormStartPosition.Manual)
-                {
-                    var area = Screen.FromControl(this).WorkingArea;
-                    detailsWindow.StartPosition = FormStartPosition.Manual;
-                    detailsWindow.Width = Math.Min(detailsWindow.Width, area.Width);
-                    detailsWindow.Height = Math.Min(detailsWindow.Height, area.Height);
-                    detailsWindow.Location = new Point(area.Left + (area.Width - detailsWindow.Width) / 2,
-                        area.Top + (area.Height - detailsWindow.Height) / 2);
-                }
-                detailsWindow.Show(this);
-            }
-            else detailsWindow.Activate();
-        }
-
         private void ToggleAgent()
         {
             agentVisible = !agentVisible;
@@ -82,25 +69,29 @@ namespace ElectroForge.Desktop
 
         private Control Explorer()
         {
-            var panel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5,
-                Margin = new Padding(0, 0, 10, 0), BackColor = Theme.Surface };
-            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
+            var panel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6,
+                Margin = new Padding(0, 0, 8, 0), BackColor = Theme.Surface };
+            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
             panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 112));
             panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 176));
-            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
+            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 158));
+            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
             var head = new Panel { Dock = DockStyle.Fill, BackColor = Theme.SurfaceAlt, Margin = Padding.Empty };
             head.Paint += delegate(object sender, PaintEventArgs e)
             {
                 e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                Theme.DrawIcon(e.Graphics, "chip", new RectangleF(12, 12, 18, 18), Theme.Accent);
-                Theme.Label(e.Graphics, "工程浏览器", Theme.BodyBold, new Rectangle(38, 0, head.Width - 44, head.Height), Theme.Ink,
+                Theme.DrawIcon(e.Graphics, "chip", new RectangleF(12, 9, 18, 18), Theme.Accent);
+                Theme.Label(e.Graphics, "元件与工程", Theme.BodyBold, new Rectangle(38, 0, head.Width - 44, head.Height), Theme.Ink,
                     TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
                 using (var pen = new Pen(Theme.Border)) e.Graphics.DrawLine(pen, 0, head.Height - 1, head.Width, head.Height - 1);
             };
             panel.Controls.Add(head, 0, 0);
             panel.Controls.Add(librarySearch, 0, 1);
             tips.SetToolTip(librarySearch, "按名称或型号搜索元件 (Ctrl+F)");
+            var quickGrid = new QuickPartGrid { Dock = DockStyle.Fill, Margin = Padding.Empty };
+            quickGrid.PartRequested += kind => BeginSchematicPlacement(kind);
+            panel.Controls.Add(quickGrid, 0, 2);
             explorer.Nodes.Add(projectNode);
             explorer.ShowNodeToolTips = true;
             explorer.Nodes.Add(instrumentsNode);
@@ -153,22 +144,22 @@ namespace ElectroForge.Desktop
                 var data = new DataObject(SchematicEditor.LibraryDragFormat, kind);
                 explorer.DoDragDrop(data, DragDropEffects.Copy);
             };
-            var body = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Surface, Padding = new Padding(4, 6, 4, 0), Margin = Padding.Empty };
+            var body = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Surface, Padding = new Padding(4, 4, 4, 0), Margin = Padding.Empty };
             body.Controls.Add(explorer);
-            panel.Controls.Add(body, 0, 2);
+            panel.Controls.Add(body, 0, 3);
             libraryDetail = new LibraryDetail { Dock = DockStyle.Fill, Margin = Padding.Empty };
             libraryDetail.PlaceRequested += PlaceFromDetail;
             libraryDetail.MapRequested += symbol => ShowLibraryBrowser(new[] { symbol });
             libraryDetail.FavoriteRequested += ToggleFavorite;
             libraryDetail.Opened += delegate { ShowLibraryBrowser(librarySymbols.Values, includeBuiltIns: true); };
-            panel.Controls.Add(libraryDetail, 0, 3);
-            var hint = new Label { Dock = DockStyle.Fill, Text = "拖入画布，或双击后点击落位", ForeColor = Theme.Faint,
-                Font = Theme.Small, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(13, 0, 0, 0), BackColor = Theme.SurfaceAlt };
+            panel.Controls.Add(libraryDetail, 0, 4);
+            var hint = new Label { Dock = DockStyle.Fill, Text = "拖入画布，或单击速取卡落位", ForeColor = Theme.Faint,
+                Font = Theme.Small, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(12, 0, 0, 0), BackColor = Theme.SurfaceAlt };
             hint.Paint += delegate(object sender, PaintEventArgs e)
             {
                 using (var pen = new Pen(Theme.Border)) e.Graphics.DrawLine(pen, 0, 0, hint.Width, 0);
             };
-            panel.Controls.Add(hint, 0, 4);
+            panel.Controls.Add(hint, 0, 5);
             return panel;
         }
 

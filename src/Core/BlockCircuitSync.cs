@@ -170,8 +170,10 @@ namespace ElectroForge.Core
                 if (b.Type.Equals("battery_3s", StringComparison.OrdinalIgnoreCase) ||
                     b.Type.Equals("battery_2s", StringComparison.OrdinalIgnoreCase))
                 {
-                    var volts = b.Type.Equals("battery_3s", StringComparison.OrdinalIgnoreCase) ? 11.1 : 7.4;
-                    var rInt = b.Type.Equals("battery_3s", StringComparison.OrdinalIgnoreCase) ? 0.3 : 0.25;
+                    var defVolts = b.Type.Equals("battery_3s", StringComparison.OrdinalIgnoreCase) ? 11.1 : 7.4;
+                    var defRInt = b.Type.Equals("battery_3s", StringComparison.OrdinalIgnoreCase) ? 0.3 : 0.25;
+                    var volts = Math.Max(0.0, MechanicalPhysicsCalculator.GetParam(b, "voltageV", defVolts));
+                    var rInt = Math.Max(0.01, MechanicalPhysicsCalculator.GetParam(b, "internalResistanceOhm", defRInt));
                     var emfNet = "vbat_emf_" + (srcRow + 1);
                     var posNet = netFor(b.Id, "+");
                     var negNet = netFor(b.Id, "-");
@@ -191,6 +193,7 @@ namespace ElectroForge.Core
                 }
                 else if (b.Type.Equals("wheel_65", StringComparison.OrdinalIgnoreCase) ||
                          b.Type.Equals("wheel_90", StringComparison.OrdinalIgnoreCase) ||
+                         b.Type.Equals("dc_motor_tt", StringComparison.OrdinalIgnoreCase) ||
                          b.Type.Equals("linear_actuator", StringComparison.OrdinalIgnoreCase))
                 {
                     var m = targetProject.Add(Circuit.DcMotor, netFor(b.Id, "M+"), netFor(b.Id, "M-"), MotorModel.DefaultDamping);

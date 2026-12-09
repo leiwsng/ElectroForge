@@ -355,6 +355,63 @@ namespace ElectroForge.Desktop
         }
         internal bool CancelPlacement() { return drawing.CancelPlacement(); }
 
+        public bool ShowLiveReadouts
+        {
+            get { return drawing.ShowLiveReadouts; }
+            set { drawing.ShowLiveReadouts = value; drawing.Invalidate(); }
+        }
+
+        internal void SetLiveSimulation(Simulation result, Project snapshot)
+        {
+            if (result == null || snapshot == null || (result.Analysis != "op" && result.Analysis != "tran"))
+            {
+                drawing.SetLiveReadouts(null, null);
+                return;
+            }
+            var nodeVoltages = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var partCurrents = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                var resolved = SchematicConnections.Resolve(snapshot);
+                foreach (var net in resolved.Values.Distinct())
+                {
+                    if (string.IsNullOrEmpty(net)) continue;
+                    if (net == "0")
+                    {
+                        nodeVoltages["0"] = "0 V";
+                        continue;
+                    }
+                    var sig = SimulationProbes.Voltage(result, net);
+                    if (sig != null && sig.Values != null && sig.Values.Count > 0)
+                    {
+                        var val = sig.Values[sig.Values.Count - 1];
+                        if (Circuit.Finite(val)) nodeVoltages[net] = LayoutItem.FormatSi(val, "V");
+                    }
+                }
+                foreach (var part in snapshot.Parts ?? new List<Part>())
+                {
+                    if (Circuit.IsMultiTerminal(part.Kind)) continue;
+                    string p0, p1;
+                    if (!resolved.TryGetValue(new SchematicTerminal(part.Id, 0), out p0)) p0 = part.Positive;
+                    if (!resolved.TryGetValue(new SchematicTerminal(part.Id, 1), out p1)) p1 = part.Negative;
+                    var probePart = new Part
+                    {
+                        Id = part.Id, Designator = part.Designator, Kind = part.Kind,
+                        Value = part.Value, Positive = p0, Negative = p1
+                    };
+                    var isig = SimulationProbes.Current(result, probePart);
+                    if (isig != null && isig.Values != null && isig.Values.Count > 0)
+                    {
+                        var amps = isig.Values[isig.Values.Count - 1];
+                        if (Circuit.Finite(amps) && Math.Abs(amps) >= 1e-12)
+                            partCurrents[part.Id] = LayoutItem.FormatSi(amps, "A");
+                    }
+                }
+            }
+            catch { }
+            drawing.SetLiveReadouts(nodeVoltages, partCurrents);
+        }
+
         internal void SetInstrumentMarkers(Tuple<InstrumentTerminal, string>[] markers)
         {
             drawing.InstrumentMarkers = markers;
@@ -446,6 +503,18 @@ namespace ElectroForge.Desktop
             private Bitmap gridTile;
             private TextureBrush gridBrush;
             private int gridTileStep;
+            private Color gridTileCanvas;
+            private Color gridTileDot;
+            internal bool ShowLiveReadouts = true;
+            private Dictionary<string, string> liveNodeVoltages;
+            private Dictionary<string, string> livePartCurrents;
+
+            internal void SetLiveReadouts(Dictionary<string, string> voltages, Dictionary<string, string> currents)
+            {
+                liveNodeVoltages = voltages;
+                livePartCurrents = currents;
+                Invalidate();
+            }
             private Point? panStart;
             private PointF panOffset;
             private MouseButtons panButton;
@@ -1351,7 +1420,7 @@ namespace ElectroForge.Desktop
                             }
                         }
                     }
-                    // Draw each named net label once cleanly on its primary wire span (avoids cluttered duplicate labels)
+                    // Draw each named net label once cleanly on its primary wire span (with live solved voltage pill when available)
                     foreach (var entry in netPaths)
                     {
                         var netName = entry.Key;
@@ -1363,18 +1432,52 @@ namespace ElectroForge.Desktop
                         if (bestSeg == null) continue;
                         var mx = (bestSeg.Item1.X + bestSeg.Item2.X) * 0.5f;
                         var my = (bestSeg.Item1.Y + bestSeg.Item2.Y) * 0.5f;
-                        var sz = g.MeasureString(netName, font);
                         var isHoriz = Math.Abs(bestSeg.Item1.Y - bestSeg.Item2.Y) < 1f;
-                        var lx = isHoriz ? mx - sz.Width * 0.5f : mx + 5f;
-                        var ly = isHoriz ? my - sz.Height - 2f : my - sz.Height * 0.5f;
-                        var badge = new RectangleF(lx - 2f, ly - 1f, sz.Width + 4f, sz.Height + 1f);
-                        g.FillRectangle(canvasBg, badge);
-                        g.DrawString(netName, font, netName == highlightedNet ? highlight.Brush : muted, lx, ly);
+                        string liveVolt = null;
+                        var hasVolt = ShowLiveReadouts && liveNodeVoltages != null && liveNodeVoltages.TryGetValue(netName, out liveVolt);
+                        var displayLabel = hasVolt ? (netName + " · " + liveVolt) : netName;
+                        var netFont = hasVolt ? Theme.MonoSmall : font;
+                        var sz = g.MeasureString(displayLabel, netFont);
+                        var lx = isHoriz ? mx - sz.Width * 0.5f : mx + 6f;
+                        var ly = isHoriz ? my - sz.Height - 4f : my - sz.Height * 0.5f;
+                        if (hasVolt)
+                        {
+                            var pill = Rectangle.Round(new RectangleF(lx - 4f, ly - 2f, sz.Width + 8f, sz.Height + 3f));
+                            Theme.FillRounded(g, pill, 5, Theme.AccentSoft);
+                            Theme.StrokeRounded(g, pill, 5, netName == highlightedNet ? Theme.TraceB : Theme.AccentBorder);
+                            using (var accentBrush = new SolidBrush(Theme.Accent))
+                                g.DrawString(displayLabel, netFont, accentBrush, lx, ly);
+                        }
+                        else
+                        {
+                            var badge = new RectangleF(lx - 2f, ly - 1f, sz.Width + 4f, sz.Height + 1f);
+                            g.FillRectangle(canvasBg, badge);
+                            g.DrawString(netName, font, netName == highlightedNet ? highlight.Brush : muted, lx, ly);
+                        }
                     }
                     if (hoverPin != null && pin == null)
                     {
                         var target = hoverPin.Item1.Pin(hoverPin.Item2);
                         using (var ring = new Pen(Theme.Accent, 1.4f)) g.DrawEllipse(ring, target.X - 7, target.Y - 7, 14, 14);
+                        string pinVolt;
+                        var pinNet = hoverPin.Item1.Nets[hoverPin.Item2];
+                        if (ShowLiveReadouts && liveNodeVoltages != null && liveNodeVoltages.TryGetValue(pinNet, out pinVolt))
+                        {
+                            var tipState = g.Save();
+                            g.ResetTransform();
+                            var screenPt = new PointF(Offset.X + target.X * DocumentScale, Offset.Y + target.Y * DocumentScale);
+                            var tipLabel = (IsAutomaticNet(pinNet) ? "节点" : pinNet) + " = " + pinVolt;
+                            var tipSz = g.MeasureString(tipLabel, Theme.MonoSmall);
+                            var tipBox = Rectangle.Round(new RectangleF(
+                                Math.Max(4, Math.Min(Width - tipSz.Width - 16, screenPt.X - tipSz.Width * 0.5f - 5)),
+                                Math.Max(4, screenPt.Y - tipSz.Height - 16),
+                                tipSz.Width + 10, tipSz.Height + 5));
+                            Theme.FillRounded(g, tipBox, 5, Theme.Surface);
+                            Theme.StrokeRounded(g, tipBox, 5, Theme.Accent);
+                            using (var tipInk = new SolidBrush(Theme.Accent))
+                                g.DrawString(tipLabel, Theme.MonoSmall, tipInk, tipBox.Left + 5, tipBox.Top + 2);
+                            g.Restore(tipState);
+                        }
                     }
                     var markerTransform = g.Save();
                     g.ResetTransform();
@@ -1459,7 +1562,7 @@ namespace ElectroForge.Desktop
             private void DrawGrid(Graphics g, Rectangle clip, int grid)
             {
                 var step = Math.Max(8, (int)Math.Round(grid * DocumentScale));
-                if (gridBrush == null || gridTileStep != step)
+                if (gridBrush == null || gridTileStep != step || gridTileCanvas != Theme.Canvas || gridTileDot != Theme.CanvasDot)
                 {
                     if (gridBrush != null) gridBrush.Dispose();
                     if (gridTile != null) gridTile.Dispose();
@@ -1473,6 +1576,8 @@ namespace ElectroForge.Desktop
                     }
                     gridBrush = new TextureBrush(gridTile);
                     gridTileStep = step;
+                    gridTileCanvas = Theme.Canvas;
+                    gridTileDot = Theme.CanvasDot;
                 }
                 var saved = g.Save();
                 g.ResetTransform();
@@ -1677,9 +1782,12 @@ namespace ElectroForge.Desktop
                 var valWidths = valueLines.Select(line => g.MeasureString(line, valFont).Width).ToArray();
                 var maxValWidth = valWidths.Length > 0 ? valWidths.Max() : 0f;
                 var lineH = g.MeasureString("Ag", valFont).Height;
+                string currentText = null;
+                var hasCurrent = ShowLiveReadouts && DocumentScale >= 0.65f && !item.Device &&
+                    livePartCurrents != null && livePartCurrents.TryGetValue(item.Id, out currentText);
                 if (item.Vertical)
                 {
-                    var totalH = nameSize.Height + valueLines.Length * lineH;
+                    var totalH = nameSize.Height + valueLines.Length * lineH + (hasCurrent ? lineH : 0f);
                     var blockW = Math.Max(nameSize.Width, maxValWidth);
                     var rightBox = new RectangleF(box.Right + 5f, item.Center.Y - totalH * 0.5f, blockW + 4f, totalH);
                     var rightCrowded = parts.Any(other => other != item && !other.Junction && !other.Ground &&
@@ -1693,6 +1801,11 @@ namespace ElectroForge.Desktop
                         g.DrawString(valueLines[i], valFont, muted, lx, y);
                         y += lineH;
                     }
+                    if (hasCurrent)
+                    {
+                        using (var tealBrush = new SolidBrush(Theme.Teal))
+                            g.DrawString(currentText, Theme.MonoSmall, tealBrush, lx, y);
+                    }
                 }
                 else
                 {
@@ -1702,6 +1815,12 @@ namespace ElectroForge.Desktop
                     {
                         g.DrawString(valueLines[i], valFont, muted, item.Center.X - valWidths[i] * 0.5f, y);
                         y += lineH;
+                    }
+                    if (hasCurrent)
+                    {
+                        var cw = g.MeasureString(currentText, Theme.MonoSmall).Width;
+                        using (var tealBrush = new SolidBrush(Theme.Teal))
+                            g.DrawString(currentText, Theme.MonoSmall, tealBrush, item.Center.X - cw * 0.5f, y);
                     }
                 }
             }

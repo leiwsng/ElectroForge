@@ -71,6 +71,7 @@ namespace ElectroForge.Desktop
             AddMenu(menu, "Agent 自动设计感光灯…", OpenAgent);
             AddMenu(menu, "插件管理中心…", OpenPluginCenter);
             AddMenu(menu, "使用插件贡献…", UsePlugin);
+            toolsMenu = menu;
             return Button("工具 ▾", "tools", (sender, args) => menu.Show((Control)sender, new Point(0, ((Control)sender).Height)));
         }
 
@@ -418,10 +419,17 @@ namespace ElectroForge.Desktop
                     modelView.SyncSchematicRequested += blocks =>
                     {
                         int nets;
-                        project.Blocks = blocks;
-                        BlockCircuitSync.SyncToProject(blocks, project, out nets);
-                        Refresh();
-                        Changed();
+                        var next = Snapshot(false);
+                        next.Blocks = blocks;
+                        BlockCircuitSync.SyncToProject(blocks, next, out nets);
+                        ApplySchematic(next);
+                        view.FitAll();
+                        ShowMessage("已将 3D 接线同步到 2D 原理图（" + next.Parts.Count + " 元件 / " + nets + " 网络）· 按 Ctrl+1 查看原理图");
+                    };
+                    modelView.ForgeStateChanged += delegate
+                    {
+                        RefreshChrome();
+                        RefreshWorkflowGuide();
                     };
                     modelView.LoadCarRequested += delegate
                     {
@@ -458,16 +466,14 @@ namespace ElectroForge.Desktop
                 }
         }
 
-        private TabPage CreateDiagnosisTab()
+        private Panel CreateDiagnosisPanel()
         {
-            var tab = new TabPage("测量与诊断") { BackColor = Theme.Surface };
             var panel = new TableLayoutPanel { Dock = DockStyle.Fill, RowCount = 4, ColumnCount = 1,
                 Padding = new Padding(14, 10, 14, 10), BackColor = Theme.Surface };
             panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
             panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 30));
             panel.RowStyles.Add(new RowStyle(SizeType.Percent, 57));
             panel.RowStyles.Add(new RowStyle(SizeType.Percent, 43));
-            tab.Controls.Add(panel);
             var status = new IconLabel { Dock = DockStyle.Fill, AutoSize = false, Icon = "info", Text = "导入含信号、单位和测量容差的 CSV。",
                 ForeColor = Theme.Muted };
             var detail = new UiTextBox { Dock = DockStyle.Fill, ReadOnly = true, Multiline = true, ScrollBars = ScrollBars.Vertical,
@@ -574,7 +580,7 @@ namespace ElectroForge.Desktop
             panel.Controls.Add(status, 0, 1);
             panel.Controls.Add(table, 0, 2);
             panel.Controls.Add(detail, 0, 3);
-            return tab;
+            return panel;
         }
 
         private void OpenAgent()

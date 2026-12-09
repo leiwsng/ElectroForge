@@ -277,6 +277,7 @@ namespace ElectroForge.Desktop
 
         private void InvalidateInstruments(bool resetPanels = false)
         {
+            view.SetLiveSimulation(null, null);
             var hadResults = scopeResult != null || meterResult != null || acResult != null;
             scopeResult = meterResult = acResult = null;
             if (resetPanels) CloseAllInstrumentPanels();
@@ -286,6 +287,7 @@ namespace ElectroForge.Desktop
         private void ShowSimulation(Simulation result, Project snapshot)
         {
             results.ShowResult(result);
+            view.SetLiveSimulation(result, snapshot);
             RememberInstrumentResult(result, snapshot);
         }
 

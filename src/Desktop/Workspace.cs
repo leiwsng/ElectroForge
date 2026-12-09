@@ -42,6 +42,9 @@ namespace ElectroForge.Desktop
         private bool modelStale = true;
         private string solverExtension;
         private int revision;
+        private int lastSolvedRevision;
+        private int lastSolveMs;
+        private int lastSignalCount;
         private Project project;
         private string path;
         private bool dirty;
@@ -75,14 +78,15 @@ namespace ElectroForge.Desktop
             Theme.ApplyDarkTitleBar(this);
 
             var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, BackColor = Theme.AppBg };
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 52));
             root.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             root.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 34));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
             Controls.Add(root);
+            WireHeader();
             root.Controls.Add(Header(), 0, 0);
 
-            actions.Padding = new Padding(10, 7, 10, 3);
+            actions.Padding = new Padding(10, 5, 10, 3);
             undoButton = Button("撤销", "undo", delegate { UndoSchematic(); });
             redoButton = Button("重做", "redo", delegate { RedoSchematic(); });
             undoButton.AccessibleDescription = "Ctrl+Z";
@@ -90,28 +94,35 @@ namespace ElectroForge.Desktop
             tips.SetToolTip(undoButton, "撤销 (Ctrl+Z)");
             tips.SetToolTip(redoButton, "重做 (Ctrl+Y / Ctrl+Shift+Z)");
             examples.Width = 148;
-            analysis.Width = 116;
-            runButton = Button("运行仿真", "play", async delegate { await Run(true); }, true);
-            runTransientButton = Button("运行瞬态", "scope", async delegate { await Run(true, "tran"); });
+            analysis.Width = 112;
+            runButton = Button("运行", "play", async delegate { await Run(true); }, true);
+            runTransientButton = Button("瞬态", "scope", async delegate { await Run(true, "tran"); });
             pauseButton = Button("暂停", "pause", delegate { TogglePauseSimulation(); });
             stopButton = Button("停止", "stop", delegate { StopSimulation(); });
+            drawerToggle = Button("结果抽屉", "chevron-up", delegate { SetDrawer(!drawerOpen); });
+            var readoutsToggle = new UiCheck { Text = "就地读数", Switch = true, Checked = true, AutoSize = true, Margin = new Padding(2, 1, 8, 0) };
+            readoutsToggle.CheckedChanged += delegate { view.ShowLiveReadouts = readoutsToggle.Checked; };
             tips.SetToolTip(runButton, "按当前分析模式运行仿真 (F5)");
             tips.SetToolTip(runTransientButton, "直接运行瞬态分析并刷新示波器波形 (Shift+F5)");
             tips.SetToolTip(pauseButton, "暂停/继续实时仿真，冻结当前波形与仪表读数");
             tips.SetToolTip(stopButton, "立即中止正在运行的仿真并关闭实时求解");
+            tips.SetToolTip(drawerToggle, "展开或收起底部内嵌波形与元件参数抽屉");
+            tips.SetToolTip(readoutsToggle, "在原理图命名节点与元件旁直接显示仿真电压与电流");
+            var openBtn = Button("", "open", delegate { Open(); });
+            var saveBtn = Button("", "save", delegate { Save(); });
+            var newBtn = Button("", "new", delegate { Replace(Project.Create("未命名工程"), null); });
+            foreach (var ib in new[] { newBtn, openBtn, saveBtn }) { ib.AutoSize = false; ib.Size = new Size(34, 30); ib.MinimumSize = new Size(34, 30); ib.Padding = Padding.Empty; }
+            tips.SetToolTip(newBtn, "新建空白工程 (Ctrl+N)");
+            tips.SetToolTip(openBtn, "打开工程… (Ctrl+O)");
+            tips.SetToolTip(saveBtn, "保存工程 (Ctrl+S)");
             actions.Controls.AddRange(new Control[] {
-                Button("新建", "new", delegate { Replace(Project.Create("未命名工程"), null); }),
-                Button("打开…", "open", delegate { Open(); }),
-                Button("保存", "save", delegate { Save(); }),
+                newBtn, openBtn, saveBtn,
                 undoButton, redoButton,
                 Separator(),
-                BarLabel("示例"), examples, Button("载入", "folder", delegate { OpenSample(); }),
+                analysis, Button("设置", "settings", delegate { OpenSimulationSettings(); }),
+                runTransientButton, pauseButton, stopButton, live, readoutsToggle,
                 Separator(),
-                analysis, Button("设置…", "settings", delegate { OpenSimulationSettings(); }),
-                runButton, runTransientButton, pauseButton, stopButton, live,
-                Separator(),
-                Button("诊断", "diagnose", delegate { ShowDetails(2); }),
-                MakeToolsButton(), Button("AI 助手", "ai", delegate { ToggleAgent(); }, false, ButtonKind.Tinted)
+                drawerToggle, MakeToolsButton()
             });
             UpdateTransportButtons();
             actions.Dock = DockStyle.Top;
@@ -135,12 +146,15 @@ namespace ElectroForge.Desktop
             properties.Controls.Add(Editor());
             details.TabPages.Add(properties);
             details.TabPages.Add(simulationTab);
-            details.TabPages.Add(CreateDiagnosisTab());
+            var diagnosisTab = new TabPage("测量与诊断") { BackColor = Theme.Surface };
+            diagnosisTab.Controls.Add(CreateDiagnosisPanel());
+            details.TabPages.Add(diagnosisTab);
             AddInstruments();
             tabs.SelectedIndexChanged += delegate
             {
                 if (tabs.SelectedTab != connections) view.CancelPlacement();
                 if (tabs.SelectedTab == modelTab) Refresh3D();
+                OnBenchTabChanged();
             };
             root.Controls.Add(Workbench(), 0, 2);
             root.Controls.Add(status, 0, 3);
@@ -153,6 +167,7 @@ namespace ElectroForge.Desktop
             agentPanel.Analysis = CurrentAnalysis;
             agentPanel.UseResult = ApplyAgentResult;
             SetProject(CreateWorkspaceSample(Samples.Divider), null);
+            SetStage(0);
             name.TextChanged += delegate { Changed(); RefreshExplorer(); };
             circuit.CellBeginEdit += BeginPartHistory;
             circuit.CellEndEdit += EndPartHistory;
@@ -222,10 +237,15 @@ namespace ElectroForge.Desktop
             {
                 if (running) return;
                 if (e.KeyCode == Keys.F5 && e.Shift) { e.SuppressKeyPress = true; await Run(true, "tran"); }
-                else if (e.KeyCode == Keys.F5) { e.SuppressKeyPress = true; await Run(true); }
+                else if (e.KeyCode == Keys.F5) { e.SuppressKeyPress = true; await RunPrimaryAction(); }
+                else if (e.Control && e.Shift && e.KeyCode == Keys.H) { e.SuppressKeyPress = true; ShowStartHub(); }
+                else if (e.Control && e.KeyCode == Keys.N) { e.SuppressKeyPress = true; Replace(Project.Create("未命名工程"), null); SetStage(0); }
                 else if (e.Control && e.KeyCode == Keys.S) { e.SuppressKeyPress = true; Save(); }
                 else if (e.Control && e.KeyCode == Keys.O) { e.SuppressKeyPress = true; Open(); }
-                else if (e.Control && e.KeyCode == Keys.K) { e.SuppressKeyPress = true; ToggleAgent(); }
+                else if (e.Control && e.KeyCode == Keys.K) { e.SuppressKeyPress = true; ShowCommandPalette(); }
+                else if (e.Control && e.KeyCode == Keys.J) { e.SuppressKeyPress = true; ToggleAgent(); }
+                else if (e.Control && e.KeyCode == Keys.D1) { e.SuppressKeyPress = true; SetStage(0); }
+                else if (e.Control && e.KeyCode == Keys.D2) { e.SuppressKeyPress = true; SetStage(1); }
             };
         }
 
@@ -240,9 +260,11 @@ namespace ElectroForge.Desktop
             header.ProjectName = name.Text.Trim();
             header.Dirty = dirty;
             header.SolverReady = solverPath != null;
+            header.PhysicsRunning = modelView != null && modelView.IsForgeRunMode;
             header.Invalidate();
             status.SolverReady = solverPath != null;
             status.Invalidate();
+            RefreshWorkflowGuide();
         }
 
         private Control Editor()
@@ -407,6 +429,7 @@ namespace ElectroForge.Desktop
                 pauseButton.Enabled = !busy;
             }
             if (stopButton != null) stopButton.Enabled = busy || live.Checked || simPaused;
+            if (header != null) { header.Busy = busy; header.Invalidate(); }
         }
 
         private void TogglePauseSimulation()
@@ -470,6 +493,9 @@ namespace ElectroForge.Desktop
                 project = next;
                 path = openedPath;
                 revision++;
+                lastSolvedRevision = 0;
+                lastSolveMs = 0;
+                lastSignalCount = 0;
                 UpdateAgentActions();
                 modelStale = true;
                 if (modelView != null) modelView.ClearImported();
@@ -495,6 +521,7 @@ namespace ElectroForge.Desktop
                 RestoreMeasurement();
                 tabs.SelectedIndex = 0;
                 details.SelectedIndex = 0;
+                if (currentStage != 0) SetStage(0);
                 view.FitAll();
                 RefreshExplorer();
                 ShowMessage(solverPath != null ? "本机求解器已就绪 · F5 运行仿真" : "未找到 ngspice · 请检查软件旁的 solver 文件夹", solverPath == null);
@@ -531,6 +558,9 @@ namespace ElectroForge.Desktop
             snapshot.Sweep = project.Sweep;
             snapshot.AcSweep = project.AcSweep;
             snapshot.Mechanical = project.Mechanical;
+            snapshot.Blocks = modelView != null && modelView.CurrentForgeBlocks != null
+                ? modelView.CurrentForgeBlocks
+                : project.Blocks;
             snapshot.PreferredAnalysis = CurrentAnalysis();
             snapshot.Environment = new Conditions { Lux = (double)light.Value, TempC = (double)temp.Value };
             snapshot.Stop = (double)(duration.Value / 1000);
@@ -659,7 +689,12 @@ namespace ElectroForge.Desktop
             using (var dialog = new OpenFileDialog { Filter = "ElectroForge 工程 (*.efproj)|*.efproj|所有文件 (*.*)|*.*" })
             {
                 if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                try { Replace(ProjectStore.Load(dialog.FileName), dialog.FileName); }
+                try
+                {
+                    var loaded = ProjectStore.Load(dialog.FileName);
+                    Replace(loaded, dialog.FileName);
+                    RecentProjects.Record(dialog.FileName, loaded);
+                }
                 catch (Exception error) { ShowMessage("打开失败 · " + error.Message, true); }
             }
         }
@@ -715,6 +750,7 @@ namespace ElectroForge.Desktop
                 project = next;
                 path = destination;
                 dirty = false;
+                RecentProjects.Record(destination, next);
                 Text = "ElectroForge · " + next.Name;
                 RefreshChrome();
                 ShowMessage("已保存 · " + Path.GetFileName(destination));
@@ -750,7 +786,11 @@ namespace ElectroForge.Desktop
                 var solved = await Task.Run(() => ExecuteSolver(solver, next, mode, token));
                 if (token.IsCancellationRequested) return;
                 if (revision != currentRevision || (!manual && (!live.Checked || simPaused))) return;
+                lastSolvedRevision = currentRevision;
+                lastSolveMs = (int)solved.ElapsedMilliseconds;
+                lastSignalCount = solved.Signals != null ? solved.Signals.Count : 0;
                 ShowSimulation(solved, next);
+                RefreshWorkflowGuide();
                 if (manual)
                 {
                     ShowDetails(1);

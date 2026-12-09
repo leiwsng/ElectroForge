@@ -182,7 +182,7 @@ tool("simulate_mechanical", "Run true bidirectional ngspice electrical-mechanica
 }, async ({ project }) => JSON.parse(await command(["sim-mechanical", await readPath(project, ".efproj")])))
 tool("list_block_catalog", "List all 17 Forge3D SI engineering block types (structure, drive/joints, electrical) with grid sizes, masses, and terminals", {},
   async () => ({ blocks: JSON.parse(await command(["blocks-catalog"])) }))
-tool("create_blocks_demo", "Create a Forge3D Besiege-style grid-snapped demo car project (7 blocks, 5 wires) in a new .efproj", {
+tool("create_blocks_demo", "Create a Forge3D Besiege-style grid-snapped demo car project (10 blocks, 5 wires, front/rear anti-tip casters) in a new .efproj", {
   output: projectArg,
 }, async ({ output }) => writeProject(output, async target => ({
   file: relative(root, target),
@@ -252,6 +252,157 @@ tool("optimize_blocks_for_requirement", "Run requirement-driven iterative optimi
     file: relative(root, target),
     report: JSON.parse(await command(["blocks-optimize", input, target, String(targetSlopeDegrees), String(minDistanceMeters)])),
   }))
+})
+tool("set_block_environment", "Configure Forge3D 3D test arena preset (flat, climb_12, bumps_steps, wet_low_friction) or custom slope/friction/gravity in a new .efproj copy", {
+  project: projectArg,
+  output: projectArg,
+  preset: z.enum(["flat", "climb_12", "bumps_steps", "wet_low_friction", "custom"]).default("flat"),
+  slopeDegrees: z.number().finite().min(-45).max(45).optional(),
+  groundFriction: z.number().finite().min(0.1).max(2.0).optional(),
+  gravityMps2: z.number().finite().min(0.1).max(50.0).optional(),
+}, async ({ project, output, preset, slopeDegrees, groundFriction, gravityMps2 }) => {
+  const input = await readPath(project, ".efproj")
+  return writeProject(output, async target => {
+    const environment = JSON.parse(await command([
+      "blocks-env", input, target, preset,
+      slopeDegrees === undefined ? "-" : String(slopeDegrees),
+      groundFriction === undefined ? "-" : String(groundFriction),
+      gravityMps2 === undefined ? "-" : String(gravityMps2),
+    ]))
+    return { file: relative(root, target), environment }
+  })
+})
+tool("set_block_param", "Set a numeric engineering parameter (massKg, voltageV, internalResistanceOhm, armatureResistanceOhm, gearRatio, loadTorqueNm, stiffness, damping) on a 3D part instance in a new .efproj copy", {
+  project: projectArg,
+  output: projectArg,
+  blockId: z.string().uuid(),
+  key: z.string().min(1).max(40),
+  value: z.number().finite(),
+}, async ({ project, output, blockId, key, value }) => {
+  const input = await readPath(project, ".efproj")
+  return writeProject(output, async target => ({
+    file: relative(root, target),
+    block: JSON.parse(await command(["blocks-set-param", input, target, blockId, key, String(value)])),
+  }))
+})
+tool("set_block_material", "Assign an engineering material (alu_6061, steel_45, rubber_nbr, abs_plastic, brass_h62, lipo_pack) to a 3D part instance in a new .efproj copy", {
+  project: projectArg,
+  output: projectArg,
+  blockId: z.string().uuid(),
+  materialId: z.enum(["alu_6061", "steel_45", "rubber_nbr", "abs_plastic", "brass_h62", "lipo_pack"]),
+}, async ({ project, output, blockId, materialId }) => {
+  const input = await readPath(project, ".efproj")
+  return writeProject(output, async target => ({
+    file: relative(root, target),
+    block: JSON.parse(await command(["blocks-set-material", input, target, blockId, materialId])),
+  }))
+})
+tool("add_block_constraint", "Add an explicit mechanical constraint (fixed, revolute, prismatic, gear, spring_damper, universal) between two 3D parts in a new .efproj copy", {
+  project: projectArg,
+  output: projectArg,
+  kind: z.enum(["fixed", "revolute", "prismatic", "gear", "spring_damper", "universal"]),
+  parentBlockId: z.string().uuid(),
+  childBlockId: z.string().uuid(),
+  axisX: z.number().finite().default(0),
+  axisY: z.number().finite().default(1),
+  axisZ: z.number().finite().default(0),
+  damping: z.number().finite().min(0).default(0.015),
+  stiffness: z.number().finite().min(0).default(0),
+  gearRatio: z.number().finite().default(0),
+}, async ({ project, output, kind, parentBlockId, childBlockId, axisX, axisY, axisZ, damping, stiffness, gearRatio }) => {
+  const input = await readPath(project, ".efproj")
+  return writeProject(output, async target => ({
+    file: relative(root, target),
+    constraint: JSON.parse(await command([
+      "blocks-add-constraint", input, target, kind, parentBlockId, childBlockId,
+      String(axisX), String(axisY), String(axisZ), String(damping), String(stiffness), String(gearRatio),
+    ])),
+  }))
+})
+tool("inspect_block_assembly", "Inspect a Forge3D assembly including part instances, parameters, explicit constraints, auto-detected candidate mates, and 3D wires", {
+  project: projectArg,
+}, async ({ project }) => JSON.parse(await command(["blocks-inspect", await readPath(project, ".efproj")])))
+tool("photo_match_parts", "Import a device photo, match observed parts against ElectroForge's 24 standard engineering parts, and write a pending human-confirmation draft JSON", {
+  photo: projectArg,
+  observations: z.array(z.object({
+    rawName: z.string().min(1).max(80),
+    quantity: z.number().int().min(1).max(32).default(1),
+    specText: z.string().max(120).optional(),
+    evidenceNote: z.string().max(160).optional(),
+  })).min(1).max(32),
+  draftOutput: projectArg,
+}, async ({ photo, observations, draftOutput }) => {
+  const photoPath = resolve(root, photo)
+  if (!photoPath.startsWith(root + sep)) throw new Error("photo must stay inside workspace")
+  const outPath = await newFile(draftOutput, ".json")
+  const obsFile = join(tmpdir(), `ef-obs-${Date.now()}-${Math.random().toString(16).slice(2)}.json`)
+  await writeFile(obsFile, JSON.stringify(observations), "utf8")
+  try {
+    const draft = JSON.parse(await command(["photo-match", photoPath, obsFile, outPath]))
+    return { draftFile: relative(root, outPath), draft }
+  } finally {
+    await unlink(obsFile).catch(() => {})
+  }
+})
+tool("photo_confirm_and_assemble", "Confirm a matched photo draft and build a mechanically constrained, electrically wired .efproj assembly", {
+  draft: projectArg,
+  output: projectArg,
+}, async ({ draft, output }) => {
+  const draftPath = await readPath(draft, ".json")
+  return writeProject(output, async target => ({
+    file: relative(root, target),
+    summary: JSON.parse(await command(["photo-confirm-assemble", draftPath, target])),
+  }))
+})
+tool("diagnose_electromechanical", "Import electromechanical measurement CSV, run real MuJoCo + bidirectional electrical fault-hypothesis co-simulations, rank candidates by residual, and optionally export a Markdown diagnosis report", {
+  project: projectArg,
+  measurementsCsv: projectArg,
+  reportOutput: projectArg.optional(),
+  photoDraft: projectArg.optional(),
+}, async ({ project, measurementsCsv, reportOutput, photoDraft }) => {
+  const projPath = await readPath(project, ".efproj")
+  const csvPath = await readPath(measurementsCsv, ".csv")
+  let repDest
+  if (reportOutput !== undefined) {
+    repDest = await newFile(reportOutput, ".md")
+    await writeFile(repDest, "", { flag: "wx" })
+  }
+  const draftPath = photoDraft !== undefined ? await readPath(photoDraft, ".json") : null
+  try {
+    const cliArgs = ["em-diagnose", projPath, csvPath]
+    if (repDest) cliArgs.push(repDest)
+    else if (draftPath) cliArgs.push("-")
+    if (draftPath) cliArgs.push(draftPath)
+    const report = JSON.parse(await command(cliArgs))
+    return { report, ...(repDest ? { reportFile: relative(root, repDest) } : {}) }
+  } catch (error) {
+    if (repDest) await unlink(repDest).catch(() => {})
+    throw error
+  }
+})
+tool("run_blocks_simulation", "Run coupled MuJoCo 4.1.0 + electrical simulation on a Forge3D project (honoring 3D slope/friction/obstacles), compute CoM support-polygon stability, and optionally export UTF-8 telemetry CSV", {
+  project: projectArg,
+  durationSeconds: z.number().finite().min(0.05).max(30).default(1.2),
+  throttle: z.number().finite().min(-1).max(1).default(1),
+  steer: z.number().finite().min(-1).max(1).default(0),
+  csvOutput: projectArg.optional(),
+}, async ({ project, durationSeconds, throttle, steer, csvOutput }) => {
+  const input = await readPath(project, ".efproj")
+  const stability = JSON.parse(await command(["blocks-stability", input]))
+  let csvDest
+  if (csvOutput !== undefined) {
+    csvDest = await newFile(csvOutput, ".csv")
+    await writeFile(csvDest, "", { flag: "wx" })
+  }
+  try {
+    const args = ["blocks-run", input, String(durationSeconds), String(throttle), String(steer), ...(csvDest ? [csvDest] : [])]
+    const simulation = JSON.parse(await command(args))
+    if (csvDest) delete simulation.csvPath
+    return { simulation, stability, ...(csvDest ? { csvFile: relative(root, csvDest) } : {}) }
+  } catch (error) {
+    if (csvDest) await unlink(csvDest).catch(() => {})
+    throw error
+  }
 })
 tool("add_part", "Add an electrical component to a new copy of the project", {
   ...editShape, target: editShape.target.optional(), kind,

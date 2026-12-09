@@ -142,7 +142,7 @@ namespace ElectroForge.Desktop
             {
                 fill = pressed ? Theme.AccentPressed : hover ? Theme.AccentHover : Theme.Accent;
                 line = fill;
-                ink = Color.White;
+                ink = Theme.AccentOnPrimary;
             }
             else if (Kind == ButtonKind.Tinted)
             {
@@ -329,7 +329,8 @@ namespace ElectroForge.Desktop
         [DllImport("user32.dll", CharSet = CharSet.Unicode)]
         private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr parameter, string text);
 
-        private Color line = Theme.Border;
+        private bool focused;
+        private Color? customLine;
 
         internal UiTextBox()
         {
@@ -339,7 +340,11 @@ namespace ElectroForge.Desktop
             Font = Theme.Body;
         }
 
-        public Color LineColor { get { return line; } set { line = value; PaintLine(); } }
+        public Color LineColor
+        {
+            get { return customLine ?? (focused ? Theme.Accent : Theme.Border); }
+            set { customLine = value; PaintLine(); }
+        }
         public string CueText { get; set; }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -348,8 +353,8 @@ namespace ElectroForge.Desktop
             if (!string.IsNullOrEmpty(CueText)) SendMessage(Handle, EM_SETCUEBANNER, new IntPtr(1), CueText);
         }
 
-        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); line = Theme.Accent; PaintLine(); }
-        protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); line = Theme.Border; PaintLine(); }
+        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); focused = true; PaintLine(); }
+        protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); focused = false; PaintLine(); }
 
         protected override void WndProc(ref Message m)
         {
@@ -365,7 +370,7 @@ namespace ElectroForge.Desktop
             try
             {
                 using (var g = Graphics.FromHdc(dc))
-                using (var pen = new Pen(line)) g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+                using (var pen = new Pen(LineColor)) g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
             }
             finally { ReleaseDC(Handle, dc); }
         }
@@ -381,7 +386,7 @@ namespace ElectroForge.Desktop
         [DllImport("user32.dll")] private static extern IntPtr GetWindowDC(IntPtr window);
         [DllImport("user32.dll")] private static extern int ReleaseDC(IntPtr window, IntPtr dc);
 
-        private Color line = Theme.Border;
+        private bool focused;
 
         internal UiNumeric()
         {
@@ -392,8 +397,8 @@ namespace ElectroForge.Desktop
             TextAlign = HorizontalAlignment.Right;
         }
 
-        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); line = Theme.Accent; PaintLine(); }
-        protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); line = Theme.Border; PaintLine(); }
+        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); focused = true; PaintLine(); }
+        protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); focused = false; PaintLine(); }
 
         protected override void WndProc(ref Message m)
         {
@@ -409,7 +414,7 @@ namespace ElectroForge.Desktop
             try
             {
                 using (var g = Graphics.FromHdc(dc))
-                using (var pen = new Pen(line)) g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+                using (var pen = new Pen(focused ? Theme.Accent : Theme.Border)) g.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
             }
             finally { ReleaseDC(Handle, dc); }
         }
@@ -732,20 +737,97 @@ namespace ElectroForge.Desktop
         }
     }
 
-    /// <summary>Application title bar with the product mark and the current project state.</summary>
+    /// <summary>Unified single-row Forge Header with product mark, 2 core stage capsules (2D/3D), theme switcher, Ctrl+K command trigger and F5 solve button.</summary>
     internal sealed class HeaderBar : Control
     {
+        private static readonly string[] StageTitlesFull = { "电路 2D", "积木 3D" };
+        private static readonly string[] StageTitlesCompact = { "电路 2D", "积木 3D" };
+        private static readonly string[] StageIcons = { "bolt", "cube" };
+
+        private readonly Rectangle[] stageRects = new Rectangle[2];
+        private Rectangle hubBtnRect;
+        private Rectangle projectPillRect;
+        private Rectangle themeBtnRect;
+        private Rectangle commandBtnRect;
+        private Rectangle runBtnRect;
+        private int hoverStage = -1;
+        private string hoverAction;
+
         internal HeaderBar()
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             Dock = DockStyle.Fill;
-            Height = 46;
+            Height = 52;
+            ActiveStage = 0;
         }
 
         public string ProjectName { get; set; }
         public bool Dirty { get; set; }
         public bool SolverReady { get; set; }
+        public bool Busy { get; set; }
+        public bool PhysicsRunning { get; set; }
+        public int ActiveStage { get; set; }
+
+        public event Action<int> StageSelected;
+        public event Action StartHubClicked;
+        public event Action ProjectClicked;
+        public event Action ThemeClicked;
+        public event Action CommandPaletteClicked;
+        public event Action RunClicked;
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            var nextStage = -1;
+            for (var i = 0; i < stageRects.Length; i++)
+                if (stageRects[i].Contains(e.Location)) { nextStage = i; break; }
+            string nextAction = null;
+            if (runBtnRect.Contains(e.Location)) nextAction = "run";
+            else if (commandBtnRect.Contains(e.Location)) nextAction = "cmd";
+            else if (themeBtnRect.Contains(e.Location)) nextAction = "theme";
+            else if (projectPillRect.Contains(e.Location)) nextAction = "project";
+            else if (hubBtnRect.Contains(e.Location)) nextAction = "hub";
+
+            Cursor = (nextStage >= 0 || nextAction != null) ? Cursors.Hand : Cursors.Default;
+            if (nextStage != hoverStage || nextAction != hoverAction)
+            {
+                hoverStage = nextStage;
+                hoverAction = nextAction;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            Cursor = Cursors.Default;
+            if (hoverStage != -1 || hoverAction != null)
+            {
+                hoverStage = -1;
+                hoverAction = null;
+                Invalidate();
+            }
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            for (var i = 0; i < stageRects.Length; i++)
+            {
+                if (stageRects[i].Contains(e.Location))
+                {
+                    if (StageSelected != null) StageSelected(i);
+                    return;
+                }
+            }
+            if (runBtnRect.Contains(e.Location)) { if (!Busy && RunClicked != null) RunClicked(); }
+            else if (commandBtnRect.Contains(e.Location)) { if (CommandPaletteClicked != null) CommandPaletteClicked(); }
+            else if (themeBtnRect.Contains(e.Location)) { if (ThemeClicked != null) ThemeClicked(); }
+            else if (projectPillRect.Contains(e.Location)) { if (ProjectClicked != null) ProjectClicked(); }
+            else if (hubBtnRect.Contains(e.Location)) { if (StartHubClicked != null) StartHubClicked(); }
+        }
 
         protected override void OnPaint(PaintEventArgs e)
         {
@@ -753,32 +835,151 @@ namespace ElectroForge.Desktop
             g.SmoothingMode = SmoothingMode.AntiAlias;
             using (var chrome = new LinearGradientBrush(ClientRectangle, Theme.ChromeTop, Theme.ChromeBottom, LinearGradientMode.Vertical))
                 g.FillRectangle(chrome, ClientRectangle);
-            using (var rule = new LinearGradientBrush(new Rectangle(0, Height - 2, Width, 2), Theme.Teal, Theme.Accent, LinearGradientMode.Horizontal))
+            using (var rule = new LinearGradientBrush(new Rectangle(0, Height - 2, Math.Max(1, Width), 2), Theme.Accent, Theme.Teal, LinearGradientMode.Horizontal))
                 g.FillRectangle(rule, 0, Height - 2, Width, 2);
 
-            var mark = new Rectangle(16, 9, 26, 26);
-            using (var path = Theme.Rounded(mark, 7))
-            using (var fill = new LinearGradientBrush(mark, Color.FromArgb(56, 189, 248), Theme.Accent, LinearGradientMode.ForwardDiagonal))
+            var compact = Width < 1180;
+            var ultraCompact = Width < 960;
+            var midY = (Height - 2) / 2;
+
+            // 1. Left: ElectroForge Mark + Wordmark + Active Project Pill
+            var mark = new Rectangle(12, midY - 14, 28, 28);
+            using (var path = Theme.Rounded(mark, 8))
+            using (var fill = new LinearGradientBrush(mark, Theme.AccentHover, Theme.Accent, LinearGradientMode.ForwardDiagonal))
                 g.FillPath(fill, path);
-            Theme.DrawIcon(g, "bolt", new RectangleF(mark.X + 5, mark.Y + 5, 16, 16), Color.White);
-            var wordmark = Theme.Measure("ElectroForge", Theme.Title).Width;
-            Theme.Label(g, "ElectroForge", Theme.Title, new Rectangle(52, 0, wordmark + 16, Height - 2), Theme.ChromeText,
-                TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
-            Theme.Label(g, "电路 · 机电 · AI 工作台", Theme.Small, new Rectangle(52 + wordmark + 14, 1, 200, Height - 2), Theme.ChromeMuted,
+            Theme.DrawIcon(g, "bolt", new RectangleF(mark.X + 6, mark.Y + 6, 16, 16), Theme.AccentOnPrimary);
+
+            var wordmarkWidth = Theme.Measure("ElectroForge", Theme.Title).Width;
+            Theme.Label(g, "ElectroForge", Theme.Title, new Rectangle(46, 0, wordmarkWidth + 10, Height - 2), Theme.ChromeText,
                 TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
 
-            var name = string.IsNullOrWhiteSpace(ProjectName) ? "未命名工程" : ProjectName;
-            var nameWidth = Theme.Measure(name, Theme.Body).Width;
-            var pill = new Rectangle(Width - nameWidth - 62, 10, nameWidth + 46, 24);
-            Theme.FillRounded(g, pill, 12, Theme.ChromeLine);
+            var leftCursor = 48 + wordmarkWidth + 8;
+
+            // Start Hub quick pill (always visible)
+            var hubLabel = ultraCompact ? "启动" : "启动台";
+            var hubW = Theme.Measure(hubLabel, Theme.Small).Width + 28;
+            hubBtnRect = new Rectangle(leftCursor, midY - 13, hubW, 26);
+            Theme.FillRounded(g, hubBtnRect, 7, hoverAction == "hub" ? Theme.SurfaceHover : Theme.SurfaceAlt);
+            Theme.StrokeRounded(g, hubBtnRect, 7, hoverAction == "hub" ? Theme.AccentBorder : Theme.Border);
+            Theme.DrawIcon(g, "compass", new RectangleF(hubBtnRect.X + 7, hubBtnRect.Y + 6, 13, 13), Theme.Accent);
+            Theme.Label(g, hubLabel, Theme.Small, new Rectangle(hubBtnRect.X + 22, hubBtnRect.Y, hubBtnRect.Width - 25, hubBtnRect.Height),
+                Theme.ChromeText, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+            leftCursor = hubBtnRect.Right + 6;
+
+            // Active Project Pill (compact on smaller windows, never hidden)
+            var projText = compact
+                ? (Dirty ? "工程 *" : "工程")
+                : (string.IsNullOrWhiteSpace(ProjectName) ? "未命名工程" : ProjectName);
+            if (!compact && projText.Length > 14) projText = projText.Substring(0, 13) + "…";
+            var projDisplay = !compact && Dirty ? projText + " *" : projText;
+            var pw = Math.Min(compact ? 84 : 176, Theme.Measure(projDisplay, Theme.Small).Width + 42);
+            projectPillRect = new Rectangle(leftCursor, midY - 13, pw, 26);
+            Theme.FillRounded(g, projectPillRect, 7, hoverAction == "project" ? Theme.SurfaceHover : Theme.ChromeLine);
+            Theme.StrokeRounded(g, projectPillRect, 7, Theme.Border);
             using (var dot = new SolidBrush(Dirty ? Theme.Warning : Theme.Success))
-                g.FillEllipse(dot, pill.X + 11, pill.Y + 9, 6, 6);
-            Theme.Label(g, name, Theme.Body, new Rectangle(pill.X + 24, pill.Y, pill.Width - 30, pill.Height), Theme.ChromeText,
-                TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+                g.FillEllipse(dot, projectPillRect.X + 9, projectPillRect.Y + 10, 6, 6);
+            Theme.Label(g, projDisplay, Theme.Small,
+                new Rectangle(projectPillRect.X + 20, projectPillRect.Y, projectPillRect.Width - 34, projectPillRect.Height),
+                Theme.ChromeText, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+            Theme.DrawIcon(g, "chevron-down", new RectangleF(projectPillRect.Right - 16, projectPillRect.Y + 7, 12, 12), Theme.ChromeMuted);
+            leftCursor = projectPillRect.Right + 8;
+
+            // 2. Right: Stage-Aware Primary Action Pill (2D Solve F5 / 3D MuJoCo F5) + Command Palette Ctrl+K + Theme Switcher
+            string runLabel;
+            string runIcon;
+            if (ActiveStage == 1)
+            {
+                runLabel = PhysicsRunning ? (ultraCompact ? "停止 Esc" : "停止物理 Esc") : (ultraCompact ? "物理 F5" : "运行物理 F5");
+                runIcon = PhysicsRunning ? "stop" : "play";
+            }
+            else
+            {
+                runLabel = ultraCompact ? "运行 F5" : "运行仿真 F5";
+                runIcon = "play";
+            }
+            var runW = Theme.Measure(runLabel, Theme.SmallBold).Width + 34;
+            runBtnRect = new Rectangle(Width - runW - 12, midY - 15, runW, 30);
+            var runFill = Busy
+                ? Theme.SurfaceAlt
+                : (ActiveStage == 1 && PhysicsRunning)
+                    ? (hoverAction == "run" ? Theme.Danger : Theme.Warning)
+                    : (hoverAction == "run" ? Theme.AccentHover : Theme.Accent);
+            Theme.FillRounded(g, runBtnRect, 8, runFill);
+            Theme.DrawIcon(g, runIcon, new RectangleF(runBtnRect.X + 9, runBtnRect.Y + 8, 14, 14), Busy ? Theme.Muted : Theme.AccentOnPrimary);
+            Theme.Label(g, runLabel, Theme.SmallBold, new Rectangle(runBtnRect.X + 24, runBtnRect.Y, runBtnRect.Width - 28, runBtnRect.Height),
+                Busy ? Theme.Muted : Theme.AccentOnPrimary, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+
+            var cmdLabel = ultraCompact ? "命令 Ctrl+K" : "命令箱 Ctrl+K";
+            var cmdW = Theme.Measure(cmdLabel, Theme.Small).Width + 32;
+            commandBtnRect = new Rectangle(runBtnRect.Left - cmdW - 7, midY - 15, cmdW, 30);
+            Theme.FillRounded(g, commandBtnRect, 8, hoverAction == "cmd" ? Theme.SurfaceHover : Theme.SurfaceAlt);
+            Theme.StrokeRounded(g, commandBtnRect, 8, hoverAction == "cmd" ? Theme.AccentBorder : Theme.Border);
+            Theme.DrawIcon(g, "command", new RectangleF(commandBtnRect.X + 8, commandBtnRect.Y + 8, 14, 14), Theme.Accent);
+            Theme.Label(g, cmdLabel, Theme.Small, new Rectangle(commandBtnRect.X + 24, commandBtnRect.Y, commandBtnRect.Width - 28, commandBtnRect.Height),
+                Theme.ChromeText, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+
+            var themeName = Theme.PaletteLabel(Theme.CurrentPalette);
+            var themeLabel = ultraCompact ? "" : themeName;
+            var themeW = ultraCompact ? 32 : Theme.Measure(themeLabel, Theme.Small).Width + 32;
+            themeBtnRect = new Rectangle(commandBtnRect.Left - themeW - 7, midY - 15, themeW, 30);
+            Theme.FillRounded(g, themeBtnRect, 8, hoverAction == "theme" ? Theme.SurfaceHover : Theme.SurfaceAlt);
+            Theme.StrokeRounded(g, themeBtnRect, 8, hoverAction == "theme" ? Theme.BorderStrong : Theme.Border);
+            Theme.DrawIcon(g, "palette", new RectangleF(themeBtnRect.X + (ultraCompact ? 9 : 8), themeBtnRect.Y + 8, 14, 14), Theme.Teal);
+            if (!ultraCompact)
+                Theme.Label(g, themeLabel, Theme.Small, new Rectangle(themeBtnRect.X + 24, themeBtnRect.Y, themeBtnRect.Width - 28, themeBtnRect.Height),
+                    Theme.ChromeMuted, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+
+            var rightLimit = themeBtnRect.Left - 10;
+
+            // 3. Center: 2 Core Stage Capsule Switcher (2D Circuit <-> 3D Forge3D)
+            var titles = compact ? StageTitlesCompact : StageTitlesFull;
+            var count = titles.Length;
+            var itemWidths = new int[count];
+            var totalTrayWidth = 8;
+            for (var i = 0; i < count; i++)
+            {
+                itemWidths[i] = Theme.Measure(titles[i], Theme.SmallBold).Width + 38;
+                totalTrayWidth += itemWidths[i] + (i < count - 1 ? 4 : 0);
+            }
+            var availableCenter = Math.Max(140, rightLimit - leftCursor);
+            if (totalTrayWidth > availableCenter)
+            {
+                var each = Math.Max(60, (availableCenter - 12) / count);
+                totalTrayWidth = 8 + each * count + 4 * (count - 1);
+                for (var i = 0; i < count; i++) itemWidths[i] = each;
+            }
+            var trayX = leftCursor + Math.Max(0, (availableCenter - totalTrayWidth) / 2);
+            var idealCenterTrayX = (Width - totalTrayWidth) / 2;
+            if (idealCenterTrayX >= leftCursor && idealCenterTrayX + totalTrayWidth <= rightLimit)
+                trayX = idealCenterTrayX;
+
+            var tray = new Rectangle(trayX, midY - 16, totalTrayWidth, 32);
+            Theme.FillRounded(g, tray, 9, Theme.SurfaceSunken);
+            Theme.StrokeRounded(g, tray, 9, Theme.Border);
+
+            var cx = tray.X + 4;
+            for (var i = 0; i < count; i++)
+            {
+                var pill = new Rectangle(cx, tray.Y + 3, itemWidths[i], 26);
+                stageRects[i] = pill;
+                var active = i == ActiveStage;
+                var hot = i == hoverStage && !active;
+                if (active)
+                    Theme.FillRounded(g, pill, 6, Theme.Accent);
+                else if (hot)
+                    Theme.FillRounded(g, pill, 6, Theme.SurfaceHover);
+
+                var fg = active ? Theme.AccentOnPrimary : hot ? Theme.ChromeText : Theme.ChromeMuted;
+                Theme.DrawIcon(g, StageIcons[i], new RectangleF(pill.X + 9, pill.Y + 6, 14, 14), active ? Theme.AccentOnPrimary : (i == 1 ? Theme.Teal : fg));
+                Theme.Label(g, titles[i], active ? Theme.SmallBold : Theme.Small,
+                    new Rectangle(pill.X + 26, pill.Y, Math.Max(10, pill.Width - 30), pill.Height), fg,
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+                cx += itemWidths[i] + 4;
+            }
         }
     }
 
-    /// <summary>Bottom status strip with message state, solver readiness and shortcut hints.</summary>
+    /// <summary>Bottom instrument-grade status strip with message state, active theme badge and solver telemetry.</summary>
     internal sealed class StatusStrip : Control
     {
         internal StatusStrip()
@@ -786,7 +987,7 @@ namespace ElectroForge.Desktop
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             Dock = DockStyle.Fill;
-            Height = 34;
+            Height = 32;
         }
 
         public string Message { get; set; }
@@ -798,21 +999,31 @@ namespace ElectroForge.Desktop
         {
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var back = new SolidBrush(Theme.SurfaceAlt)) g.FillRectangle(back, ClientRectangle);
+            using (var back = new SolidBrush(Theme.ChromeTop)) g.FillRectangle(back, ClientRectangle);
             using (var pen = new Pen(Theme.Border)) g.DrawLine(pen, 0, 0, Width, 0);
-            var middle = Height / 2 + 1;
-            using (var dot = new SolidBrush(Error ? Theme.Danger : Theme.Accent)) g.FillEllipse(dot, 16, middle - 3, 6, 6);
-            Theme.Label(g, Message ?? string.Empty, Theme.Body, new Rectangle(32, 1, Math.Max(40, Width - 520), Height - 1),
+            var middle = Height / 2;
+            using (var dot = new SolidBrush(Error ? Theme.Danger : Theme.Accent)) g.FillEllipse(dot, 14, middle - 3, 6, 6);
+
+            var chipText = SolverReady ? "ngspice 47 已就绪" : "未找到求解器";
+            var chipWidth = Theme.Measure(chipText, Theme.MonoSmall).Width + 24;
+            var chip = new Rectangle(Width - chipWidth - 12, middle - 10, chipWidth, 20);
+            Theme.Chip(g, chipText, Theme.MonoSmall, chip, SolverReady ? Theme.SuccessSoft : Theme.DangerSoft,
+                SolverReady ? Theme.SuccessSoft : Theme.DangerSoft, SolverReady ? Theme.Success : Theme.Danger);
+
+            var themeTag = "主题: " + Theme.PaletteLabel(Theme.CurrentPalette);
+            var themeTagW = Theme.Measure(themeTag, Theme.Small).Width + 18;
+            var themeRect = new Rectangle(chip.Left - themeTagW - 8, middle - 10, themeTagW, 20);
+            if (Width >= 900)
+                Theme.Chip(g, themeTag, Theme.Small, themeRect, Theme.SurfaceAlt, Theme.Border, Theme.Muted);
+            else
+                themeRect = chip;
+
+            var rightEdge = themeRect.Left - 12;
+            Theme.Label(g, Message ?? string.Empty, Theme.Small, new Rectangle(28, 0, Math.Max(40, rightEdge - 36), Height),
                 Error ? Theme.Danger : Theme.InkSoft, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
 
-            var chipText = SolverReady ? "ngspice 已就绪" : "未找到求解器";
-            var chipWidth = Theme.Measure(chipText, Theme.Small).Width + 30;
-            var chip = new Rectangle(Width - chipWidth - 14, middle - 11, chipWidth, 22);
-            Theme.Chip(g, chipText, Theme.Small, chip, SolverReady ? Theme.SuccessSoft : Theme.DangerSoft,
-                SolverReady ? Theme.SuccessSoft : Theme.DangerSoft, SolverReady ? Theme.Success : Theme.Danger);
-            using (var dot = new SolidBrush(SolverReady ? Theme.Success : Theme.Danger)) g.FillEllipse(dot, chip.X + 9, chip.Y + 8, 6, 6);
-            if (!string.IsNullOrEmpty(Hint))
-                Theme.Label(g, Hint, Theme.Small, new Rectangle(0, 1, chip.Left - 14, Height - 1), Theme.Faint,
+            if (!string.IsNullOrEmpty(Hint) && Width >= 1180)
+                Theme.Label(g, Hint, Theme.Small, new Rectangle(rightEdge - 340, 0, 332, Height), Theme.Faint,
                     TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
         }
     }

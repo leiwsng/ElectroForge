@@ -16,13 +16,22 @@ namespace ElectroForge.Desktop
     /// </summary>
     internal sealed class PhasorCanvas : Control
     {
-        private static readonly Color[] Palette = {
+        private static readonly Color[] DarkPalette = {
+            Color.FromArgb(245, 158, 11),
+            Color.FromArgb(45, 212, 191),
+            Color.FromArgb(56, 189, 248),
+            Color.FromArgb(248, 113, 113),
+            Color.FromArgb(192, 132, 252),
+            Color.FromArgb(52, 211, 153)
+        };
+
+        private static readonly Color[] LightPalette = {
+            Color.FromArgb(217, 78, 20),
+            Color.FromArgb(15, 118, 110),
             Color.FromArgb(37, 99, 235),
             Color.FromArgb(220, 38, 38),
-            Color.FromArgb(5, 150, 105),
-            Color.FromArgb(217, 119, 6),
             Color.FromArgb(124, 58, 237),
-            Color.FromArgb(8, 145, 178)
+            Color.FromArgb(5, 150, 105)
         };
 
         private AcPowerReport report;
@@ -48,7 +57,7 @@ namespace ElectroForge.Desktop
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
-                DrawScene(g, new Rectangle(0, 0, width, height), 1.6f);
+                DrawScene(g, new Rectangle(0, 0, width, height), 1.6f, true);
                 bitmap.Save(path, ImageFormat.Png);
             }
         }
@@ -58,17 +67,18 @@ namespace ElectroForge.Desktop
             base.OnPaint(e);
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
             e.Graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
-            DrawScene(e.Graphics, ClientRectangle, 1.0f);
+            DrawScene(e.Graphics, ClientRectangle, 1.0f, Theme.IsLight);
         }
 
-        private void DrawScene(Graphics g, Rectangle bounds, float scale)
+        private void DrawScene(Graphics g, Rectangle bounds, float scale, bool printLight)
         {
-            g.Clear(Theme.Canvas);
+            g.Clear(printLight ? Color.FromArgb(252, 251, 247) : Theme.Canvas);
+            var activePalette = printLight ? LightPalette : DarkPalette;
             using (var titleFont = new Font("Microsoft YaHei UI", 9.5f * scale, FontStyle.Bold))
-            using (var labelFont = new Font("Microsoft YaHei UI", 8.2f * scale, FontStyle.Regular))
+            using (var labelFont = new Font("Consolas", 8.4f * scale, FontStyle.Regular))
             using (var smallFont = new Font("Microsoft YaHei UI", 7.8f * scale, FontStyle.Regular))
-            using (var ink = new SolidBrush(Color.FromArgb(30, 41, 59)))
-            using (var muted = new SolidBrush(Color.FromArgb(100, 116, 139)))
+            using (var ink = new SolidBrush(printLight ? Color.FromArgb(24, 24, 27) : Theme.Ink))
+            using (var muted = new SolidBrush(printLight ? Color.FromArgb(100, 100, 105) : Theme.Muted))
             {
                 var header = report == null || !report.FrequencyHz.HasValue
                     ? "交流有效值相量图（实线：电压 U∠φ，虚线：电流 I∠φ）"
@@ -83,8 +93,8 @@ namespace ElectroForge.Desktop
                 var cy = top + (bounds.Height - top - footer) * 0.5f;
 
                 // Polar grid
-                using (var gridPen = new Pen(Color.FromArgb(226, 232, 240), 1f * scale))
-                using (var axisPen = new Pen(Color.FromArgb(148, 163, 184), 1.1f * scale))
+                using (var gridPen = new Pen(printLight ? Color.FromArgb(224, 220, 210) : Theme.ChartGrid, 1f * scale))
+                using (var axisPen = new Pen(printLight ? Color.FromArgb(164, 158, 146) : Theme.BorderStrong, 1.1f * scale))
                 {
                     for (var ring = 1; ring <= 3; ring++)
                     {
@@ -117,7 +127,7 @@ namespace ElectroForge.Desktop
 
                 var colorByPart = new Dictionary<string, Color>(StringComparer.OrdinalIgnoreCase);
                 for (var i = 0; i < report.Branches.Count; i++)
-                    colorByPart[report.Branches[i].Part] = Palette[i % Palette.Length];
+                    colorByPart[report.Branches[i].Part] = activePalette[i % activePalette.Length];
 
                 foreach (var branch in voltageVectors)
                 {

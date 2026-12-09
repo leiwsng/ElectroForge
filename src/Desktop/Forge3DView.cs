@@ -19,27 +19,54 @@ using HelixToolkit.Wpf;
 namespace ElectroForge.Desktop
 {
     /// <summary>
-    /// Forge3D Milestone 3.1: Besiege-style grid-snapped 3D electromechanical block builder.
-    /// Supports raycast face-snapping, translucent green/red ghost preview, 24 discrete orientations (R/F),
-    /// Y-mirror symmetry (M), undo/redo (Ctrl+Z/Y), live engineering summary, and MuJoCo MJCF export.
+    /// Forge3D Stage 2 Workbench (Phase 4 M4.1 + Ergonomic 3D Interaction Overhaul):
+    /// - Deterministic Z-up Turntable Camera (never tilts horizon crooked; frames actual machine instead of background grid;
+    ///   supports Left-Drag OR Right-Drag orbit, Middle-Drag OR Shift+Drag pan, clamped wheel zoom, and 1-click view presets including Bottom/Chassis view).
+    /// - Continuous Ground + Block-Face Snapping with composite translucent ghosts, Ctrl+Wheel rotation, Shift+Wheel (Q/E) alignment nudge,
+    ///   right-click block context menu, and middle-click eyedropper.
+    /// - Direct 2-Click 3D Terminal Sphere Wiring with live rubber-band wire preview (no forced popup menus).
+    /// - Live 60fps MuJoCo 4.1.0 physics, multi-trace telemetry chart, and UTF-8 CSV export.
     /// </summary>
     internal sealed class Forge3DView : UserControl
     {
+        private static readonly string[][] ArenaPresetItems =
+        {
+            new[] { BlockEnvironment.PresetFlat, "场地：平地基准 (0°, μ=0.80)" },
+            new[] { BlockEnvironment.PresetClimb12, "场地：12° 爬坡道 (μ=0.90)" },
+            new[] { BlockEnvironment.PresetBumpsSteps, "场地：连续减速带与双级台阶" },
+            new[] { BlockEnvironment.PresetWetLowFriction, "场地：低摩擦湿滑地面 (μ=0.25)" }
+        };
+
+        private sealed class TerminalPinTag
+        {
+            public BlockInstance Block;
+            public string Terminal;
+            public Point3D Position;
+        }
+
         private readonly HelixViewport3D viewport = new HelixViewport3D();
         private readonly ElementHost host;
+        private readonly FlowLayoutPanel topBar;
+        private readonly FlowLayoutPanel cameraBar;
         private readonly FlowLayoutPanel palette = new FlowLayoutPanel
         {
             Dock = DockStyle.Bottom,
-            Height = 96,
+            Height = 100,
             AutoScroll = true,
             WrapContents = true,
             BackColor = Theme.SurfaceAlt,
             Padding = new Padding(8, 6, 8, 6)
         };
+        private readonly ForgeTelemetryChart telemetryChart = new ForgeTelemetryChart
+        {
+            Dock = DockStyle.Bottom,
+            Height = 116,
+            Visible = false
+        };
         private readonly Panel sidePanel = new Panel
         {
             Dock = DockStyle.Right,
-            Width = 250,
+            Width = 276,
             BackColor = Theme.SurfaceAlt,
             AutoScroll = true,
             Padding = new Padding(10)
@@ -49,7 +76,7 @@ namespace ElectroForge.Desktop
             AutoSize = true,
             ForeColor = Theme.InkSoft,
             Font = Theme.Small,
-            Padding = new Padding(8, 7, 6, 4)
+            Padding = new Padding(6, 7, 6, 4)
         };
         private readonly Label summaryLabel = new Label
         {
@@ -57,16 +84,16 @@ namespace ElectroForge.Desktop
             AutoSize = true,
             Font = Theme.Small,
             ForeColor = Theme.Ink,
-            MaximumSize = new System.Drawing.Size(226, 0)
+            MaximumSize = new System.Drawing.Size(248, 0)
         };
         private readonly Label warningsLabel = new Label
         {
             Dock = DockStyle.Top,
             AutoSize = true,
             Font = Theme.Small,
-            ForeColor = System.Drawing.Color.FromArgb(180, 60, 20),
-            MaximumSize = new System.Drawing.Size(226, 0),
-            Padding = new Padding(0, 8, 0, 0)
+            ForeColor = Theme.Warning,
+            MaximumSize = new System.Drawing.Size(248, 0),
+            Padding = new Padding(0, 6, 0, 4)
         };
         private readonly Label partInfoLabel = new Label
         {
@@ -74,28 +101,103 @@ namespace ElectroForge.Desktop
             AutoSize = true,
             Font = Theme.Small,
             ForeColor = Theme.Muted,
-            MaximumSize = new System.Drawing.Size(226, 0),
+            MaximumSize = new System.Drawing.Size(248, 0),
+            Padding = new Padding(0, 6, 0, 4)
+        };
+        private readonly Label arenaInfoLabel = new Label
+        {
+            Dock = DockStyle.Top,
+            AutoSize = true,
+            Font = Theme.Small,
+            ForeColor = Theme.Muted,
+            MaximumSize = new System.Drawing.Size(248, 0),
+            Padding = new Padding(0, 4, 0, 4)
+        };
+        private readonly Label helpLabel = new Label
+        {
+            Text = "三维操控：\n• 左/右键拖拽：平稳旋转视角\n• 中键或 Shift+拖拽：平移视角\n• 滚轮：缩放 · H：聚焦整机\n• Ctrl+滚轮 或 R/F：旋转待放积木\n• Shift+滚轮 或 Q/E：微调吸附偏移\n• 左键单击：放置积木 / 点选端子\n• 右键单击积木：旋转/拆线/删除菜单\n• 中键单击积木：吸管拾取同款",
+            Font = Theme.Small,
+            ForeColor = Theme.Muted,
+            Dock = DockStyle.Bottom,
+            AutoSize = true,
+            MaximumSize = new System.Drawing.Size(248, 0),
             Padding = new Padding(0, 8, 0, 0)
         };
+
+        private readonly UiCheck showComCheck = new UiCheck
+        {
+            Text = "显示质心与接地支撑多边形",
+            Checked = true,
+            Dock = DockStyle.Top,
+            Height = 28
+        };
+        private readonly UiCheck showConstraintsCheck = new UiCheck
+        {
+            Text = "显示机械约束与旋转轴线",
+            Checked = true,
+            Dock = DockStyle.Top,
+            Height = 28
+        };
+        private readonly TreeView assemblyTree = new TreeView
+        {
+            Height = 128,
+            Dock = DockStyle.Top,
+            Font = Theme.Small,
+            BorderStyle = BorderStyle.FixedSingle,
+            HideSelection = false,
+            AccessibleName = "零件与约束树"
+        };
+        private readonly UiTextBox propMassBox = new UiTextBox { AccessibleName = "质量 (kg)", CueText = "质量 kg" };
+        private readonly UiTextBox propVoltBox = new UiTextBox { AccessibleName = "电压/负载参数", CueText = "电池电压 V / 电机负载 N·m" };
+        private readonly UiPicker propMaterialPicker = new UiPicker { AccessibleName = "零件材料" };
+        private readonly Label propSelectedLabel = new Label
+        {
+            AutoSize = true,
+            Font = Theme.Small,
+            ForeColor = Theme.InkSoft,
+            MaximumSize = new System.Drawing.Size(244, 0),
+            Text = "在零件树中点选零件可编辑参数"
+        };
+        private string selectedInspectorBlockId;
+        private PhotoIntakeDraft lastPhotoDraft;
+        private bool simPaused = false;
+        private UiButton pauseRunBtn;
+        private readonly UiPicker arenaPicker;
+        private bool suppressArenaEvent;
 
         private readonly UiButton mirrorBtn;
         private readonly UiButton modeBtn;
         private readonly UiButton wireBtn;
+        private readonly UiButton autoWireBtn;
         private readonly UiButton undoBtn;
         private readonly UiButton redoBtn;
         private readonly UiButton mujocoBtn;
         private readonly UiButton syncBtn;
+        private readonly UiPicker wireFromPicker = new UiPicker { AccessibleName = "接线起点端子" };
+        private readonly UiPicker wireToPicker = new UiPicker { AccessibleName = "接线终点端子" };
+        private readonly ListBox wireListBox = new ListBox
+        {
+            Height = 96,
+            Dock = DockStyle.Top,
+            Font = Theme.Small,
+            BorderStyle = BorderStyle.FixedSingle,
+            AccessibleName = "三维导线列表"
+        };
+        private readonly List<TerminalPinTag> inspectorPins = new List<TerminalPinTag>();
+        private readonly List<BlockWire> inspectorWires = new List<BlockWire>();
         private readonly Panel runControlBar = new Panel
         {
             Dock = DockStyle.Top,
-            Height = 40,
+            Height = 42,
             Visible = false,
-            BackColor = System.Drawing.Color.FromArgb(232, 242, 252),
+            BackColor = Theme.Surface,
             Padding = new Padding(8, 5, 8, 5)
         };
-        private readonly TrackBar throttleSlider = new TrackBar { Minimum = -100, Maximum = 100, Value = 60, Width = 120, TickStyle = TickStyle.None };
-        private readonly TrackBar steerSlider = new TrackBar { Minimum = -100, Maximum = 100, Value = 0, Width = 100, TickStyle = TickStyle.None };
-        private readonly CheckBox powerSwitch = new CheckBox { Text = "主电源通电 (Space)", Checked = true, AutoSize = true };
+        private readonly Label throttleCaption = new Label { Text = "油门 (W/S):", AutoSize = true, Font = Theme.Small, Padding = new Padding(0, 7, 2, 0) };
+        private readonly Label steerCaption = new Label { Text = "差速转向 (A/D):", AutoSize = true, Font = Theme.Small, Padding = new Padding(8, 7, 2, 0) };
+        private readonly TrackBar throttleSlider = new TrackBar { Minimum = -100, Maximum = 100, Value = 75, Width = 112, TickStyle = TickStyle.None };
+        private readonly TrackBar steerSlider = new TrackBar { Minimum = -100, Maximum = 100, Value = 0, Width = 96, TickStyle = TickStyle.None };
+        private readonly UiCheck powerSwitch = new UiCheck { Text = "主电源 (Space)", Switch = true, Checked = true, AutoSize = true };
         private readonly System.Windows.Forms.Timer liveTimer = new System.Windows.Forms.Timer { Interval = 16 };
         private MuJoCoSession liveSession;
         private bool runMode = false;
@@ -106,11 +208,15 @@ namespace ElectroForge.Desktop
         private bool wireMode = false;
         private string wireStartBlockId;
         private string wireStartTerminal;
+        private Point3D wireStartPoint;
+        private LinesVisual3D rubberWireVisual;
+        private SphereVisual3D hoverPinHighlight;
         private Dictionary<string, double> wireCurrents = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+
         private readonly UiPicker aiProviderPicker = Workspace.Picker("openai", "gemini", "claude");
-        private readonly UiTextBox aiEndpointBox = new UiTextBox { AccessibleName = "AI 端点" };
+        private readonly UiTextBox aiEndpointBox = new UiTextBox { AccessibleName = "AI 端点", CueText = "留空用默认，本机可用 http://127.0.0.1" };
         private readonly UiTextBox aiModelBox = new UiTextBox { AccessibleName = "AI 模型" };
-        private readonly UiTextBox aiKeyBox = new UiTextBox { AccessibleName = "API Key（仅内存）", UseSystemPasswordChar = true };
+        private readonly UiTextBox aiKeyBox = new UiTextBox { AccessibleName = "API Key（仅内存）", UseSystemPasswordChar = true, CueText = "仅驻留内存，不写入工程" };
         private readonly UiTextBox aiGoalBox = new UiTextBox { AccessibleName = "构建需求" };
         private readonly UiButton aiRunBtn;
         private readonly UiButton aiApplyBtn;
@@ -121,26 +227,43 @@ namespace ElectroForge.Desktop
             AutoSize = true,
             Font = Theme.Small,
             ForeColor = Theme.InkSoft,
-            MaximumSize = new System.Drawing.Size(226, 0),
-            Padding = new Padding(0, 4, 0, 0)
+            MaximumSize = new System.Drawing.Size(248, 0),
+            Padding = new Padding(0, 6, 0, 0)
         };
+        private readonly List<Label> fieldCaptions = new List<Label>();
         private BlockAssembly pendingAiDraft;
         private ModelVisual3D aiDraftGhostVisual;
 
         private readonly Dictionary<Visual3D, BlockInstance> visualToBlock = new Dictionary<Visual3D, BlockInstance>();
+        private readonly Dictionary<Visual3D, TerminalPinTag> visualToPin = new Dictionary<Visual3D, TerminalPinTag>();
+        private readonly List<TerminalPinTag> activePins = new List<TerminalPinTag>();
         private readonly Stack<BlockAssembly> undoStack = new Stack<BlockAssembly>();
         private readonly Stack<BlockAssembly> redoStack = new Stack<BlockAssembly>();
         private readonly Dictionary<string, UiButton> paletteButtons = new Dictionary<string, UiButton>(StringComparer.OrdinalIgnoreCase);
 
+        // Deterministic Z-up Turntable Camera state (eliminates crooked roll & ant-sized ZoomExtents)
+        private readonly PerspectiveCamera turntableCamera = new PerspectiveCamera { FieldOfView = 40, NearPlaneDistance = 0.005, FarPlaneDistance = 30.0 };
+        private Point3D camTarget = new Point3D(0.05, 0.04, 0.025);
+        private double camYawDeg = -52.0;
+        private double camPitchDeg = 30.0;
+        private double camDistance = 0.34;
+        private bool pointerDown;
+        private MouseButton pointerButton;
+        private bool pointerPanMode;
+        private bool pointerDragged;
+        private Point pointerDownPos;
+        private Point pointerLastPos;
+        private const double DragThresholdPx = 5.0;
+
         private ModelVisual3D ghostVisual;
+        private LinesVisual3D snapFaceVisual;
         private BlockAssembly assembly = BlockAssembly.Create();
         private string projectName = "electroforge_machine";
         private string selectedType = "beam_2020";
         private int currentOrient = 0;
+        private int snapOffsetNudge = 0;
         private bool mirrorY = false;
         private bool deleteMode = false;
-        private bool hasGhost = false;
-        private int ghostX, ghostY, ghostZ;
         private bool ghostValid = false;
         private string ghostReason = "";
         private string activeCategory = "全部";
@@ -148,75 +271,149 @@ namespace ElectroForge.Desktop
         internal event Action<BlockAssembly> BlocksChanged;
         internal event Action<BlockAssembly> SyncSchematicRequested;
         internal event Action SwitchToLegacyRequested;
+        internal event Action StateChanged;
+
+        private bool electricalSynced;
+        private int lastRecordedFrames;
+
+        internal bool IsRunMode { get { return runMode; } }
+        internal bool IsWireMode { get { return wireMode; } }
+        internal bool HasElectricalSync { get { return electricalSynced; } }
+        internal int RecordedFrameCount { get { return liveSession != null && liveSession.RecordedFrames != null ? liveSession.RecordedFrames.Count : lastRecordedFrames; } }
+        internal BlockAssembly CurrentBlocks { get { return assembly == null ? null : assembly.Copy(); } }
+
+        internal void ToggleRunModePublic() { ToggleRunMode(); }
+        internal void ToggleWireModePublic() { ToggleWireMode(); }
+        internal void TriggerSyncElectrical() { SyncAndSolveElectrical(); }
+        internal void TriggerExportBom() { ExportBom(); }
+        internal void TriggerExportMjcf() { ExportMjcf(); }
+        internal void TriggerExportTelemetryCsv() { ExportTelemetryCsv(); }
+        internal void LoadBlankAssembly()
+        {
+            if (runMode) ToggleRunMode();
+            PushUndo();
+            assembly = new BlockAssembly();
+            electricalSynced = false;
+            lastRecordedFrames = 0;
+            SyncArenaPickerFromEnvironment();
+            CommitAndRefresh(true);
+            statusLabel.Text = "已新建空白 3D 积木场地 · 从底部零件栏选择积木左键放置";
+            NotifyStateChanged();
+        }
+
+        private void NotifyStateChanged()
+        {
+            if (StateChanged != null) StateChanged();
+        }
 
         public Forge3DView()
         {
             Dock = DockStyle.Fill;
+            BackColor = Theme.AppBg;
 
+            arenaPicker = Workspace.Picker(ArenaPresetItems.Select(p => p[1]).ToArray());
+            arenaPicker.SelectedIndex = 0;
+            arenaPicker.SelectedIndexChanged += delegate { OnArenaPresetSelected(); };
+
+            showComCheck.CheckedChanged += delegate { if (!runMode) RebuildScene(false); };
+
+            // Disable HelixViewport3D's quirky trackball/WASD bindings and drive our own deterministic Z-up turntable camera
             viewport.ShowCoordinateSystem = true;
-            viewport.ShowViewCube = true;
-            viewport.Background = new LinearGradientBrush(
-                Color.FromRgb(245, 248, 252),
-                Color.FromRgb(222, 230, 240),
-                new Point(0, 0), new Point(0, 1));
-            viewport.Camera = new PerspectiveCamera(
-                new Point3D(0.45, -0.55, 0.38),
-                new Vector3D(-0.40, 0.55, -0.32),
-                new Vector3D(0, 0, 1), 42);
+            viewport.ShowViewCube = false;
+            viewport.IsRotationEnabled = false;
+            viewport.IsPanEnabled = false;
+            viewport.IsZoomEnabled = false;
+            viewport.ModelUpDirection = new Vector3D(0, 0, 1);
+            viewport.Camera = turntableCamera;
+            ApplyCameraTransform();
 
-            viewport.MouseMove += OnViewportMouseMove;
-            viewport.MouseLeftButtonDown += OnViewportLeftDown;
-            viewport.MouseLeave += delegate { ClearGhost(); };
+            viewport.PreviewMouseDown += OnViewportPreviewMouseDown;
+            viewport.PreviewMouseMove += OnViewportPreviewMouseMove;
+            viewport.PreviewMouseUp += OnViewportPreviewMouseUp;
+            viewport.PreviewMouseWheel += OnViewportPreviewMouseWheel;
+            viewport.PreviewKeyDown += OnViewportPreviewKeyDown;
+            viewport.MouseLeave += delegate
+            {
+                if (!pointerDown) ClearGhost();
+            };
 
-            var topBar = Workspace.Toolbar();
+            topBar = Workspace.Toolbar();
             topBar.Dock = DockStyle.Top;
             topBar.AutoSize = true;
             topBar.WrapContents = true;
             topBar.Padding = new Padding(8, 4, 8, 4);
             topBar.BackColor = Theme.SurfaceAlt;
 
-            var legacyBtn = Workspace.Button("返回传统装配", "undo", delegate
+            var templateBtn = Workspace.Button("预制机构 ▾", "cube", (sender, args) => ShowTemplateMenu((Control)sender), true);
+            var clearBtn = Workspace.Button("清空", "trash", delegate { ClearAssembly(); });
+            var yawBtn = Workspace.Button("水平转 (R)", "rotate", delegate { RotateYaw(); });
+            var pitchBtn = Workspace.Button("俯仰转 (F)", "rotate", delegate { RotatePitch(); });
+            mirrorBtn = Workspace.Button("镜像: 关 (M)", "cube", delegate { ToggleMirror(); });
+            modeBtn = Workspace.Button("模式: 放置", "plus", delegate { ToggleDeleteMode(); });
+            wireBtn = Workspace.Button("手动接线 (W)", "wire", delegate { ToggleWireMode(); });
+            autoWireBtn = Workspace.Button("智能接线", "bolt", delegate { RunAutoWire(); }, false, ButtonKind.Tinted);
+            undoBtn = Workspace.Button("撤销", "undo", delegate { Undo(); });
+            redoBtn = Workspace.Button("重做", "redo", delegate { Redo(); });
+            syncBtn = Workspace.Button("同步原理图 & 测电流", "bolt", delegate { SyncAndSolveElectrical(); });
+            var bomBtn = Workspace.Button("导出 BOM…", "export", delegate { ExportBom(); });
+            var exportBtn = Workspace.Button("导出 MJCF…", "export", delegate { ExportMjcf(); });
+            var photoBtn = Workspace.Button("照片匹配装配…", "cube", delegate { RunPhotoIntakeDialog(); });
+            var diagBtn = Workspace.Button("CSV 故障诊断…", "check", delegate { RunEmDiagnosisFromCsv(); });
+            mujocoBtn = Workspace.Button("运行物理 (MuJoCo)", "play", delegate { ToggleRunMode(); }, true);
+            var legacyBtn = Workspace.Button("传统刚体视图", "tools", delegate
             {
                 if (SwitchToLegacyRequested != null) SwitchToLegacyRequested();
             });
-            var demoBtn = Workspace.Button("载入示例小车", "cube", delegate { LoadDemoCar(); }, true);
-            var clearBtn = Workspace.Button("清空", "trash", delegate { ClearAssembly(); });
-            var yawBtn = Workspace.Button("水平旋转 (R)", "rotate", delegate { RotateYaw(); });
-            var pitchBtn = Workspace.Button("俯仰旋转 (F)", "rotate", delegate { RotatePitch(); });
-            mirrorBtn = Workspace.Button("镜像: 关 (M)", "cube", delegate { ToggleMirror(); });
-            modeBtn = Workspace.Button("模式: 放置", "plus", delegate { ToggleDeleteMode(); });
-            wireBtn = Workspace.Button("接线 (W)", "wire", delegate { ToggleWireMode(); });
-            undoBtn = Workspace.Button("撤销", "undo", delegate { Undo(); });
-            redoBtn = Workspace.Button("重做", "redo", delegate { Redo(); });
-            syncBtn = Workspace.Button("同步原理图 & 测电流", "play", delegate { SyncAndSolveElectrical(); });
-            var bomBtn = Workspace.Button("导出 BOM…", "export", delegate { ExportBom(); });
-            var exportBtn = Workspace.Button("导出 MJCF…", "export", delegate { ExportMjcf(); });
-            mujocoBtn = Workspace.Button("运行物理 (MuJoCo)", "play", delegate { ToggleRunMode(); }, true);
 
-            aiRunBtn = Workspace.Button("AI 生成草稿", "play", delegate { RunAiBuild(); }, true);
+            aiRunBtn = Workspace.Button("AI 生成草稿", "ai", delegate { RunAiBuild(); }, true);
             aiApplyBtn = Workspace.Button("应用草稿", "check", delegate { ApplyAiDraft(); });
             aiDiscardBtn = Workspace.Button("放弃", "undo", delegate { DiscardAiDraft(); });
             aiApplyBtn.Enabled = aiDiscardBtn.Enabled = false;
             aiProviderPicker.SelectedIndex = 0;
             aiModelBox.Text = "gpt-4o-mini";
-            aiGoalBox.Text = "搭建一台带3S电池、拨动开关和双驱动轮的小车并接线";
+            aiGoalBox.Text = "搭建一台带3S电池、拨动开关、前后万向轮和双驱动轮的小车并接线";
 
             undoBtn.Enabled = redoBtn.Enabled = false;
-            statusLabel.Text = "左键贴面放置 · 右键拖动旋转视角 · R/F 旋转积木 · M 对称镜像 · Alt+左键快速删除";
             topBar.Controls.AddRange(new Control[]
             {
-                legacyBtn, demoBtn, clearBtn, yawBtn, pitchBtn, mirrorBtn, modeBtn, wireBtn, undoBtn, redoBtn, syncBtn, bomBtn, exportBtn, mujocoBtn, statusLabel
+                templateBtn, photoBtn, diagBtn, clearBtn, yawBtn, pitchBtn, mirrorBtn, modeBtn, wireBtn, autoWireBtn,
+                undoBtn, redoBtn, syncBtn, bomBtn, exportBtn, mujocoBtn, legacyBtn
             });
+
+            cameraBar = Workspace.Toolbar();
+            cameraBar.Dock = DockStyle.Top;
+            cameraBar.AutoSize = true;
+            cameraBar.WrapContents = true;
+            cameraBar.Padding = new Padding(8, 2, 8, 3);
+            cameraBar.BackColor = Theme.Surface;
+            cameraBar.Controls.AddRange(new Control[]
+            {
+                Workspace.Button("聚焦整机 (H)", "compass", delegate { FocusCameraOnAssembly(); }),
+                Workspace.Button("等轴测", null, delegate { SetCameraPreset(-52, 30); }),
+                Workspace.Button("前视 (+X)", null, delegate { SetCameraPreset(0, 12); }),
+                Workspace.Button("侧视 (-Y)", null, delegate { SetCameraPreset(-90, 12); }),
+                Workspace.Button("俯视 (+Z)", null, delegate { SetCameraPreset(-90, 84); }),
+                Workspace.Button("仰视底盘", null, delegate { SetCameraPreset(-52, -48); }),
+                Workspace.Button("偏移 - (Q)", null, delegate { NudgeSnapOffset(-1); }),
+                Workspace.Button("偏移 + (E)", null, delegate { NudgeSnapOffset(1); }),
+                statusLabel
+            });
+
+            statusLabel.Text = "左/右键拖拽旋转 · 中键或Shift+拖拽平移 · Ctrl+滚轮旋转积木 · 左键放置 · 右键积木菜单";
 
             BuildRunControlBar();
             BuildSidePanel();
             BuildPalette();
+            ApplyViewportTheme();
+            Theme.Changed += OnThemeChanged;
 
             host = new ElementHost { Dock = DockStyle.Fill, Child = viewport, AccessibleName = "Forge3D 积木构建视口" };
             Controls.Add(host);
             Controls.Add(sidePanel);
+            Controls.Add(telemetryChart);
             Controls.Add(palette);
             Controls.Add(runControlBar);
+            Controls.Add(cameraBar);
             Controls.Add(topBar);
 
             liveTimer.Tick += delegate { OnLiveTick(); };
@@ -226,28 +423,275 @@ namespace ElectroForge.Desktop
         {
             if (disposing)
             {
+                Theme.Changed -= OnThemeChanged;
                 liveTimer.Stop();
                 if (liveSession != null) { liveSession.Dispose(); liveSession = null; }
             }
             base.Dispose(disposing);
         }
 
+        // ==================== Deterministic Z-up Turntable Camera ====================
+
+        private void ApplyCameraTransform()
+        {
+            if (camPitchDeg > 85.0) camPitchDeg = 85.0;
+            else if (camPitchDeg < -80.0) camPitchDeg = -80.0;
+            if (camDistance < 0.10) camDistance = 0.10;
+            else if (camDistance > 4.50) camDistance = 4.50;
+
+            var yawRad = camYawDeg * Math.PI / 180.0;
+            var pitchRad = camPitchDeg * Math.PI / 180.0;
+            var cosP = Math.Cos(pitchRad);
+            var sinP = Math.Sin(pitchRad);
+            var cosY = Math.Cos(yawRad);
+            var sinY = Math.Sin(yawRad);
+
+            var dx = camDistance * cosP * cosY;
+            var dy = camDistance * cosP * sinY;
+            var dz = camDistance * sinP;
+
+            turntableCamera.Position = new Point3D(camTarget.X + dx, camTarget.Y + dy, camTarget.Z + dz);
+            turntableCamera.LookDirection = new Vector3D(-dx, -dy, -dz);
+            // Orthogonal camera up vector (smoothly handles steep top-down +85 deg and bottom-up -80 deg without gimbal flip)
+            turntableCamera.UpDirection = new Vector3D(-sinP * cosY, -sinP * sinY, cosP);
+        }
+
+        private void FocusCameraOnAssembly(bool preserveAngles = true)
+        {
+            if (assembly == null || assembly.Instances == null || assembly.Instances.Count == 0)
+            {
+                camTarget = new Point3D(0.04, 0.04, 0.02);
+                camDistance = 0.34;
+                if (!preserveAngles) { camYawDeg = -52.0; camPitchDeg = 30.0; }
+                ApplyCameraTransform();
+                return;
+            }
+
+            var g = assembly.GridMeters > 0 ? assembly.GridMeters : BlockAssembly.DefaultGrid;
+            double minX = double.MaxValue, minY = double.MaxValue, minZ = double.MaxValue;
+            double maxX = double.MinValue, maxY = double.MinValue, maxZ = double.MinValue;
+            foreach (var b in assembly.Instances)
+            {
+                var d = BlockCatalog.Get(b.Type);
+                var sz = BlockAssembly.EffectiveSize(b);
+                var x0 = b.X * g; var x1 = (b.X + sz[0]) * g;
+                var y0 = b.Y * g; var y1 = (b.Y + sz[1]) * g;
+                var z0 = b.Z * g; var z1 = (b.Z + sz[2]) * g;
+                if (d.Kind == "wheel" || d.Kind == "caster")
+                {
+                    var cz = (b.Z + sz[2] * 0.5) * g;
+                    z0 = Math.Min(z0, cz - d.RadiusMeters);
+                    z1 = Math.Max(z1, cz + d.RadiusMeters);
+                }
+                if (x0 < minX) minX = x0; if (x1 > maxX) maxX = x1;
+                if (y0 < minY) minY = y0; if (y1 > maxY) maxY = y1;
+                if (z0 < minZ) minZ = z0; if (z1 > maxZ) maxZ = z1;
+            }
+
+            camTarget = new Point3D((minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5);
+            var span = Math.Max(maxX - minX, Math.Max(maxY - minY, maxZ - minZ));
+            camDistance = Math.Max(0.24, Math.Min(2.5, span * 2.35));
+            if (!preserveAngles)
+            {
+                camYawDeg = -52.0;
+                camPitchDeg = 28.0;
+            }
+            ApplyCameraTransform();
+        }
+
+        private void SetCameraPreset(double yawDeg, double pitchDeg)
+        {
+            FocusCameraOnAssembly(true);
+            camYawDeg = yawDeg;
+            camPitchDeg = pitchDeg;
+            ApplyCameraTransform();
+        }
+
+        private void PanCameraByPixels(double dxPx, double dyPx)
+        {
+            var yawRad = camYawDeg * Math.PI / 180.0;
+            var pitchRad = camPitchDeg * Math.PI / 180.0;
+            var right = new Vector3D(-Math.Sin(yawRad), Math.Cos(yawRad), 0);
+            var up = new Vector3D(-Math.Sin(pitchRad) * Math.Cos(yawRad), -Math.Sin(pitchRad) * Math.Sin(yawRad), Math.Cos(pitchRad));
+            var scale = camDistance * 0.0017;
+            camTarget = camTarget + (-right * dxPx + up * dyPx) * scale;
+            ApplyCameraTransform();
+        }
+
+        // ==================== Theme & State ====================
+
+        private void OnThemeChanged()
+        {
+            ApplyViewportTheme();
+            UpdateSummary();
+            if (runMode && liveSession != null)
+            {
+                BuildLiveScene(assembly.CompilePlan(projectName));
+                ApplyLiveFrame(liveSession.CaptureFrame());
+            }
+            else
+            {
+                RebuildScene(false);
+            }
+            telemetryChart.Invalidate();
+            Invalidate(true);
+        }
+
+        private void ApplyViewportTheme()
+        {
+            BackColor = Theme.AppBg;
+            topBar.BackColor = Theme.SurfaceAlt;
+            cameraBar.BackColor = Theme.Surface;
+            runControlBar.BackColor = Theme.Surface;
+            palette.BackColor = Theme.SurfaceAlt;
+            sidePanel.BackColor = Theme.SurfaceAlt;
+            statusLabel.ForeColor = Theme.InkSoft;
+            summaryLabel.ForeColor = Theme.Ink;
+            partInfoLabel.ForeColor = Theme.Muted;
+            arenaInfoLabel.ForeColor = Theme.Muted;
+            helpLabel.ForeColor = Theme.Muted;
+            aiLogLabel.ForeColor = Theme.InkSoft;
+            throttleCaption.ForeColor = Theme.InkSoft;
+            steerCaption.ForeColor = Theme.InkSoft;
+            throttleSlider.BackColor = Theme.Surface;
+            steerSlider.BackColor = Theme.Surface;
+            powerSwitch.BackColor = Theme.Surface;
+            powerSwitch.ForeColor = Theme.Ink;
+            showComCheck.BackColor = Theme.SurfaceAlt;
+            showComCheck.ForeColor = Theme.Ink;
+            foreach (var cap in fieldCaptions) cap.ForeColor = Theme.Muted;
+            foreach (var box in new[] { aiEndpointBox, aiModelBox, aiKeyBox, aiGoalBox })
+            {
+                box.BackColor = Theme.Surface;
+                box.ForeColor = Theme.Ink;
+            }
+            foreach (var pk in new[] { arenaPicker, aiProviderPicker })
+            {
+                pk.BackColor = Theme.Surface;
+                pk.ForeColor = Theme.Ink;
+                pk.Invalidate();
+            }
+
+            var top = Theme.Canvas;
+            var bot = Theme.AppBg;
+            viewport.Background = new LinearGradientBrush(
+                Color.FromRgb(top.R, top.G, top.B),
+                Color.FromRgb(bot.R, bot.G, bot.B),
+                new Point(0, 0), new Point(0, 1));
+        }
+
+        internal void EnsureStarterCarIfEmpty()
+        {
+            if (assembly == null || assembly.Instances == null || assembly.Instances.Count == 0)
+            {
+                LoadDemoCar();
+            }
+        }
+
+        internal void ApplyArenaPreset(string presetKey)
+        {
+            PushUndo();
+            assembly.Environment = BlockEnvironment.FromPreset(presetKey);
+            SyncArenaPickerFromEnvironment();
+            CommitAndRefresh(false);
+            var env = assembly.Environment;
+            statusLabel.Text = "已切换测试场地：" + GetArenaDisplayName(env.Preset) +
+                "（坡度 " + env.SlopeDegrees.ToString("0.#", CultureInfo.InvariantCulture) + "°，摩擦 μ=" +
+                env.GroundFriction.ToString("0.00", CultureInfo.InvariantCulture) + "，障碍物 " +
+                (env.Obstacles == null ? 0 : env.Obstacles.Count) + " 处）";
+        }
+
         private void BuildRunControlBar()
         {
-            var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, AutoSize = false };
-            flow.Controls.Add(new Label { Text = "油门 (W/S):", AutoSize = true, Font = Theme.Small, Padding = new Padding(0, 6, 2, 0) });
+            var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, AutoSize = false, BackColor = Theme.Surface };
+            flow.Controls.Add(throttleCaption);
             flow.Controls.Add(throttleSlider);
-            flow.Controls.Add(new Label { Text = "差速转向 (A/D):", AutoSize = true, Font = Theme.Small, Padding = new Padding(8, 6, 2, 0) });
+            flow.Controls.Add(steerCaption);
             flow.Controls.Add(steerSlider);
-            powerSwitch.Margin = new Padding(10, 5, 8, 0);
+            powerSwitch.Margin = new Padding(10, 4, 8, 0);
             flow.Controls.Add(powerSwitch);
+            pauseRunBtn = Workspace.Button("暂停", "play", delegate { ToggleRunPause(); });
+            flow.Controls.Add(pauseRunBtn);
             flow.Controls.Add(Workspace.Button("重置位姿", "undo", delegate { ResetRunPose(); }));
             flow.Controls.Add(Workspace.Button("回放录制", "play", delegate { StartReplay(); }));
+            flow.Controls.Add(Workspace.Button("导出 CSV…", "export", delegate { ExportTelemetryCsv(); }));
             flow.Controls.Add(Workspace.Button("ngspice 校核", "check", delegate { CrossCheckWithNgspice(); }));
             runControlBar.Controls.Add(flow);
+            Theme.Changed += delegate { flow.BackColor = Theme.Surface; };
+        }
+
+        private bool IsTextInputFocused()
+        {
+            var cur = ActiveControl;
+            while (cur != null)
+            {
+                if (cur is TextBoxBase) return true;
+                var cc = cur as ContainerControl;
+                cur = cc != null ? cc.ActiveControl : null;
+            }
+            return aiEndpointBox.Focused || aiModelBox.Focused || aiKeyBox.Focused || aiGoalBox.Focused;
         }
 
         protected override bool ProcessCmdKey(ref System.Windows.Forms.Message msg, Keys keyData)
+        {
+            if (IsTextInputFocused())
+            {
+                if (keyData == Keys.Escape)
+                {
+                    host.Focus();
+                    viewport.Focus();
+                    return true;
+                }
+                return base.ProcessCmdKey(ref msg, keyData);
+            }
+            if (HandleForgeShortcut(keyData)) return true;
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        private void OnViewportPreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
+        {
+            if (IsTextInputFocused()) return;
+            var ctrl = (Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Control) != 0;
+            Keys k = Keys.None;
+            switch (e.Key)
+            {
+                case Key.R: k = Keys.R; break;
+                case Key.F: k = Keys.F; break;
+                case Key.Q: k = Keys.Q; break;
+                case Key.E: k = Keys.E; break;
+                case Key.H: k = Keys.H; break;
+                case Key.M: k = Keys.M; break;
+                case Key.W: k = Keys.W; break;
+                case Key.S: k = Keys.S; break;
+                case Key.A: k = Keys.A; break;
+                case Key.D: k = Keys.D; break;
+                case Key.X:
+                case Key.Delete: k = Keys.Delete; break;
+                case Key.Space: k = Keys.Space; break;
+                case Key.Escape: k = Keys.Escape; break;
+                case Key.Up: k = Keys.Up; break;
+                case Key.Down: k = Keys.Down; break;
+                case Key.Left: k = Keys.Left; break;
+                case Key.Right: k = Keys.Right; break;
+                case Key.Z: if (ctrl) k = Keys.Control | Keys.Z; break;
+                case Key.Y: if (ctrl) k = Keys.Control | Keys.Y; break;
+                case Key.D1: k = Keys.D1; break;
+                case Key.D2: k = Keys.D2; break;
+                case Key.D3: k = Keys.D3; break;
+                case Key.D4: k = Keys.D4; break;
+                case Key.D5: k = Keys.D5; break;
+                case Key.D6: k = Keys.D6; break;
+                case Key.D7: k = Keys.D7; break;
+                case Key.D8: k = Keys.D8; break;
+                case Key.D9: k = Keys.D9; break;
+            }
+            if (k != Keys.None && HandleForgeShortcut(k))
+            {
+                e.Handled = true;
+            }
+        }
+
+        private bool HandleForgeShortcut(Keys keyData)
         {
             if (runMode)
             {
@@ -256,54 +700,655 @@ namespace ElectroForge.Desktop
                 if (keyData == Keys.A || keyData == Keys.Left) { steerSlider.Value = Math.Max(-100, steerSlider.Value - 25); return true; }
                 if (keyData == Keys.D || keyData == Keys.Right) { steerSlider.Value = Math.Min(100, steerSlider.Value + 25); return true; }
                 if (keyData == Keys.Space) { powerSwitch.Checked = !powerSwitch.Checked; return true; }
+                if (keyData == Keys.H) { FocusCameraOnAssembly(true); return true; }
                 if (keyData == Keys.Escape) { ToggleRunMode(); return true; }
-                return base.ProcessCmdKey(ref msg, keyData);
+                return false;
             }
+
             if (keyData == Keys.R) { RotateYaw(); return true; }
             if (keyData == Keys.F) { RotatePitch(); return true; }
+            if (keyData == Keys.Q) { NudgeSnapOffset(-1); return true; }
+            if (keyData == Keys.E) { NudgeSnapOffset(1); return true; }
+            if (keyData == Keys.H) { FocusCameraOnAssembly(true); return true; }
             if (keyData == Keys.M) { ToggleMirror(); return true; }
             if (keyData == Keys.W) { ToggleWireMode(); return true; }
-            if (keyData == Keys.Escape && wireMode) { wireStartBlockId = wireStartTerminal = null; ToggleWireMode(); return true; }
+            if (keyData == Keys.Escape)
+            {
+                if (wireMode)
+                {
+                    if (wireStartBlockId != null)
+                    {
+                        ClearWirePreview();
+                        statusLabel.Text = "已取消当前接线起点 · 请重新点击任意黄色/红色端子球开始连线（再按 Esc 退出接线模式）";
+                    }
+                    else ToggleWireMode();
+                    return true;
+                }
+                if (deleteMode) { ToggleDeleteMode(); return true; }
+                return false;
+            }
             if (keyData == Keys.Delete || keyData == Keys.X) { ToggleDeleteMode(); return true; }
             if (keyData == (Keys.Control | Keys.Z)) { Undo(); return true; }
             if (keyData == (Keys.Control | Keys.Y)) { Redo(); return true; }
-            return base.ProcessCmdKey(ref msg, keyData);
+            if (keyData >= Keys.D1 && keyData <= Keys.D9)
+            {
+                SelectPartByQuickIndex((int)(keyData - Keys.D1));
+                return true;
+            }
+            return false;
+        }
+
+        private void NudgeSnapOffset(int delta)
+        {
+            snapOffsetNudge = Math.Max(-4, Math.Min(4, snapOffsetNudge + delta));
+            RefreshHoverPreviewAtCurrentMouse();
+            statusLabel.Text = "吸附对齐偏移：" + (snapOffsetNudge >= 0 ? "+" : "") + snapOffsetNudge +
+                " 格（" + (snapOffsetNudge * 20) + " mm）· Shift+滚轮 或 Q/E 可继续微调";
+        }
+
+        private void SelectPartByQuickIndex(int index)
+        {
+            var visible = BlockCatalog.All
+                .Where(d => activeCategory == "全部" || d.Category == activeCategory)
+                .ToList();
+            if (index >= 0 && index < visible.Count)
+                SelectBlockType(visible[index].Type);
+        }
+
+        // ==================== Viewport Mouse Handling ====================
+
+        private void OnViewportPreviewMouseDown(object sender, MouseButtonEventArgs e)
+        {
+            host.Focus();
+            viewport.Focus();
+
+            pointerDown = true;
+            pointerButton = e.ChangedButton;
+            pointerDragged = false;
+            pointerDownPos = e.GetPosition(viewport.Viewport);
+            pointerLastPos = pointerDownPos;
+
+            var shift = (Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Shift) != 0;
+            pointerPanMode = (e.ChangedButton == MouseButton.Middle) ||
+                             (shift && (e.ChangedButton == MouseButton.Left || e.ChangedButton == MouseButton.Right));
+
+            viewport.Viewport.CaptureMouse();
+            e.Handled = true;
+        }
+
+        private void OnViewportPreviewMouseMove(object sender, System.Windows.Input.MouseEventArgs e)
+        {
+            var pos = e.GetPosition(viewport.Viewport);
+
+            if (pointerDown)
+            {
+                var totalDx = pos.X - pointerDownPos.X;
+                var totalDy = pos.Y - pointerDownPos.Y;
+                if (!pointerDragged && (Math.Abs(totalDx) > DragThresholdPx || Math.Abs(totalDy) > DragThresholdPx))
+                {
+                    pointerDragged = true;
+                    ClearGhost();
+                }
+
+                if (pointerDragged)
+                {
+                    var dx = pos.X - pointerLastPos.X;
+                    var dy = pos.Y - pointerLastPos.Y;
+                    if (pointerPanMode)
+                    {
+                        PanCameraByPixels(dx, dy);
+                    }
+                    else
+                    {
+                        camYawDeg -= dx * 0.45;
+                        camPitchDeg += dy * 0.40;
+                        ApplyCameraTransform();
+                    }
+                }
+                pointerLastPos = pos;
+                e.Handled = true;
+                return;
+            }
+
+            if (runMode) return;
+
+            if (wireMode)
+            {
+                UpdateWireHover(pos);
+                return;
+            }
+
+            if (deleteMode || (Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Alt) != 0)
+            {
+                ClearGhost();
+                BlockInstance delHit;
+                Point3D delPt;
+                if (TryHitBlock(pos, out delHit, out delPt))
+                    statusLabel.Text = "删除瞄准：" + BlockCatalog.Get(delHit.Type).Name + " · 左键单击立即移除";
+                return;
+            }
+
+            int tx, ty, tz;
+            SnapFaceHighlight snapFace;
+            if (TryComputeSnapCell(pos, out tx, out ty, out tz, out snapFace))
+                UpdateGhost(tx, ty, tz, snapFace);
+            else
+                ClearGhost();
+        }
+
+        private void OnViewportPreviewMouseUp(object sender, MouseButtonEventArgs e)
+        {
+            if (viewport.Viewport.IsMouseCaptured) viewport.Viewport.ReleaseMouseCapture();
+            var wasDragged = pointerDragged;
+            var btn = pointerButton;
+            pointerDown = false;
+            pointerDragged = false;
+            var pos = e.GetPosition(viewport.Viewport);
+            e.Handled = true;
+
+            if (wasDragged)
+            {
+                if (!runMode && !wireMode && !deleteMode)
+                    RefreshHoverPreviewAtPoint(pos);
+                return;
+            }
+
+            if (runMode) return;
+
+            if (btn == MouseButton.Middle)
+            {
+                // Eyedropper / Pipette: pick hovered block's type and orientation
+                BlockInstance pipHit;
+                Point3D pipPt;
+                if (TryHitBlock(pos, out pipHit, out pipPt))
+                {
+                    currentOrient = pipHit.Orient;
+                    SelectBlockType(pipHit.Type);
+                    statusLabel.Text = "吸管已拾取：" + BlockCatalog.Get(pipHit.Type).Name + "（朝向 #" + currentOrient + "）";
+                }
+                return;
+            }
+
+            if (btn == MouseButton.Right)
+            {
+                // Right-click tap on a block opens context menu (or cancels wire start if in wire mode)
+                if (wireMode && wireStartBlockId != null)
+                {
+                    ClearWirePreview();
+                    statusLabel.Text = "已取消接线起点 · 请重新点击任意端子球";
+                    return;
+                }
+                BlockInstance ctxHit;
+                Point3D ctxPt;
+                if (TryHitBlock(pos, out ctxHit, out ctxPt))
+                {
+                    ShowBlockContextMenu(ctxHit);
+                }
+                return;
+            }
+
+            if (btn == MouseButton.Left)
+            {
+                HandleLeftClickTap(pos);
+            }
+        }
+
+        private void OnViewportPreviewMouseWheel(object sender, MouseWheelEventArgs e)
+        {
+            var mods = Keyboard.Modifiers;
+            if (!runMode && (mods & System.Windows.Input.ModifierKeys.Control) != 0)
+            {
+                // Ctrl + Wheel: rotate block orientation right in place
+                if (e.Delta > 0) RotateYaw();
+                else RotatePitch();
+                e.Handled = true;
+                return;
+            }
+            if (!runMode && (mods & System.Windows.Input.ModifierKeys.Shift) != 0)
+            {
+                // Shift + Wheel: nudge snap offset (+1 / -1 cell)
+                NudgeSnapOffset(e.Delta > 0 ? 1 : -1);
+                e.Handled = true;
+                return;
+            }
+
+            var factor = Math.Pow(0.87, e.Delta / 120.0);
+            camDistance *= factor;
+            ApplyCameraTransform();
+            e.Handled = true;
+        }
+
+        private void RefreshHoverPreviewAtCurrentMouse()
+        {
+            if (runMode || wireMode || deleteMode) return;
+            var pos = Mouse.GetPosition(viewport.Viewport);
+            if (pos.X < 0 || pos.Y < 0 || pos.X > viewport.ActualWidth || pos.Y > viewport.ActualHeight) return;
+            RefreshHoverPreviewAtPoint(pos);
+        }
+
+        private void RefreshHoverPreviewAtPoint(Point pos)
+        {
+            int tx, ty, tz;
+            SnapFaceHighlight snapFace;
+            if (TryComputeSnapCell(pos, out tx, out ty, out tz, out snapFace))
+                UpdateGhost(tx, ty, tz, snapFace);
+            else
+                ClearGhost();
+        }
+
+        private void HandleLeftClickTap(Point pos)
+        {
+            if (wireMode)
+            {
+                var pin = FindNearestPinAtCursor(pos);
+                if (pin != null)
+                {
+                    HandleTerminalPinClicked(pin);
+                    return;
+                }
+                BlockInstance hitWireBlock;
+                Point3D hitWirePt;
+                if (TryHitBlock(pos, out hitWireBlock, out hitWirePt))
+                {
+                    HandleWireClickFallbackMenu(hitWireBlock);
+                }
+                return;
+            }
+
+            var isDelete = deleteMode || (Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Alt) != 0;
+            if (isDelete)
+            {
+                BlockInstance hitBlock;
+                Point3D hitPt;
+                if (TryHitBlock(pos, out hitBlock, out hitPt))
+                {
+                    PushUndo();
+                    assembly.Remove(hitBlock.Id);
+                    CommitAndRefresh(false);
+                    statusLabel.Text = "已删除积木：" + BlockCatalog.Get(hitBlock.Type).Name;
+                }
+                return;
+            }
+
+            int tx, ty, tz;
+            SnapFaceHighlight snapFace;
+            if (!TryComputeSnapCell(pos, out tx, out ty, out tz, out snapFace)) return;
+            string reason;
+            if (!assembly.CanPlace(selectedType, tx, ty, tz, currentOrient, out reason))
+            {
+                statusLabel.Text = "无法放置：" + reason;
+                return;
+            }
+
+            PushUndo();
+            assembly.Place(selectedType, tx, ty, tz, currentOrient);
+            if (mirrorY)
+            {
+                var my = ComputeMirroredY(ty, selectedType, currentOrient);
+                string mirrorReason;
+                if (my != ty && assembly.CanPlace(selectedType, tx, my, tz, currentOrient, out mirrorReason))
+                    assembly.Place(selectedType, tx, my, tz, currentOrient);
+            }
+            CommitAndRefresh(false);
+            RefreshHoverPreviewAtPoint(pos);
+            statusLabel.Text = "已放置 " + BlockCatalog.Get(selectedType).Name + " @ (" + tx + ", " + ty + ", " + tz + ")";
+        }
+
+        private void ShowBlockContextMenu(BlockInstance target)
+        {
+            var def = BlockCatalog.Get(target.Type);
+            var menu = Theme.Menu();
+            menu.Items.Add("拾取同款零件与朝向（吸管）", null, delegate
+            {
+                currentOrient = target.Orient;
+                SelectBlockType(target.Type);
+                statusLabel.Text = "已拾取：" + def.Name + "（朝向 #" + currentOrient + "）";
+            });
+            menu.Items.Add("原地水平旋转 90°", null, delegate
+            {
+                try
+                {
+                    PushUndo();
+                    assembly.Rotate(target.Id, BlockOrientation.RotateYaw(target.Orient));
+                    CommitAndRefresh(false);
+                    statusLabel.Text = "已旋转 " + def.Name;
+                }
+                catch (Exception ex)
+                {
+                    undoStack.Pop();
+                    UpdateUndoButtons();
+                    statusLabel.Text = "旋转受阻：" + ex.Message;
+                }
+            });
+            if (def.Terminals != null && def.Terminals.Length > 0)
+            {
+                menu.Items.Add(new ToolStripSeparator());
+                foreach (var term in def.Terminals)
+                {
+                    var t = term;
+                    menu.Items.Add("从端子 [" + t + "] 开始拉线", null, delegate
+                    {
+                        if (!wireMode) ToggleWireMode();
+                        wireStartBlockId = target.Id;
+                        wireStartTerminal = t;
+                        wireStartPoint = ComputeTerminalWorldPoint(target, t);
+                        statusLabel.Text = "接线起点：" + def.Name + " [" + t + "] · 请直接点击目标积木上的彩色端子球";
+                    });
+                }
+                var attachedWires = assembly.Wires == null ? 0 :
+                    assembly.Wires.Count(w => w.FromBlockId == target.Id || w.ToBlockId == target.Id);
+                if (attachedWires > 0)
+                {
+                    menu.Items.Add("断开此积木的 " + attachedWires + " 根导线", null, delegate
+                    {
+                        PushUndo();
+                        assembly.Wires.RemoveAll(w => w.FromBlockId == target.Id || w.ToBlockId == target.Id);
+                        CommitAndRefresh(false);
+                        statusLabel.Text = "已断开 " + def.Name + " 上的全部三维导线";
+                    });
+                }
+            }
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("删除 " + def.Name, null, delegate
+            {
+                PushUndo();
+                assembly.Remove(target.Id);
+                CommitAndRefresh(false);
+                statusLabel.Text = "已删除：" + def.Name;
+            });
+            menu.Show(System.Windows.Forms.Cursor.Position);
+        }
+
+        // ==================== Direct 3D Terminal Sphere Wiring ====================
+
+        private Point3D ComputeTerminalWorldPoint(BlockInstance b, string terminal)
+        {
+            var d = BlockCatalog.Get(b.Type);
+            var g = assembly.GridMeters > 0 ? assembly.GridMeters : BlockAssembly.DefaultGrid;
+            var terms = d.Terminals ?? new string[0];
+            var idx = 0;
+            for (var i = 0; i < terms.Length; i++)
+                if (string.Equals(terms[i], terminal, StringComparison.OrdinalIgnoreCase)) { idx = i; break; }
+
+            var lx = d.SizeX * g;
+            var ly = d.SizeY * g;
+            var lz = d.SizeZ * g;
+            double ox = 0, oy = 0, oz = lz * 0.5 + 0.0045;
+            if (d.Kind == "wheel")
+            {
+                // Place M+ / M- pins neatly on top of the inner motor gearbox housing
+                ox = -0.010;
+                oy = -d.WidthMeters * 0.35 + (idx == 0 ? -0.005 : 0.005);
+                oz = 0.016;
+            }
+            else if (terms.Length > 1)
+            {
+                var span = Math.Max(0.010, (lx >= ly ? lx : ly) * 0.62);
+                var pos = -span * 0.5 + span * idx / (terms.Length - 1.0);
+                if (lx >= ly) ox = pos; else oy = pos;
+            }
+
+            var c = BlockCenter(b);
+            var ex = BlockOrientation.RotateVector(b.Orient, 1, 0, 0);
+            var ey = BlockOrientation.RotateVector(b.Orient, 0, 1, 0);
+            var ez = BlockOrientation.RotateVector(b.Orient, 0, 0, 1);
+            return new Point3D(
+                c.X + ex[0] * ox + ey[0] * oy + ez[0] * oz,
+                c.Y + ex[1] * ox + ey[1] * oy + ez[1] * oz,
+                c.Z + ex[2] * ox + ey[2] * oy + ez[2] * oz);
+        }
+
+        private TerminalPinTag FindNearestPinAtCursor(Point mousePos)
+        {
+            // 1. Direct ray hit on a terminal sphere
+            TerminalPinTag directPin = null;
+            double bestRayDist = double.MaxValue;
+            VisualTreeHelper.HitTest(viewport.Viewport, null, result =>
+            {
+                var ray = result as RayMeshGeometry3DHitTestResult;
+                if (ray != null && ray.DistanceToRayOrigin < bestRayDist)
+                {
+                    TerminalPinTag tag;
+                    if (visualToPin.TryGetValue(ray.VisualHit, out tag))
+                    {
+                        bestRayDist = ray.DistanceToRayOrigin;
+                        directPin = tag;
+                    }
+                }
+                return HitTestResultBehavior.Continue;
+            }, new PointHitTestParameters(mousePos));
+            if (directPin != null) return directPin;
+
+            // 2. Screen-space proximity magnetic snap within 28 pixels of any visible terminal sphere!
+            TerminalPinTag closest = null;
+            double bestPx2 = 28.0 * 28.0;
+            foreach (var pin in activePins)
+            {
+                var pt2d = Viewport3DHelper.Point3DtoPoint2D(viewport.Viewport, pin.Position);
+                var dx = pt2d.X - mousePos.X;
+                var dy = pt2d.Y - mousePos.Y;
+                var d2 = dx * dx + dy * dy;
+                if (d2 < bestPx2)
+                {
+                    bestPx2 = d2;
+                    closest = pin;
+                }
+            }
+            return closest;
+        }
+
+        private void ClearWirePreview()
+        {
+            wireStartBlockId = null;
+            wireStartTerminal = null;
+            if (rubberWireVisual != null) { viewport.Children.Remove(rubberWireVisual); rubberWireVisual = null; }
+            if (hoverPinHighlight != null) { viewport.Children.Remove(hoverPinHighlight); hoverPinHighlight = null; }
+        }
+
+        private void UpdateWireHover(Point mousePos)
+        {
+            var pin = FindNearestPinAtCursor(mousePos);
+            if (hoverPinHighlight != null) { viewport.Children.Remove(hoverPinHighlight); hoverPinHighlight = null; }
+
+            if (pin != null)
+            {
+                hoverPinHighlight = new SphereVisual3D
+                {
+                    Center = pin.Position,
+                    Radius = 0.0072,
+                    Fill = new SolidColorBrush(ToWpfColor(Theme.Success))
+                };
+                viewport.Children.Add(hoverPinHighlight);
+
+                var bName = BlockCatalog.Get(pin.Block.Type).Name;
+                if (wireStartBlockId == null)
+                {
+                    statusLabel.Text = "瞄准端子：" + bName + " [" + pin.Terminal + "] · 左键单击设为起点";
+                }
+                else
+                {
+                    var startBlock = assembly.Instances.FirstOrDefault(b => b.Id == wireStartBlockId);
+                    var startName = startBlock != null ? BlockCatalog.Get(startBlock.Type).Name : "起点";
+                    statusLabel.Text = "左键完成连线：" + startName + " [" + wireStartTerminal + "] ──▶ " + bName + " [" + pin.Terminal + "]";
+                    UpdateRubberWire(wireStartPoint, pin.Position);
+                }
+            }
+            else if (wireStartBlockId != null)
+            {
+                var ray = Viewport3DHelper.Point2DtoRay3D(viewport.Viewport, mousePos);
+                if (ray != null)
+                {
+                    var hover3D = ray.Origin + ray.Direction * (camDistance * 0.85);
+                    UpdateRubberWire(wireStartPoint, hover3D);
+                }
+            }
+        }
+
+        private void UpdateRubberWire(Point3D p1, Point3D p2)
+        {
+            if (rubberWireVisual != null) viewport.Children.Remove(rubberWireVisual);
+            var mid = new Point3D((p1.X + p2.X) * 0.5, (p1.Y + p2.Y) * 0.5, Math.Max(p1.Z, p2.Z) + 0.018);
+            rubberWireVisual = new LinesVisual3D
+            {
+                Color = ToWpfColor(Theme.Accent),
+                Thickness = 3.2,
+                Points = new Point3DCollection { p1, mid, mid, p2 }
+            };
+            viewport.Children.Add(rubberWireVisual);
+        }
+
+        private void HandleTerminalPinClicked(TerminalPinTag pin)
+        {
+            var def = BlockCatalog.Get(pin.Block.Type);
+            if (wireStartBlockId == null)
+            {
+                wireStartBlockId = pin.Block.Id;
+                wireStartTerminal = pin.Terminal;
+                wireStartPoint = pin.Position;
+                statusLabel.Text = "已选起点：" + def.Name + " [" + pin.Terminal + "] · 请移动鼠标点击目标端子球（右键或 Esc 取消）";
+                return;
+            }
+
+            try
+            {
+                PushUndo();
+                assembly.Wire(wireStartBlockId, wireStartTerminal, pin.Block.Id, pin.Terminal);
+                ClearWirePreview();
+                CommitAndRefresh(false);
+                statusLabel.Text = "已连接三维导线至 " + def.Name + " [" + pin.Terminal + "] · 可继续点选下一对端子";
+            }
+            catch (Exception ex)
+            {
+                undoStack.Pop();
+                UpdateUndoButtons();
+                ClearWirePreview();
+                statusLabel.Text = "接线未成功：" + ex.Message;
+            }
+        }
+
+        private void HandleWireClickFallbackMenu(BlockInstance hitBlock)
+        {
+            var def = BlockCatalog.Get(hitBlock.Type);
+            if (def.Terminals == null || def.Terminals.Length == 0)
+            {
+                statusLabel.Text = def.Name + " 为纯结构件，没有电气端子。";
+                return;
+            }
+            var menu = Theme.Menu();
+            foreach (var term in def.Terminals)
+            {
+                var t = term;
+                menu.Items.Add(def.Name + "  [" + t + "]", null, delegate
+                {
+                    HandleTerminalPinClicked(new TerminalPinTag
+                    {
+                        Block = hitBlock,
+                        Terminal = t,
+                        Position = ComputeTerminalWorldPoint(hitBlock, t)
+                    });
+                });
+            }
+            menu.Show(System.Windows.Forms.Cursor.Position);
+        }
+
+        // ==================== Side Panel & Palette ====================
+
+        private Label Caption(string text)
+        {
+            var lbl = new Label { Text = text, Font = Theme.Small, ForeColor = Theme.Muted, AutoSize = true, Margin = new Padding(0, 4, 0, 2) };
+            fieldCaptions.Add(lbl);
+            return lbl;
         }
 
         private void BuildSidePanel()
         {
-            var title = new Label
+            var secSummary = new UiSection { Text = "工程与稳定性", Dock = DockStyle.Top };
+            showConstraintsCheck.CheckedChanged += delegate { if (!runMode) RebuildScene(false); };
+
+            var treeSection = new UiSection { Text = "零件树与属性面板", Dock = DockStyle.Top };
+            var propBox = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1, Padding = new Padding(0, 4, 0, 6) };
+            assemblyTree.BackColor = Theme.Surface;
+            assemblyTree.ForeColor = Theme.Ink;
+            assemblyTree.AfterSelect += delegate { OnAssemblyTreeSelected(); };
+            propBox.Controls.Add(assemblyTree);
+            propBox.Controls.Add(propSelectedLabel);
+            propBox.Controls.Add(Caption("质量覆盖 (kg)"));
+            propMassBox.Dock = DockStyle.Fill;
+            propBox.Controls.Add(propMassBox);
+            propBox.Controls.Add(Caption("电压 (V) / 电机负载转矩 (N·m)"));
+            propVoltBox.Dock = DockStyle.Fill;
+            propBox.Controls.Add(propVoltBox);
+            propBox.Controls.Add(Caption("工程材料"));
+            foreach (var mat in MaterialCatalog.All)
+                propMaterialPicker.Items.Add(mat.Id + " · " + mat.Name);
+            if (propMaterialPicker.Items.Count > 0) propMaterialPicker.SelectedIndex = 0;
+            propMaterialPicker.Dock = DockStyle.Fill;
+            propBox.Controls.Add(propMaterialPicker);
+            var propBtns = Workspace.Toolbar();
+            propBtns.AutoSize = true;
+            propBtns.WrapContents = true;
+            propBtns.Controls.AddRange(new Control[]
             {
-                Text = "Forge3D 工程摘要",
-                Font = Theme.BodyBold,
-                ForeColor = Theme.Ink,
-                Dock = DockStyle.Top,
-                AutoSize = true,
-                Padding = new Padding(0, 0, 0, 6)
-            };
-            var help = new Label
+                Workspace.Button("应用参数", "check", delegate { ApplySelectedBlockProperties(); }, true),
+                Workspace.Button("自动识别约束", "tools", delegate { RunAutoConstraints(); })
+            });
+            propBox.Controls.Add(propBtns);
+
+            var wireSection = new UiSection { Text = "接线管理器（可视化配线）", Dock = DockStyle.Top };
+            var wireBox = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1, Padding = new Padding(0, 4, 0, 6) };
+            wireBox.Controls.Add(Caption("起点端子"));
+            wireFromPicker.Dock = DockStyle.Fill;
+            wireBox.Controls.Add(wireFromPicker);
+            wireBox.Controls.Add(Caption("终点端子"));
+            wireToPicker.Dock = DockStyle.Fill;
+            wireBox.Controls.Add(wireToPicker);
+            var wireActions = Workspace.Toolbar();
+            wireActions.AutoSize = true;
+            wireActions.WrapContents = true;
+            wireActions.Controls.AddRange(new Control[]
             {
-                Text = "快捷键：\n• R / F：水平 / 俯仰 90° 旋转\n• M：开启 Y 轴对称镜像\n• Alt+左键：快速删除积木\n• Ctrl+Z / Y：撤销 / 重做\n• 右键拖动：旋转三维视角",
-                Font = Theme.Small,
-                ForeColor = Theme.Muted,
-                Dock = DockStyle.Bottom,
-                AutoSize = true,
-                Padding = new Padding(0, 8, 0, 0)
-            };
-            var aiPanel = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1, Padding = new Padding(0, 10, 0, 4) };
-            aiPanel.Controls.Add(new Label { Text = "AI 副驾（文字 → 积木草稿）", Font = Theme.BodyBold, ForeColor = Theme.Ink, AutoSize = true });
-            aiPanel.Controls.Add(new Label { Text = "协议 (openai / gemini / claude)", Font = Theme.Small, ForeColor = Theme.Muted, AutoSize = true });
+                Workspace.Button("连接端子", "wire", delegate { ConnectSelectedInspectorPins(); }, true),
+                Workspace.Button("智能接线", "bolt", delegate { RunAutoWire(); }, false, ButtonKind.Tinted),
+                Workspace.Button("删选中线", "trash", delegate { RemoveSelectedInspectorWire(); }),
+                Workspace.Button("清全部线", "trash", delegate { ClearAllWires(); })
+            });
+            wireBox.Controls.Add(wireActions);
+            wireBox.Controls.Add(Caption("已连接导线（选中可删）"));
+            wireListBox.BackColor = Theme.Surface;
+            wireListBox.ForeColor = Theme.Ink;
+            wireBox.Controls.Add(wireListBox);
+
+            var arenaSection = new UiSection { Text = "测试场地与三维地形", Dock = DockStyle.Top };
+            var arenaBox = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1, Padding = new Padding(0, 4, 0, 6) };
+            arenaPicker.Dock = DockStyle.Fill;
+            arenaBox.Controls.Add(arenaPicker);
+            var obsBtns = Workspace.Toolbar();
+            obsBtns.AutoSize = true;
+            obsBtns.WrapContents = true;
+            obsBtns.Controls.AddRange(new Control[]
+            {
+                Workspace.Button("+斜坡", "plus", delegate { AddQuickObstacle("ramp"); }),
+                Workspace.Button("+减速带", "plus", delegate { AddQuickObstacle("box"); }),
+                Workspace.Button("+台阶", "plus", delegate { AddQuickObstacle("step"); }),
+                Workspace.Button("清障碍", "trash", delegate { ClearObstacles(); })
+            });
+            arenaBox.Controls.Add(obsBtns);
+
+            var aiSection = new UiSection { Text = "AI 机电副驾（草稿闭环）", Dock = DockStyle.Top };
+            var aiPanel = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1, Padding = new Padding(0, 4, 0, 4) };
+            aiPanel.Controls.Add(Caption("协议 (openai / gemini / claude)"));
             aiProviderPicker.Dock = DockStyle.Fill; aiPanel.Controls.Add(aiProviderPicker);
-            aiPanel.Controls.Add(new Label { Text = "端点（留空用官方默认，本机可用 http://127.0.0.1）", Font = Theme.Small, ForeColor = Theme.Muted, AutoSize = true });
+            aiPanel.Controls.Add(Caption("模型端点"));
             aiEndpointBox.Dock = DockStyle.Fill; aiPanel.Controls.Add(aiEndpointBox);
-            aiPanel.Controls.Add(new Label { Text = "模型 ID", Font = Theme.Small, ForeColor = Theme.Muted, AutoSize = true });
+            aiPanel.Controls.Add(Caption("模型 ID"));
             aiModelBox.Dock = DockStyle.Fill; aiPanel.Controls.Add(aiModelBox);
-            aiPanel.Controls.Add(new Label { Text = "API Key（仅内存，不写入工程）", Font = Theme.Small, ForeColor = Theme.Muted, AutoSize = true });
+            aiPanel.Controls.Add(Caption("API Key（仅内存）"));
             aiKeyBox.Dock = DockStyle.Fill; aiPanel.Controls.Add(aiKeyBox);
-            aiPanel.Controls.Add(new Label { Text = "构建需求", Font = Theme.Small, ForeColor = Theme.Muted, AutoSize = true });
+            aiPanel.Controls.Add(Caption("构建需求"));
             aiGoalBox.Dock = DockStyle.Fill; aiPanel.Controls.Add(aiGoalBox);
             var aiBtns = Workspace.Toolbar();
             aiBtns.AutoSize = true;
+            aiBtns.WrapContents = true;
             aiBtns.Controls.AddRange(new Control[]
             {
                 aiRunBtn,
@@ -316,11 +1361,519 @@ namespace ElectroForge.Desktop
 
             sidePanel.Controls.Add(aiLogLabel);
             sidePanel.Controls.Add(aiPanel);
-            sidePanel.Controls.Add(warningsLabel);
+            sidePanel.Controls.Add(aiSection);
+            sidePanel.Controls.Add(arenaInfoLabel);
+            sidePanel.Controls.Add(arenaBox);
+            sidePanel.Controls.Add(arenaSection);
+            sidePanel.Controls.Add(wireBox);
+            sidePanel.Controls.Add(wireSection);
+            sidePanel.Controls.Add(propBox);
+            sidePanel.Controls.Add(treeSection);
             sidePanel.Controls.Add(partInfoLabel);
+            sidePanel.Controls.Add(showConstraintsCheck);
+            sidePanel.Controls.Add(showComCheck);
+            sidePanel.Controls.Add(warningsLabel);
             sidePanel.Controls.Add(summaryLabel);
-            sidePanel.Controls.Add(title);
-            sidePanel.Controls.Add(help);
+            sidePanel.Controls.Add(secSummary);
+            sidePanel.Controls.Add(helpLabel);
+        }
+
+        private void RunPhotoIntakeDialog()
+        {
+            using (var dlg = new OpenFileDialog
+            {
+                Title = "导入实物设备照片（照片导入 → 零件匹配 → 人工确认 → 装配）",
+                Filter = "图片文件 (*.png;*.jpg;*.jpeg;*.bmp;*.webp)|*.png;*.jpg;*.jpeg;*.bmp;*.webp"
+            })
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                try
+                {
+                    PhotoIntakeDraft draft;
+                    var hasExternalModel = !string.IsNullOrWhiteSpace(aiKeyBox.Text) ||
+                        (!string.IsNullOrWhiteSpace(aiEndpointBox.Text) && aiEndpointBox.Text.Contains("127.0.0.1"));
+                    if (hasExternalModel)
+                    {
+                        var provName = (aiProviderPicker.SelectedItem as string) ?? "openai";
+                        var prov = ModelProviderFactory.Create(provName, aiEndpointBox.Text.Trim(), aiModelBox.Text.Trim(), aiKeyBox.Text.Trim(), 1024);
+                        draft = PhotoIntakeWorkflow.RecognizeWithModel(dlg.FileName, prov);
+                    }
+                    else
+                    {
+                        var input = Microsoft.VisualBasic.Interaction.InputBox(
+                            "未配置外部多模态模型 API Key，请用逗号输入照片中可见零件描述（将自动匹配 24 种标准件，并进入人工确认）：",
+                            "照片可见零件标注（离线模式）",
+                            "2020铝型材底盘, 3S锂电池 11.1V, 拨动开关, TT直流减速电机, 钢制传动轴, 608滚珠轴承, 65mm独立车轮, 万向轮");
+                        if (string.IsNullOrWhiteSpace(input)) return;
+                        var obs = input.Split(new[] { ',', '，', ';', '；' }, StringSplitOptions.RemoveEmptyEntries)
+                            .Select(s => new PhotoPartObservation { RawName = s.Trim(), Quantity = 1, EvidenceNote = "人工标注自照片 " + Path.GetFileName(dlg.FileName) })
+                            .ToList();
+                        draft = PhotoIntakeWorkflow.CreateFromObservations(dlg.FileName, obs, "human-annotated-photo");
+                    }
+
+                    var lines = new StringBuilder();
+                    lines.AppendLine("照片文件：" + Path.GetFileName(draft.PhotoPath));
+                    lines.AppendLine("识别来源：" + draft.RecognitionSource);
+                    lines.AppendLine("----------------------------------------");
+                    foreach (var it in draft.Items)
+                    {
+                        var matchStr = string.IsNullOrEmpty(it.MatchedBlockType)
+                            ? "[未知/未匹配]"
+                            : (it.MatchedBlockName + " (" + it.MatchedBlockType + ", 置信度 " + (it.MatchConfidence * 100).ToString("0", CultureInfo.InvariantCulture) + "%)");
+                        lines.AppendLine("• " + it.RawName + " → " + matchStr);
+                    }
+                    lines.AppendLine();
+                    lines.AppendLine("是否人工确认以上匹配结果并自动生成机械装配与电气连接？");
+                    if (System.Windows.Forms.MessageBox.Show(this, lines.ToString(), "人工确认标准件匹配", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                    {
+                        statusLabel.Text = "已取消照片装配（未经人工确认不会修改当前工程）。";
+                        return;
+                    }
+
+                    PhotoIntakeWorkflow.ConfirmAllMatched(draft);
+                    var built = PhotoIntakeWorkflow.BuildAssemblyFromConfirmedDraft(draft);
+                    lastPhotoDraft = draft;
+                    LoadTemplateAssembly(built, "照片确认装配（" + Path.GetFileName(draft.PhotoPath) + "）");
+                }
+                catch (Exception ex)
+                {
+                    System.Windows.Forms.MessageBox.Show(this, ex.Message, "照片识别与匹配失败");
+                }
+            }
+        }
+
+        private async void RunEmDiagnosisFromCsv()
+        {
+            if (assembly == null || assembly.Instances == null || assembly.Instances.Count == 0)
+            {
+                System.Windows.Forms.MessageBox.Show(this, "请先构建或载入机电装配模型，再导入实测 CSV 进行故障诊断。", "机电故障诊断");
+                return;
+            }
+            using (var dlg = new OpenFileDialog
+            {
+                Title = "导入机电实测数据 CSV（信号表或遥测 CSV）",
+                Filter = "CSV 文件 (*.csv)|*.csv"
+            })
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                statusLabel.Text = "正在对 6 类机电故障假设运行真实 MuJoCo + 双向电路联合仿真比对…";
+                try
+                {
+                    var snapshot = assembly.Copy();
+                    var csvPath = dlg.FileName;
+                    var pName = projectName;
+                    var report = await Task.Run(() =>
+                    {
+                        var samples = ElectromechanicalDiagnosis.LoadMeasurementsCsv(csvPath);
+                        return ElectromechanicalDiagnosis.Evaluate(snapshot, samples, pName, Path.GetFileName(csvPath));
+                    });
+                    var md = ElectromechanicalDiagnosis.FormatMarkdownReport(report, lastPhotoDraft, snapshot);
+                    statusLabel.Text = "机电联合仿真诊断完成：最佳假设 = " + report.TopFaultId + "（点击弹窗可导出完整报告）";
+                    var ans = System.Windows.Forms.MessageBox.Show(this,
+                        report.Interpretation + "\n\n是否导出完整 Markdown 诊断报告？",
+                        "机电联合仿真辅助故障诊断", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
+                    if (ans == DialogResult.Yes)
+                    {
+                        using (var save = new SaveFileDialog
+                        {
+                            Title = "保存机电辅助故障诊断报告",
+                            Filter = "Markdown (*.md)|*.md",
+                            FileName = "em_diagnosis_report.md"
+                        })
+                        {
+                            if (save.ShowDialog(this) == DialogResult.OK)
+                            {
+                                File.WriteAllText(save.FileName, md, new UTF8Encoding(false));
+                                statusLabel.Text = "已导出诊断报告：" + Path.GetFileName(save.FileName);
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    statusLabel.Text = "机电故障诊断失败：" + ex.Message;
+                    System.Windows.Forms.MessageBox.Show(this, ex.Message, "机电故障诊断失败");
+                }
+            }
+        }
+
+        private void ToggleRunPause()
+        {
+            if (!runMode || liveSession == null) return;
+            simPaused = !simPaused;
+            if (pauseRunBtn != null) pauseRunBtn.Text = simPaused ? "继续" : "暂停";
+            statusLabel.Text = simPaused ? "物理仿真已暂停 · 点击「继续」或「重置位姿」" : "物理仿真已继续运行";
+        }
+
+        private void RunAutoConstraints()
+        {
+            if (assembly == null || assembly.Instances == null || assembly.Instances.Count < 2)
+            {
+                statusLabel.Text = "至少需要 2 个相邻零件才能识别机械约束。";
+                return;
+            }
+            PushUndo();
+            var added = assembly.AutoGenerateConstraints();
+            CommitAndRefresh(false);
+            statusLabel.Text = added > 0
+                ? "自动识别并建立 " + added + " 个机械约束（共 " + (assembly.Constraints == null ? 0 : assembly.Constraints.Count) + " 个）。"
+                : "当前装配约束已完整（共 " + (assembly.Constraints == null ? 0 : assembly.Constraints.Count) + " 个）。";
+        }
+
+        private void RefreshAssemblyTree()
+        {
+            assemblyTree.BeginUpdate();
+            try
+            {
+                assemblyTree.Nodes.Clear();
+                var partsRoot = new TreeNode("零件 (" + (assembly.Instances == null ? 0 : assembly.Instances.Count) + ")");
+                if (assembly.Instances != null)
+                {
+                    for (var i = 0; i < assembly.Instances.Count; i++)
+                    {
+                        var b = assembly.Instances[i];
+                        var def = BlockCatalog.Get(b.Type);
+                        var props = MechanicalPhysicsCalculator.ComputeProperties(b, assembly.GridMeters);
+                        var title = "#" + (i + 1) + " " + (string.IsNullOrWhiteSpace(b.Label) ? def.Name : b.Label) +
+                            " (" + props.MassKg.ToString("0.###", CultureInfo.InvariantCulture) + " kg)";
+                        partsRoot.Nodes.Add(new TreeNode(title) { Tag = b });
+                    }
+                }
+                var cstCount = assembly.Constraints == null ? 0 : assembly.Constraints.Count;
+                var cstRoot = new TreeNode("机械约束 (" + cstCount + ")");
+                if (assembly.Constraints != null)
+                {
+                    foreach (var c in assembly.Constraints)
+                    {
+                        cstRoot.Nodes.Add(new TreeNode("[" + c.Kind + "] " + (c.Name ?? c.Id.Substring(0, 8))) { Tag = c });
+                    }
+                }
+                assemblyTree.Nodes.Add(partsRoot);
+                assemblyTree.Nodes.Add(cstRoot);
+                partsRoot.Expand();
+                cstRoot.Expand();
+            }
+            finally
+            {
+                assemblyTree.EndUpdate();
+            }
+        }
+
+        private void OnAssemblyTreeSelected()
+        {
+            var node = assemblyTree.SelectedNode;
+            var b = node != null ? node.Tag as BlockInstance : null;
+            if (b == null) return;
+            selectedInspectorBlockId = b.Id;
+            var def = BlockCatalog.Get(b.Type);
+            var props = MechanicalPhysicsCalculator.ComputeProperties(b, assembly.GridMeters);
+            var inv = CultureInfo.InvariantCulture;
+            propSelectedLabel.Text = "已选：" + (string.IsNullOrWhiteSpace(b.Label) ? def.Name : b.Label) +
+                " · 惯量 (" + props.Ixx.ToString("0.0E0", inv) + ", " + props.Iyy.ToString("0.0E0", inv) + ", " + props.Izz.ToString("0.0E0", inv) + ")";
+            propMassBox.Text = props.MassKg.ToString("0.####", inv);
+            if (b.Type.StartsWith("battery_", StringComparison.OrdinalIgnoreCase))
+            {
+                var defV = b.Type.Equals("battery_3s", StringComparison.OrdinalIgnoreCase) ? 11.1 : 7.4;
+                propVoltBox.Text = MechanicalPhysicsCalculator.GetParam(b, "voltageV", defV).ToString("0.##", inv);
+            }
+            else
+            {
+                propVoltBox.Text = MechanicalPhysicsCalculator.GetParam(b, "loadTorqueNm", 0.0).ToString("0.####", inv);
+            }
+            for (var i = 0; i < propMaterialPicker.Items.Count; i++)
+            {
+                var s = propMaterialPicker.Items[i] as string;
+                if (s != null && s.StartsWith(props.MaterialId + " ", StringComparison.OrdinalIgnoreCase))
+                {
+                    propMaterialPicker.SelectedIndex = i;
+                    break;
+                }
+            }
+        }
+
+        private void ApplySelectedBlockProperties()
+        {
+            if (string.IsNullOrEmpty(selectedInspectorBlockId))
+            {
+                statusLabel.Text = "请先在零件树中选中一个零件。";
+                return;
+            }
+            var b = assembly.Instances.FirstOrDefault(x => string.Equals(x.Id, selectedInspectorBlockId, StringComparison.OrdinalIgnoreCase));
+            if (b == null) return;
+            var inv = CultureInfo.InvariantCulture;
+            PushUndo();
+            try
+            {
+                double massVal;
+                if (double.TryParse((propMassBox.Text ?? "").Trim(), NumberStyles.Float, inv, out massVal) && massVal > 0)
+                    assembly.SetBlockParam(b.Id, "massKg", massVal);
+                double auxVal;
+                if (double.TryParse((propVoltBox.Text ?? "").Trim(), NumberStyles.Float, inv, out auxVal) && auxVal >= 0)
+                {
+                    if (b.Type.StartsWith("battery_", StringComparison.OrdinalIgnoreCase))
+                        assembly.SetBlockParam(b.Id, "voltageV", auxVal);
+                    else
+                        assembly.SetBlockParam(b.Id, "loadTorqueNm", auxVal);
+                }
+                var matText = propMaterialPicker.SelectedItem as string;
+                if (!string.IsNullOrWhiteSpace(matText))
+                {
+                    var matId = matText.Split(' ')[0];
+                    assembly.SetBlockMaterial(b.Id, matId);
+                }
+                CommitAndRefresh(false);
+                statusLabel.Text = "已更新零件参数（下次运行 MuJoCo 物理仿真将立即按新参数求解）。";
+            }
+            catch (Exception ex)
+            {
+                undoStack.Pop();
+                UpdateUndoButtons();
+                statusLabel.Text = "参数应用失败：" + ex.Message;
+            }
+        }
+
+        private void ShowTemplateMenu(Control anchor)
+        {
+            var menu = Theme.Menu();
+            menu.Items.Add("模块化电动小车（阶段一验收：独立电机+轴+轴承+轮+旋转副）", null, delegate { LoadTemplateAssembly(BlockAssembly.DemoModularCar(), "模块化电动小车（独立电机/轴/轴承/轮与显式旋转副）"); });
+            menu.Items.Add("双驱差速小车（65mm 集成轮 + 万向轮）", null, delegate { LoadTemplateAssembly(BlockAssembly.DemoCar(), "双驱差速小车（10 块积木，5 根导线）"); });
+            menu.Items.Add("四驱越野越障小车（4×90mm 轮 + TB6612 + IMU）", null, delegate { LoadTemplateAssembly(BlockAssembly.Demo4wdOffroad(), "四驱越野小车（含 TB6612 驱动板与 IMU，已自动接线）"); });
+            menu.Items.Add("电动丝杆升降台（60mm 推杆 + 平台）", null, delegate { LoadTemplateAssembly(BlockAssembly.DemoLiftPlatform(), "电动丝杆升降台（含 60mm 推杆，已自动接线）"); });
+            menu.Items.Add("桌面双舵机机械臂（2×MG996R + 控制板）", null, delegate { LoadTemplateAssembly(BlockAssembly.DemoServoArm(), "桌面双舵机机械臂（含控制板与双舵机，已自动接线）"); });
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("空白 3D 场地（从零拼装）", null, delegate { LoadBlankAssembly(); });
+            menu.Show(anchor, new System.Drawing.Point(0, anchor.Height));
+        }
+
+        private void LoadTemplateAssembly(BlockAssembly next, string desc)
+        {
+            if (runMode) ToggleRunMode();
+            PushUndo();
+            var prevEnv = assembly != null ? assembly.Environment : null;
+            assembly = next;
+            if (prevEnv != null) assembly.Environment = prevEnv;
+            electricalSynced = false;
+            lastRecordedFrames = 0;
+            wireCurrents.Clear();
+            SyncArenaPickerFromEnvironment();
+            CommitAndRefresh(true);
+            statusLabel.Text = "已载入" + desc + " · 可按 W 调整接线、点「同步原理图」或按 F5 运行物理";
+            NotifyStateChanged();
+        }
+
+        private void RunAutoWire()
+        {
+            if (assembly == null || assembly.Instances == null || assembly.Instances.Count == 0)
+            {
+                statusLabel.Text = "当前没有积木 · 请先放置电池包与电机/开关等电气件";
+                return;
+            }
+            PushUndo();
+            string msg;
+            var added = assembly.AutoWire(out msg);
+            if (added == 0)
+            {
+                undoStack.Pop();
+                UpdateUndoButtons();
+            }
+            else
+            {
+                electricalSynced = false;
+                CommitAndRefresh(false);
+            }
+            statusLabel.Text = msg;
+            NotifyStateChanged();
+        }
+
+        private void ConnectSelectedInspectorPins()
+        {
+            if (wireFromPicker.SelectedIndex < 0 || wireToPicker.SelectedIndex < 0 ||
+                wireFromPicker.SelectedIndex >= inspectorPins.Count || wireToPicker.SelectedIndex >= inspectorPins.Count)
+            {
+                statusLabel.Text = "请先在右侧「接线管理器」选择起点端子和终点端子。";
+                return;
+            }
+            var from = inspectorPins[wireFromPicker.SelectedIndex];
+            var to = inspectorPins[wireToPicker.SelectedIndex];
+            try
+            {
+                PushUndo();
+                assembly.Wire(from.Block.Id, from.Terminal, to.Block.Id, to.Terminal);
+                electricalSynced = false;
+                CommitAndRefresh(false);
+                statusLabel.Text = "已连接导线：" + FormatPinLabel(from.Block, from.Terminal) + " ──▶ " + FormatPinLabel(to.Block, to.Terminal);
+                NotifyStateChanged();
+            }
+            catch (Exception ex)
+            {
+                undoStack.Pop();
+                UpdateUndoButtons();
+                statusLabel.Text = "接线未成功：" + ex.Message;
+            }
+        }
+
+        private void RemoveSelectedInspectorWire()
+        {
+            var idx = wireListBox.SelectedIndex;
+            if (idx < 0 || idx >= inspectorWires.Count)
+            {
+                statusLabel.Text = "请先在导线列表中选中一条导线再删除。";
+                return;
+            }
+            var target = inspectorWires[idx];
+            PushUndo();
+            assembly.Unwire(target.Id);
+            electricalSynced = false;
+            CommitAndRefresh(false);
+            statusLabel.Text = "已删除选中三维导线。";
+            NotifyStateChanged();
+        }
+
+        private void ClearAllWires()
+        {
+            if (assembly == null || assembly.Wires == null || assembly.Wires.Count == 0) return;
+            PushUndo();
+            assembly.Wires.Clear();
+            wireCurrents.Clear();
+            electricalSynced = false;
+            CommitAndRefresh(false);
+            statusLabel.Text = "已清空全部三维导线 · 可点击「智能接线」一键重连。";
+            NotifyStateChanged();
+        }
+
+        private string FormatPinLabel(BlockInstance block, string terminal)
+        {
+            if (block == null) return "? [" + terminal + "]";
+            var idx = assembly.Instances != null ? assembly.Instances.IndexOf(block) + 1 : 0;
+            var def = BlockCatalog.Get(block.Type);
+            var shortName = def.Name.Length > 10 ? def.Name.Substring(0, 10) : def.Name;
+            return "#" + idx + " " + shortName + " [" + terminal + "]";
+        }
+
+        private void RefreshWiringInspector()
+        {
+            var prevFrom = wireFromPicker.SelectedItem as string;
+            var prevTo = wireToPicker.SelectedItem as string;
+            inspectorPins.Clear();
+            inspectorWires.Clear();
+            wireFromPicker.Items.Clear();
+            wireToPicker.Items.Clear();
+            wireListBox.Items.Clear();
+
+            if (assembly != null && assembly.Instances != null)
+            {
+                foreach (var b in assembly.Instances)
+                {
+                    var def = BlockCatalog.Get(b.Type);
+                    if (def.Terminals == null || def.Terminals.Length == 0) continue;
+                    foreach (var t in def.Terminals)
+                    {
+                        var tag = new TerminalPinTag { Block = b, Terminal = t, Position = ComputeTerminalWorldPoint(b, t) };
+                        inspectorPins.Add(tag);
+                        var label = FormatPinLabel(b, t);
+                        wireFromPicker.Items.Add(label);
+                        wireToPicker.Items.Add(label);
+                    }
+                }
+            }
+
+            if (wireFromPicker.Items.Count > 0)
+            {
+                var fi = prevFrom != null ? wireFromPicker.Items.IndexOf(prevFrom) : 0;
+                wireFromPicker.SelectedIndex = fi >= 0 ? fi : 0;
+            }
+            if (wireToPicker.Items.Count > 0)
+            {
+                var ti = prevTo != null ? wireToPicker.Items.IndexOf(prevTo) : Math.Min(1, wireToPicker.Items.Count - 1);
+                wireToPicker.SelectedIndex = ti >= 0 ? ti : Math.Min(1, wireToPicker.Items.Count - 1);
+            }
+
+            if (assembly != null && assembly.Wires != null)
+            {
+                foreach (var w in assembly.Wires)
+                {
+                    var fb = assembly.Instances.FirstOrDefault(b => b.Id == w.FromBlockId);
+                    var tb = assembly.Instances.FirstOrDefault(b => b.Id == w.ToBlockId);
+                    if (fb == null || tb == null) continue;
+                    inspectorWires.Add(w);
+                    double amps;
+                    var currentNote = wireCurrents != null && wireCurrents.TryGetValue(w.Id, out amps)
+                        ? " (" + amps.ToString("0.00", CultureInfo.InvariantCulture) + "A)"
+                        : "";
+                    wireListBox.Items.Add(FormatPinLabel(fb, w.FromTerminal) + " ──▶ " + FormatPinLabel(tb, w.ToTerminal) + currentNote);
+                }
+            }
+        }
+
+        private void OnArenaPresetSelected()
+        {
+            if (suppressArenaEvent) return;
+            var idx = arenaPicker.SelectedIndex;
+            if (idx < 0 || idx >= ArenaPresetItems.Length) return;
+            ApplyArenaPreset(ArenaPresetItems[idx][0]);
+        }
+
+        private void SyncArenaPickerFromEnvironment()
+        {
+            suppressArenaEvent = true;
+            try
+            {
+                var preset = assembly.Environment != null && !string.IsNullOrWhiteSpace(assembly.Environment.Preset)
+                    ? assembly.Environment.Preset
+                    : BlockEnvironment.PresetFlat;
+                var found = 0;
+                for (var i = 0; i < ArenaPresetItems.Length; i++)
+                {
+                    if (string.Equals(ArenaPresetItems[i][0], preset, StringComparison.OrdinalIgnoreCase))
+                    {
+                        found = i;
+                        break;
+                    }
+                }
+                arenaPicker.SelectedIndex = found;
+            }
+            finally { suppressArenaEvent = false; }
+        }
+
+        private static string GetArenaDisplayName(string preset)
+        {
+            for (var i = 0; i < ArenaPresetItems.Length; i++)
+                if (string.Equals(ArenaPresetItems[i][0], preset, StringComparison.OrdinalIgnoreCase))
+                    return ArenaPresetItems[i][1];
+            return "自定义场地";
+        }
+
+        private void AddQuickObstacle(string kind)
+        {
+            if (runMode) return;
+            PushUndo();
+            if (assembly.Environment == null) assembly.Environment = BlockEnvironment.Default();
+            if (assembly.Environment.Obstacles == null) assembly.Environment.Obstacles = new List<TerrainObstacle>();
+            var count = assembly.Environment.Obstacles.Count;
+            var nextX = 0.16 + count * 0.09;
+            assembly.Environment.Preset = "custom";
+            assembly.Environment.Obstacles.Add(new TerrainObstacle
+            {
+                Id = "obs_" + kind + "_" + (count + 1),
+                Kind = kind,
+                X = nextX,
+                Y = 0.04,
+                LengthX = kind == "ramp" ? 0.04 : (kind == "step" ? 0.06 : 0.02),
+                WidthY = 0.60,
+                HeightZ = kind == "step" ? 0.006 : 0.005,
+                Rgba = kind == "step" ? "0.52 0.56 0.62 1" : "0.86 0.62 0.16 1"
+            });
+            CommitAndRefresh(false);
+            statusLabel.Text = "已在 X=" + nextX.ToString("0.00", CultureInfo.InvariantCulture) + " m 添加三维静态碰撞体（" + kind + "）";
+        }
+
+        private void ClearObstacles()
+        {
+            if (runMode || assembly.Environment == null || assembly.Environment.Obstacles == null || assembly.Environment.Obstacles.Count == 0) return;
+            PushUndo();
+            assembly.Environment.Obstacles.Clear();
+            CommitAndRefresh(false);
+            statusLabel.Text = "已清除全部地形障碍物";
         }
 
         private void BuildPalette()
@@ -337,11 +1890,17 @@ namespace ElectroForge.Desktop
                 palette.Controls.Add(btn);
             }
 
+            var quickIdx = 1;
             foreach (var def in BlockCatalog.All)
             {
                 if (activeCategory != "全部" && def.Category != activeCategory) continue;
                 var d = def;
-                var label = d.Name + " [" + d.SizeX + "×" + d.SizeY + "×" + d.SizeZ + "]";
+                var massLabel = d.MassKg >= 0.1
+                    ? d.MassKg.ToString("0.00", CultureInfo.InvariantCulture) + "kg"
+                    : (d.MassKg * 1000).ToString("0", CultureInfo.InvariantCulture) + "g";
+                var prefix = quickIdx <= 9 ? (quickIdx + ". ") : "";
+                quickIdx++;
+                var label = prefix + d.Name + " [" + d.SizeX + "×" + d.SizeY + "×" + d.SizeZ + " · " + massLabel + "]";
                 var btn = Workspace.Button(label, null, delegate { SelectBlockType(d.Type); },
                     string.Equals(selectedType, d.Type, StringComparison.OrdinalIgnoreCase));
                 btn.Margin = new Padding(2, 2, 4, 4);
@@ -354,10 +1913,13 @@ namespace ElectroForge.Desktop
         private void SelectBlockType(string type)
         {
             selectedType = type;
+            snapOffsetNudge = 0;
             deleteMode = false;
+            if (wireMode) ToggleWireMode();
             modeBtn.Text = "模式: 放置";
             BuildPalette();
             UpdatePartInfo();
+            RefreshHoverPreviewAtCurrentMouse();
         }
 
         private void UpdatePartInfo()
@@ -369,7 +1931,8 @@ namespace ElectroForge.Desktop
             partInfoLabel.Text =
                 "当前零件：" + d.Name + "\n" +
                 "分类：" + d.Category + " · 质量：" + (d.MassKg * 1000).ToString("0.#", CultureInfo.InvariantCulture) + " g\n" +
-                "占用格数：" + sz[0] + "×" + sz[1] + "×" + sz[2] + "（朝向 #" + currentOrient + "）\n" +
+                "占用格数：" + sz[0] + "×" + sz[1] + "×" + sz[2] + "（朝向 #" + currentOrient +
+                (snapOffsetNudge != 0 ? "，偏移 " + (snapOffsetNudge > 0 ? "+" : "") + snapOffsetNudge : "") + "）\n" +
                 "电气端子：" + terms;
         }
 
@@ -377,6 +1940,7 @@ namespace ElectroForge.Desktop
         {
             projectName = project == null || string.IsNullOrWhiteSpace(project.Name) ? "electroforge_machine" : project.Name;
             assembly = project != null && project.Blocks != null ? project.Blocks.Copy() : BlockAssembly.Create();
+            SyncArenaPickerFromEnvironment();
             undoStack.Clear();
             redoStack.Clear();
             UpdateUndoButtons();
@@ -395,6 +1959,7 @@ namespace ElectroForge.Desktop
             if (undoStack.Count == 0) return;
             redoStack.Push(assembly.Copy());
             assembly = undoStack.Pop();
+            SyncArenaPickerFromEnvironment();
             UpdateUndoButtons();
             CommitAndRefresh(false);
         }
@@ -404,6 +1969,7 @@ namespace ElectroForge.Desktop
             if (redoStack.Count == 0) return;
             undoStack.Push(assembly.Copy());
             assembly = redoStack.Pop();
+            SyncArenaPickerFromEnvironment();
             UpdateUndoButtons();
             CommitAndRefresh(false);
         }
@@ -417,108 +1983,85 @@ namespace ElectroForge.Desktop
         private void LoadDemoCar()
         {
             PushUndo();
+            var prevEnv = assembly != null ? assembly.Environment : null;
             assembly = BlockAssembly.DemoCar();
+            if (prevEnv != null) assembly.Environment = prevEnv;
+            SyncArenaPickerFromEnvironment();
             CommitAndRefresh(true);
-            statusLabel.Text = "已载入 Forge3D 示例小车（7 块积木，5 根导线）· 可继续点面拼装或导出 MJCF";
+            statusLabel.Text = "已载入稳定四轮示例小车（10 块积木，前后防倾万向轮，5 根导线）· 左/右键拖拽旋转，点击「运行物理」直接试跑";
         }
 
         private void ClearAssembly()
         {
             if (assembly.Instances.Count == 0) return;
             PushUndo();
+            var prevEnv = assembly.Environment;
             assembly = BlockAssembly.Create();
-            CommitAndRefresh(false);
-            statusLabel.Text = "已清空积木装配 · 点击地面网格放置第一块积木";
+            assembly.Environment = prevEnv;
+            CommitAndRefresh(true);
+            statusLabel.Text = "已清空积木装配 · 直接点击地面网格放置第一块积木";
         }
 
         private void RotateYaw()
         {
             currentOrient = BlockOrientation.RotateYaw(currentOrient);
             UpdatePartInfo();
-            if (hasGhost) UpdateGhost(ghostX, ghostY, ghostZ);
+            RefreshHoverPreviewAtCurrentMouse();
         }
 
         private void RotatePitch()
         {
             currentOrient = BlockOrientation.RotatePitch(currentOrient);
             UpdatePartInfo();
-            if (hasGhost) UpdateGhost(ghostX, ghostY, ghostZ);
+            RefreshHoverPreviewAtCurrentMouse();
         }
 
         private void ToggleMirror()
         {
             mirrorY = !mirrorY;
             mirrorBtn.Text = mirrorY ? "镜像: 开 (M)" : "镜像: 关 (M)";
-            if (hasGhost) UpdateGhost(ghostX, ghostY, ghostZ);
+            RefreshHoverPreviewAtCurrentMouse();
         }
 
         private void ToggleDeleteMode()
         {
             deleteMode = !deleteMode;
-            if (deleteMode) { wireMode = false; wireBtn.Text = "接线 (W)"; wireStartBlockId = wireStartTerminal = null; }
+            if (deleteMode)
+            {
+                if (wireMode) ToggleWireMode();
+                ClearGhost();
+                statusLabel.Text = "删除模式：左键点击任意积木即可移除（按 Esc 或再次点击退出；平时也可右键积木删除）";
+            }
+            else
+            {
+                statusLabel.Text = "已恢复放置模式 · 左键贴面放置积木";
+            }
             modeBtn.Text = deleteMode ? "模式: 删除" : "模式: 放置";
-            if (deleteMode) ClearGhost();
         }
 
         private void ToggleWireMode()
         {
             wireMode = !wireMode;
-            wireStartBlockId = wireStartTerminal = null;
+            ClearWirePreview();
             if (wireMode)
             {
                 deleteMode = false;
                 modeBtn.Text = "模式: 放置";
                 ClearGhost();
                 wireBtn.Text = "接线: 开 (W)";
-                statusLabel.Text = "三维接线模式：左键点击任意电气/电机积木选择起点端子，再点击目标积木完成连线（Esc 退出）";
+                RebuildScene(false);
+                statusLabel.Text = "三维直连模式：直接依次点击两个彩色端子球即可完成连线（红=正极/输入，青=负极/地，金=信号/输出，Esc 退出）";
             }
             else
             {
                 wireBtn.Text = "接线 (W)";
+                RebuildScene(false);
                 statusLabel.Text = "已退出接线模式 · 左键贴面放置积木";
             }
+            NotifyStateChanged();
         }
 
-        private void HandleWireClick(BlockInstance hitBlock)
-        {
-            var def = BlockCatalog.Get(hitBlock.Type);
-            if (def.Terminals == null || def.Terminals.Length == 0)
-            {
-                statusLabel.Text = def.Name + " 为纯结构件，没有电气端子。";
-                return;
-            }
-            var menu = new ContextMenuStrip();
-            foreach (var term in def.Terminals)
-            {
-                var t = term;
-                menu.Items.Add(def.Name + "  [" + t + "]", null, delegate
-                {
-                    if (wireStartBlockId == null)
-                    {
-                        wireStartBlockId = hitBlock.Id;
-                        wireStartTerminal = t;
-                        statusLabel.Text = "接线起点：" + def.Name + " [" + t + "] · 请点击目标积木选择终点端子";
-                    }
-                    else
-                    {
-                        try
-                        {
-                            PushUndo();
-                            assembly.Wire(wireStartBlockId, wireStartTerminal, hitBlock.Id, t);
-                            wireStartBlockId = wireStartTerminal = null;
-                            CommitAndRefresh(false);
-                            statusLabel.Text = "已连接三维导线至 " + def.Name + " [" + t + "] · 点击「同步原理图 & 测电流」可实时着色电流";
-                        }
-                        catch (Exception ex)
-                        {
-                            wireStartBlockId = wireStartTerminal = null;
-                            statusLabel.Text = "接线失败：" + ex.Message;
-                        }
-                    }
-                });
-            }
-            menu.Show(System.Windows.Forms.Cursor.Position);
-        }
+        // ==================== Sync, Export & Live MuJoCo Run ====================
 
         private async void SyncAndSolveElectrical()
         {
@@ -532,20 +2075,22 @@ namespace ElectroForge.Desktop
                 var report = await Task.Run(() => BlockCircuitSync.SolveElectrical(snapshot, new SpiceSolver(SpiceSolver.Find())));
                 if (report.Solved)
                 {
+                    electricalSynced = true;
                     wireCurrents = report.WireCurrentsAmps ?? new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
                     RebuildScene(false);
                     var maxI = wireCurrents.Count == 0 ? 0 : wireCurrents.Values.Max();
                     statusLabel.Text = "同步与真实 ngspice 求解完成：" + report.PartCount + " 元件 / " + report.NetCount +
                         " 网络 · 供电 " + report.SuppliedWatts.ToString("0.00", CultureInfo.InvariantCulture) +
-                        " W · 最大导线电流 " + maxI.ToString("0.000", CultureInfo.InvariantCulture) + " A（三维导线已按电流着色）";
+                        " W · 最大导线电流 " + maxI.ToString("0.000", CultureInfo.InvariantCulture) + " A";
                 }
                 else
                 {
+                    electricalSynced = true;
                     statusLabel.Text = "已同步原理图，但 ngspice 未求解：" + report.Error;
                 }
             }
             catch (Exception ex) { statusLabel.Text = "同步求解失败：" + ex.Message; }
-            finally { syncBtn.Enabled = true; }
+            finally { syncBtn.Enabled = true; NotifyStateChanged(); }
         }
 
         private void ExportBom()
@@ -568,19 +2113,52 @@ namespace ElectroForge.Desktop
             }
         }
 
+        private void ExportTelemetryCsv()
+        {
+            if (liveSession == null || liveSession.RecordedFrames == null || liveSession.RecordedFrames.Count == 0)
+            {
+                System.Windows.Forms.MessageBox.Show(this, "当前尚无运行录制帧可导出，请先运行一段物理仿真。", "导出遥测 CSV");
+                return;
+            }
+            var wasRunning = liveTimer.Enabled;
+            liveTimer.Stop();
+            try
+            {
+                using (var dlg = new SaveFileDialog
+                {
+                    Title = "导出 Forge3D 实时遥测曲线 (UTF-8 CSV)",
+                    Filter = "CSV 遥测数据 (*.csv)|*.csv",
+                    FileName = "forge3d_telemetry.csv"
+                })
+                {
+                    if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                    SimTelemetryCsv.Export(dlg.FileName, liveSession.RecordedFrames);
+                    statusLabel.Text = "已导出 " + liveSession.RecordedFrames.Count + " 帧遥测数据至 " + Path.GetFileName(dlg.FileName);
+                }
+            }
+            finally
+            {
+                if (wasRunning && runMode) liveTimer.Start();
+            }
+        }
+
         private void ToggleRunMode()
         {
             if (runMode)
             {
                 liveTimer.Stop();
+                if (liveSession != null && liveSession.RecordedFrames != null)
+                    lastRecordedFrames = liveSession.RecordedFrames.Count;
                 runMode = false;
                 replayMode = false;
                 if (liveSession != null) { liveSession.Dispose(); liveSession = null; }
                 runControlBar.Visible = false;
+                telemetryChart.Visible = false;
                 palette.Visible = true;
                 mujocoBtn.Text = "运行物理 (MuJoCo)";
-                RebuildScene(false);
-                statusLabel.Text = "已返回构建模式 · 左键贴面放置积木";
+                RebuildScene(true);
+                statusLabel.Text = "已返回构建模式 · 左/右键拖拽旋转视角，左键单击放置积木";
+                NotifyStateChanged();
                 return;
             }
 
@@ -597,12 +2175,19 @@ namespace ElectroForge.Desktop
                 runMode = true;
                 replayMode = false;
                 palette.Visible = false;
+                telemetryChart.Bind(liveSession.RecordedFrames, -1);
+                telemetryChart.Visible = true;
                 runControlBar.Visible = true;
                 mujocoBtn.Text = "返回构建 (Esc)";
+                camDistance = Math.Max(0.45, camDistance);
+                ApplyCameraTransform();
                 liveSession.SetControls(throttleSlider.Value / 100.0, steerSlider.Value / 100.0, powerSwitch.Checked);
                 ApplyLiveFrame(liveSession.CaptureFrame());
                 liveTimer.Start();
-                statusLabel.Text = "MuJoCo " + liveSession.VersionString + " 实时运行中 · W/S 油门 · A/D 转向 · Space 电源 · Esc 返回构建";
+                host.Focus();
+                viewport.Focus();
+                statusLabel.Text = "MuJoCo " + liveSession.VersionString + " 实时运行中 · W/S 油门 · A/D 转向 · Space 电源 · 拖拽跟随视角 · Esc 返回";
+                NotifyStateChanged();
             }
             catch (Exception ex)
             {
@@ -615,27 +2200,19 @@ namespace ElectroForge.Desktop
         {
             viewport.Children.Clear();
             visualToBlock.Clear();
+            visualToPin.Clear();
+            activePins.Clear();
             bodyQuats.Clear();
             bodyTranslates.Clear();
             ghostVisual = null;
-            hasGhost = false;
+            snapFaceVisual = null;
+            rubberWireVisual = null;
+            hoverPinHighlight = null;
 
             viewport.Children.Add(new DefaultLights());
-            var g = assembly.GridMeters;
-            viewport.Children.Add(new BoxVisual3D
-            {
-                Center = new Point3D(0, 0, -0.01),
-                Length = 6.0, Width = 6.0, Height = 0.02,
-                Fill = new SolidColorBrush(Color.FromRgb(218, 226, 236))
-            });
-            viewport.Children.Add(new GridLinesVisual3D
-            {
-                Center = new Point3D(0, 0, 0.0005),
-                Length = 6.0, Width = 6.0,
-                MinorDistance = 0.1, MajorDistance = 0.5, Thickness = 0.002,
-                Fill = new SolidColorBrush(Color.FromRgb(148, 163, 184))
-            });
+            RenderTerrainEnvironment(true);
 
+            var powerState = powerSwitch.Checked ? 1.0 : 0.0;
             foreach (var bodySpec in plan.Bodies)
             {
                 var group = new ModelVisual3D();
@@ -649,9 +2226,12 @@ namespace ElectroForge.Desktop
                 foreach (var b in bodySpec.Blocks)
                 {
                     if (bodySpec.IsCenteredLocal)
-                        group.Children.Add(CreateCenteredBlockVisual(b));
+                        group.Children.Add(CreateCompositeBlockVisual(b, 0, 0, 0, powerState, true, 1.0, null));
                     else
-                        group.Children.Add(CreateBlockVisual(b, false, false));
+                    {
+                        var c = BlockCenter(b);
+                        group.Children.Add(CreateCompositeBlockVisual(b, c.X, c.Y, c.Z, powerState, false, 1.0, null));
+                    }
                 }
 
                 bodyQuats.Add(qRot);
@@ -660,38 +2240,10 @@ namespace ElectroForge.Desktop
             }
         }
 
-        private Visual3D CreateCenteredBlockVisual(BlockInstance b)
-        {
-            var d = BlockCatalog.Get(b.Type);
-            var g = assembly.GridMeters;
-            var sz = BlockAssembly.EffectiveSize(b);
-            var brush = new SolidColorBrush(ParseRgba(d.Rgba));
-            if (d.Kind == "wheel" || d.Kind == "caster")
-            {
-                var axis = BlockOrientation.RotateVector(b.Orient, d.AxisX, d.AxisY, d.AxisZ);
-                var halfW = d.WidthMeters * 0.5;
-                return new PipeVisual3D
-                {
-                    Point1 = new Point3D(-axis[0] * halfW, -axis[1] * halfW, -axis[2] * halfW),
-                    Point2 = new Point3D(axis[0] * halfW, axis[1] * halfW, axis[2] * halfW),
-                    Diameter = d.RadiusMeters * 2,
-                    InnerDiameter = 0,
-                    Fill = brush
-                };
-            }
-            return new BoxVisual3D
-            {
-                Center = new Point3D(0, 0, 0),
-                Length = Math.Max(0.005, sz[0] * g - 0.0008),
-                Width = Math.Max(0.005, sz[1] * g - 0.0008),
-                Height = Math.Max(0.005, sz[2] * g - 0.0008),
-                Fill = brush
-            };
-        }
-
         private void OnLiveTick()
         {
             if (!runMode || liveSession == null) { liveTimer.Stop(); return; }
+            if (simPaused) return;
             try
             {
                 if (replayMode)
@@ -700,27 +2252,50 @@ namespace ElectroForge.Desktop
                     {
                         replayMode = false;
                         liveTimer.Stop();
-                        statusLabel.Text = "录制回放完成（共 " + liveSession.RecordedFrames.Count + " 帧）";
+                        telemetryChart.Bind(liveSession.RecordedFrames, liveSession.RecordedFrames.Count - 1);
+                        statusLabel.Text = "录制回放完成（共 " + liveSession.RecordedFrames.Count + " 帧）· 可点击「导出 CSV…」保存数据";
                         return;
                     }
-                    ApplyLiveFrame(liveSession.RecordedFrames[replayIndex++]);
+                    var rFrame = liveSession.RecordedFrames[replayIndex];
+                    ApplyLiveFrame(rFrame);
+                    FollowChassisCamera(rFrame);
+                    telemetryChart.Bind(liveSession.RecordedFrames, replayIndex);
+                    replayIndex++;
                     return;
                 }
 
                 var frame = liveSession.StepCoupled(assembly, throttleSlider.Value / 100.0, steerSlider.Value / 100.0, powerSwitch.Checked, 8, true);
                 ApplyLiveFrame(frame);
+                FollowChassisCamera(frame);
+                telemetryChart.Bind(liveSession.RecordedFrames, -1);
                 var p0 = frame.Poses.Length > 0 ? frame.Poses[0] : new BodyPose();
                 var inv = CultureInfo.InvariantCulture;
-                statusLabel.Text = "MuJoCo " + liveSession.VersionString + " 机电耦合 · t=" + frame.TimeSeconds.ToString("0.00", inv) +
-                    "s · X=" + p0.X.ToString("0.00", inv) + "m · 母线 " + frame.BusVolts.ToString("0.00", inv) +
-                    "V · 电流 " + frame.TotalCurrentAmps.ToString("0.00", inv) + "A · 轮速 " +
-                    frame.MeanWheelRadPerSec.ToString("0.0", inv) + " rad/s · 录制 " + liveSession.RecordedFrames.Count + " 帧";
+                statusLabel.Text = "MuJoCo " + liveSession.VersionString +
+                    " · t=" + frame.TimeSeconds.ToString("0.00", inv) +
+                    "s · X=" + p0.X.ToString("0.00", inv) +
+                    "m · v=" + frame.SpeedMps.ToString("0.00", inv) +
+                    "m/s · Vbus=" + frame.BusVolts.ToString("0.00", inv) +
+                    "V · I=" + frame.TotalCurrentAmps.ToString("0.00", inv) +
+                    "A · 俯仰 " + frame.PitchDeg.ToString("+0.0;-0.0;0.0", inv) +
+                    "° · 接触 " + frame.ContactCount;
             }
             catch (Exception ex)
             {
                 liveTimer.Stop();
                 statusLabel.Text = "物理步进异常：" + ex.Message;
             }
+        }
+
+        private void FollowChassisCamera(SimFrame frame)
+        {
+            if (pointerDown || frame == null || frame.Poses == null || frame.Poses.Length == 0) return;
+            var p0 = frame.Poses[0];
+            // Smooth camera target tracking so the driving car never drives off-screen!
+            camTarget = new Point3D(
+                camTarget.X + (p0.X + 0.05 - camTarget.X) * 0.18,
+                camTarget.Y + (p0.Y + 0.04 - camTarget.Y) * 0.18,
+                camTarget.Z + (Math.Max(0.02, p0.Z) - camTarget.Z) * 0.18);
+            ApplyCameraTransform();
         }
 
         private void ApplyLiveFrame(SimFrame frame)
@@ -730,7 +2305,6 @@ namespace ElectroForge.Desktop
             for (var i = 0; i < count; i++)
             {
                 var p = frame.Poses[i];
-                // MuJoCo quaternion is (w, x, y, z); WPF Quaternion constructor is (x, y, z, w)
                 bodyQuats[i].Quaternion = new Quaternion(p.Qx, p.Qy, p.Qz, p.Qw);
                 bodyTranslates[i].OffsetX = p.X;
                 bodyTranslates[i].OffsetY = p.Y;
@@ -743,6 +2317,9 @@ namespace ElectroForge.Desktop
             if (liveSession == null) return;
             replayMode = false;
             liveSession.Reset();
+            camTarget = new Point3D(0.05, 0.04, 0.03);
+            ApplyCameraTransform();
+            telemetryChart.Bind(liveSession.RecordedFrames, -1);
             ApplyLiveFrame(liveSession.CaptureFrame());
             if (!liveTimer.Enabled) liveTimer.Start();
         }
@@ -771,6 +2348,8 @@ namespace ElectroForge.Desktop
             }
             catch (Exception ex) { System.Windows.Forms.MessageBox.Show(this, ex.Message, "ngspice 校核异常"); }
         }
+
+        // ==================== AI Co-Pilot ====================
 
         private byte[] CaptureViewportPng()
         {
@@ -805,11 +2384,13 @@ namespace ElectroForge.Desktop
         {
             if (assembly.Instances.Count == 0) { aiLogLabel.Text = "请先搭建积木或载入示例小车。"; return; }
             aiRunBtn.Enabled = false;
-            aiLogLabel.Text = "正在运行真实 MuJoCo 4.1.0 + ngspice 需求驱动自动迭代优化（10° 爬坡）…";
+            aiLogLabel.Text = "正在运行真实 MuJoCo 4.1.0 + ngspice 需求驱动自动迭代优化…";
             try
             {
                 var snap = assembly.Copy();
                 var req = MachineRequirement.DefaultClimb();
+                if (snap.Environment != null && snap.Environment.SlopeDegrees > 0.5)
+                    req.TargetSlopeDegrees = snap.Environment.SlopeDegrees;
                 var rep = await Task.Run(() => BlockAgent.OptimizeForRequirement(snap, req, new SpiceSolver(SpiceSolver.Find())));
                 pendingAiDraft = rep.BestDraft;
                 ShowAiDraftGhost(pendingAiDraft);
@@ -852,7 +2433,7 @@ namespace ElectroForge.Desktop
             if (draft == null) return;
             aiDraftGhostVisual = new ModelVisual3D();
             foreach (var b in draft.Instances)
-                aiDraftGhostVisual.Children.Add(CreateBlockVisual(b, true, true));
+                aiDraftGhostVisual.Children.Add(CreateGhostBlockVisual(b, true));
             viewport.Children.Add(aiDraftGhostVisual);
         }
 
@@ -860,7 +2441,9 @@ namespace ElectroForge.Desktop
         {
             if (pendingAiDraft == null) return;
             PushUndo();
+            var prevEnv = assembly.Environment;
             assembly = pendingAiDraft.Copy();
+            if (assembly.Environment == null) assembly.Environment = prevEnv;
             pendingAiDraft = null;
             aiDraftGhostVisual = null;
             aiApplyBtn.Enabled = aiDiscardBtn.Enabled = false;
@@ -904,43 +2487,77 @@ namespace ElectroForge.Desktop
             }
         }
 
-        private void CommitAndRefresh(bool zoom)
+        // ==================== Scene Rendering ====================
+
+        private void CommitAndRefresh(bool focusCamera)
         {
             if (BlocksChanged != null) BlocksChanged(assembly.Copy());
-            RebuildScene(zoom);
+            RebuildScene(focusCamera);
         }
 
-        private void RebuildScene(bool zoom)
+        private void RebuildScene(bool focusCamera)
         {
             viewport.Children.Clear();
             visualToBlock.Clear();
+            visualToPin.Clear();
+            activePins.Clear();
             ghostVisual = null;
-            hasGhost = false;
+            snapFaceVisual = null;
+            rubberWireVisual = null;
+            hoverPinHighlight = null;
 
             viewport.Children.Add(new DefaultLights());
-            var g = assembly.GridMeters;
+            RenderTerrainEnvironment(false);
 
-            // Ground reference grid (1 cell = 20 mm, major = 100 mm)
-            viewport.Children.Add(new GridLinesVisual3D
-            {
-                Center = new Point3D(0, 0, 0),
-                Length = 1.6,
-                Width = 1.6,
-                MinorDistance = g,
-                MajorDistance = g * 5,
-                Thickness = 0.0012,
-                Fill = new SolidColorBrush(Color.FromRgb(160, 174, 192))
-            });
+            var g = assembly.GridMeters > 0 ? assembly.GridMeters : BlockAssembly.DefaultGrid;
+            var powerState = powerSwitch.Checked ? 1.0 : 0.0;
 
-            // Render blocks
+            // Render blocks using composite BlockVisualSpec descriptors
             foreach (var b in assembly.Instances)
             {
-                var vis = CreateBlockVisual(b, false, false);
+                var c = BlockCenter(b);
+                var vis = CreateCompositeBlockVisual(b, c.X, c.Y, c.Z, powerState, false, 1.0, null);
                 visualToBlock[vis] = b;
                 viewport.Children.Add(vis);
+
+                // Render 3D terminal pins: always visible as subtle port dots in Build Mode,
+                // and enlarged clickable spheres + floating 3D labels in Wire Mode!
+                var def = BlockCatalog.Get(b.Type);
+                if (def.Terminals != null && def.Terminals.Length > 0)
+                {
+                    foreach (var term in def.Terminals)
+                    {
+                        var pinPos = ComputeTerminalWorldPoint(b, term);
+                        var isStart = wireMode && wireStartBlockId == b.Id && string.Equals(wireStartTerminal, term, StringComparison.OrdinalIgnoreCase);
+                        var pinColor = isStart ? ToWpfColor(Theme.Success) : TerminalPinColor(term);
+                        var sphere = new SphereVisual3D
+                        {
+                            Center = pinPos,
+                            Radius = wireMode ? (isStart ? 0.0076 : 0.0062) : 0.0036,
+                            Fill = new SolidColorBrush(pinColor)
+                        };
+                        if (wireMode)
+                        {
+                            var tag = new TerminalPinTag { Block = b, Terminal = term, Position = pinPos };
+                            visualToPin[sphere] = tag;
+                            activePins.Add(tag);
+                            viewport.Children.Add(new BillboardTextVisual3D
+                            {
+                                Text = term,
+                                Position = new Point3D(pinPos.X, pinPos.Y, pinPos.Z + 0.011),
+                                FontSize = 11,
+                                FontWeight = FontWeights.Bold,
+                                Foreground = new SolidColorBrush(pinColor),
+                                Background = new SolidColorBrush(Color.FromArgb(190, 15, 20, 28)),
+                                Padding = new Thickness(3, 1, 3, 1)
+                            });
+                        }
+                        viewport.Children.Add(sphere);
+                    }
+                }
             }
 
-            // Render 3D wires
+            // Render 3D wires anchored to exact terminal pin coordinates
             if (assembly.Wires != null)
             {
                 foreach (var w in assembly.Wires)
@@ -948,29 +2565,288 @@ namespace ElectroForge.Desktop
                     var from = assembly.Instances.FirstOrDefault(b => b.Id == w.FromBlockId);
                     var to = assembly.Instances.FirstOrDefault(b => b.Id == w.ToBlockId);
                     if (from == null || to == null) continue;
-                    var p1 = BlockCenter(from);
-                    var p2 = BlockCenter(to);
-                    var mid = new Point3D((p1.X + p2.X) * 0.5, (p1.Y + p2.Y) * 0.5, Math.Max(p1.Z, p2.Z) + g * 0.8);
+                    var p1 = ComputeTerminalWorldPoint(from, w.FromTerminal);
+                    var p2 = ComputeTerminalWorldPoint(to, w.ToTerminal);
+                    var mid = new Point3D((p1.X + p2.X) * 0.5, (p1.Y + p2.Y) * 0.5, Math.Max(p1.Z, p2.Z) + g * 0.65);
                     double amps = 0;
                     var hasI = wireCurrents != null && wireCurrents.TryGetValue(w.Id, out amps);
                     var wireColor = hasI
                         ? (amps < 1e-4 ? Color.FromRgb(148, 163, 184)
-                            : amps < 0.2 ? Color.FromRgb(37, 99, 235)
-                            : amps < 1.0 ? Color.FromRgb(234, 88, 12)
-                            : Color.FromRgb(220, 38, 38))
-                        : (w.FromTerminal == "-" || w.ToTerminal == "-" || w.FromTerminal == "M-" || w.ToTerminal == "M-"
-                            ? Color.FromRgb(55, 65, 81) : Color.FromRgb(220, 38, 38));
+                            : amps < 0.2 ? Color.FromRgb(56, 189, 248)
+                            : amps < 1.0 ? Color.FromRgb(245, 158, 11)
+                            : Color.FromRgb(239, 68, 68))
+                        : (w.FromTerminal == "-" || w.ToTerminal == "-" || w.FromTerminal == "M-" || w.ToTerminal == "M-" ||
+                           w.FromTerminal == "GND" || w.ToTerminal == "GND"
+                            ? (Theme.IsLight ? Color.FromRgb(55, 65, 81) : Color.FromRgb(148, 163, 184))
+                            : Color.FromRgb(239, 68, 68));
                     viewport.Children.Add(new LinesVisual3D
                     {
                         Color = wireColor,
-                        Thickness = hasI && amps >= 0.2 ? 3.5 : 2.5,
-                        Points = new Point3DCollection { p1, mid, p2 }
+                        Thickness = hasI && amps >= 0.2 ? 3.5 : 2.6,
+                        Points = new Point3DCollection { p1, mid, mid, p2 }
                     });
                 }
             }
 
+            if (showComCheck.Checked && assembly.Instances.Count > 0)
+            {
+                RenderStabilityOverlay();
+            }
+            if (showConstraintsCheck.Checked && assembly.Constraints != null && assembly.Constraints.Count > 0)
+            {
+                RenderConstraintVisuals();
+            }
+
             UpdateSummary();
-            if (zoom && assembly.Instances.Count > 0) viewport.ZoomExtents();
+            RefreshAssemblyTree();
+            RefreshWiringInspector();
+            if (focusCamera)
+            {
+                FocusCameraOnAssembly(true);
+            }
+        }
+
+        private void RenderConstraintVisuals()
+        {
+            if (assembly == null || assembly.Constraints == null) return;
+            foreach (var c in assembly.Constraints)
+            {
+                var child = assembly.Instances.FirstOrDefault(b => string.Equals(b.Id, c.ChildBlockId, StringComparison.OrdinalIgnoreCase));
+                if (child == null) continue;
+                var pt = BlockCenter(child);
+                var ax = new Vector3D(c.AxisX, c.AxisY, c.AxisZ);
+                if (ax.Length < 1e-6) ax = new Vector3D(0, 1, 0);
+                ax.Normalize();
+                var col = c.Kind == BlockConstraint.Revolute ? Color.FromRgb(14, 165, 233)
+                    : (c.Kind == BlockConstraint.Prismatic || c.Kind == BlockConstraint.SpringDamper ? Color.FromRgb(245, 158, 11)
+                    : Color.FromRgb(34, 197, 94));
+                viewport.Children.Add(new ArrowVisual3D
+                {
+                    Point1 = pt - ax * 0.024,
+                    Point2 = pt + ax * 0.028,
+                    Diameter = 0.0032,
+                    HeadLength = 2.6,
+                    Fill = new SolidColorBrush(col)
+                });
+            }
+        }
+
+        private static Color TerminalPinColor(string term)
+        {
+            var u = (term ?? "").ToUpperInvariant();
+            if (u == "+" || u == "M+" || u == "VCC" || u == "5V" || u == "VM" || u == "IN")
+                return Color.FromRgb(239, 68, 68);
+            if (u == "-" || u == "M-" || u == "GND")
+                return Color.FromRgb(56, 189, 248);
+            return Color.FromRgb(245, 158, 11);
+        }
+
+        private void RenderTerrainEnvironment(bool isLiveRun)
+        {
+            var env = assembly.Environment ?? BlockEnvironment.Default();
+            var g = assembly.GridMeters > 0 ? assembly.GridMeters : BlockAssembly.DefaultGrid;
+            var isWet = env.GroundFriction <= 0.35;
+            var groundZ = isLiveRun ? 0.0 : ComputeBuildGroundPlaneZ();
+
+            if (isLiveRun)
+            {
+                var floorColor = isWet
+                    ? (Theme.IsLight ? Color.FromRgb(198, 224, 242) : Color.FromRgb(22, 46, 68))
+                    : (Theme.IsLight ? Color.FromRgb(226, 224, 216) : Color.FromRgb(26, 30, 38));
+                viewport.Children.Add(new BoxVisual3D
+                {
+                    Center = new Point3D(0, 0, -0.01),
+                    Length = 6.0,
+                    Width = 6.0,
+                    Height = 0.02,
+                    Fill = new SolidColorBrush(floorColor)
+                });
+            }
+
+            var gridColor = isWet
+                ? Color.FromRgb(56, 189, 248)
+                : (Theme.IsLight ? Color.FromRgb(168, 162, 150) : Color.FromRgb(74, 82, 98));
+            viewport.Children.Add(new GridLinesVisual3D
+            {
+                Center = new Point3D(0.05, 0.04, isLiveRun ? 0.0005 : groundZ),
+                Length = isLiveRun ? 6.0 : 0.80,
+                Width = isLiveRun ? 6.0 : 0.80,
+                MinorDistance = isLiveRun ? 0.1 : g,
+                MajorDistance = isLiveRun ? 0.5 : g * 5,
+                Thickness = isLiveRun ? 0.0018 : 0.0009,
+                Fill = new SolidColorBrush(gridColor)
+            });
+
+            if (Math.Abs(env.SlopeDegrees) > 0.05)
+            {
+                var accent = ToWpfColor(Theme.Accent);
+                var zLift = (isLiveRun ? 0.0 : groundZ) + 0.0015;
+                viewport.Children.Add(new LinesVisual3D
+                {
+                    Color = accent,
+                    Thickness = 3.0,
+                    Points = new Point3DCollection
+                    {
+                        new Point3D(-0.06, -0.08, zLift), new Point3D(0.24, -0.08, zLift),
+                        new Point3D(0.24, -0.08, zLift), new Point3D(0.19, -0.05, zLift),
+                        new Point3D(0.24, -0.08, zLift), new Point3D(0.19, -0.11, zLift)
+                    }
+                });
+            }
+
+            var obstacles = env.Obstacles;
+            if (obstacles == null || obstacles.Count == 0) return;
+
+            foreach (var obs in obstacles)
+            {
+                if (obs == null) continue;
+                viewport.Children.Add(CreateObstacleVisual(obs, groundZ));
+            }
+        }
+
+        private double ComputeBuildGroundPlaneZ()
+        {
+            if (assembly.Instances == null || assembly.Instances.Count == 0) return 0.0;
+            var g = assembly.GridMeters > 0 ? assembly.GridMeters : BlockAssembly.DefaultGrid;
+            double minZ = double.MaxValue;
+            foreach (var b in assembly.Instances)
+            {
+                var d = BlockCatalog.Get(b.Type);
+                var sz = BlockAssembly.EffectiveSize(b);
+                var cz = (b.Z + sz[2] * 0.5) * g;
+                var halfH = (d.Kind == "wheel" || d.Kind == "caster") ? d.RadiusMeters : sz[2] * 0.5 * g;
+                if (cz - halfH < minZ) minZ = cz - halfH;
+            }
+            return minZ == double.MaxValue ? 0.0 : minZ;
+        }
+
+        private static Visual3D CreateObstacleVisual(TerrainObstacle obs, double baseZ)
+        {
+            var group = new ModelVisual3D();
+            var brush = new SolidColorBrush(ParseRgba(string.IsNullOrWhiteSpace(obs.Rgba) ? "0.86 0.62 0.16 1" : obs.Rgba));
+            var kind = (obs.Kind ?? "box").ToLowerInvariant();
+            var hx = obs.LengthX * 0.5;
+            var hy = obs.WidthY * 0.5;
+            var hz = obs.HeightZ;
+
+            if (kind == "ramp")
+            {
+                var mesh = new MeshGeometry3D();
+                mesh.Positions.Add(new Point3D(-hx, -hy, 0));
+                mesh.Positions.Add(new Point3D(-hx,  hy, 0));
+                mesh.Positions.Add(new Point3D( hx, -hy, 0));
+                mesh.Positions.Add(new Point3D( hx,  hy, 0));
+                mesh.Positions.Add(new Point3D( hx, -hy, hz));
+                mesh.Positions.Add(new Point3D( hx,  hy, hz));
+                var tris = new[]
+                {
+                    0, 2, 1,  1, 2, 3,
+                    0, 1, 5,  0, 5, 4,
+                    2, 4, 3,  3, 4, 5,
+                    0, 4, 2,
+                    1, 3, 5
+                };
+                foreach (var idx in tris) mesh.TriangleIndices.Add(idx);
+                var mat = MaterialHelper.CreateMaterial(brush);
+                group.Content = new GeometryModel3D { Geometry = mesh, Material = mat, BackMaterial = mat };
+            }
+            else if (kind == "step")
+            {
+                group.Children.Add(new BoxVisual3D
+                {
+                    Center = new Point3D(0, 0, hz * 0.25),
+                    Length = obs.LengthX,
+                    Width = obs.WidthY,
+                    Height = hz * 0.5,
+                    Fill = brush
+                });
+                group.Children.Add(new BoxVisual3D
+                {
+                    Center = new Point3D(hx * 0.5, 0, hz * 0.75),
+                    Length = hx,
+                    Width = obs.WidthY,
+                    Height = hz * 0.5,
+                    Fill = brush
+                });
+            }
+            else
+            {
+                group.Children.Add(new BoxVisual3D
+                {
+                    Center = new Point3D(0, 0, hz * 0.5),
+                    Length = obs.LengthX,
+                    Width = obs.WidthY,
+                    Height = hz,
+                    Fill = brush
+                });
+            }
+
+            var xf = new Transform3DGroup();
+            if (Math.Abs(obs.YawDegrees) > 1e-3)
+                xf.Children.Add(new RotateTransform3D(new AxisAngleRotation3D(new Vector3D(0, 0, 1), obs.YawDegrees)));
+            xf.Children.Add(new TranslateTransform3D(obs.X, obs.Y, baseZ));
+            group.Transform = xf;
+            return group;
+        }
+
+        private void RenderStabilityOverlay()
+        {
+            try
+            {
+                var stab = assembly.ComputeStability();
+                var baseZ = ComputeBuildGroundPlaneZ() + 0.0008;
+                var comColor = ToWpfColor(Theme.Accent);
+                var polyColor = !stab.IsComInsideSupport
+                    ? ToWpfColor(Theme.Danger)
+                    : (stab.StabilityMarginMeters < 0.008 ? ToWpfColor(Theme.Warning) : ToWpfColor(Theme.Success));
+
+                viewport.Children.Add(new SphereVisual3D
+                {
+                    Center = new Point3D(stab.ComX, stab.ComY, stab.ComZ),
+                    Radius = 0.0065,
+                    Fill = new SolidColorBrush(comColor)
+                });
+                viewport.Children.Add(new SphereVisual3D
+                {
+                    Center = new Point3D(stab.ComX, stab.ComY, baseZ),
+                    Radius = 0.0038,
+                    Fill = new SolidColorBrush(polyColor)
+                });
+                viewport.Children.Add(new LinesVisual3D
+                {
+                    Color = comColor,
+                    Thickness = 2.0,
+                    Points = new Point3DCollection
+                    {
+                        new Point3D(stab.ComX, stab.ComY, stab.ComZ),
+                        new Point3D(stab.ComX, stab.ComY, baseZ)
+                    }
+                });
+
+                if (stab.SupportPolygonXY != null && stab.SupportPolygonXY.Count >= 2)
+                {
+                    var pts = new Point3DCollection();
+                    for (var i = 0; i < stab.SupportPolygonXY.Count; i++)
+                    {
+                        var a = stab.SupportPolygonXY[i];
+                        var b = stab.SupportPolygonXY[(i + 1) % stab.SupportPolygonXY.Count];
+                        pts.Add(new Point3D(a[0], a[1], baseZ));
+                        pts.Add(new Point3D(b[0], b[1], baseZ));
+                    }
+                    viewport.Children.Add(new LinesVisual3D
+                    {
+                        Color = polyColor,
+                        Thickness = 2.5,
+                        Points = pts
+                    });
+                }
+            }
+            catch { }
+        }
+
+        private static Color ToWpfColor(System.Drawing.Color c)
+        {
+            return Color.FromRgb(c.R, c.G, c.B);
         }
 
         private Point3D BlockCenter(BlockInstance b)
@@ -980,44 +2856,106 @@ namespace ElectroForge.Desktop
             return new Point3D((b.X + sz[0] * 0.5) * g, (b.Y + sz[1] * 0.5) * g, (b.Z + sz[2] * 0.5) * g);
         }
 
-        private Visual3D CreateBlockVisual(BlockInstance b, bool isGhost, bool validGhost)
+        private Visual3D CreateCompositeBlockVisual(BlockInstance b, double cx, double cy, double cz,
+            double actuationState, bool rotorBodyOnly, double opacity, Color? tintColor)
         {
-            var d = BlockCatalog.Get(b.Type);
-            var g = assembly.GridMeters;
-            var sz = BlockAssembly.EffectiveSize(b);
-            var cx = (b.X + sz[0] * 0.5) * g;
-            var cy = (b.Y + sz[1] * 0.5) * g;
-            var cz = (b.Z + sz[2] * 0.5) * g;
+            var g = assembly.GridMeters > 0 ? assembly.GridMeters : BlockAssembly.DefaultGrid;
+            var spec = BlockVisualCatalog.Describe(b.Type, actuationState, g);
+            var ex = BlockOrientation.RotateVector(b.Orient, 1, 0, 0);
+            var ey = BlockOrientation.RotateVector(b.Orient, 0, 1, 0);
+            var ez = BlockOrientation.RotateVector(b.Orient, 0, 0, 1);
 
-            var color = isGhost
-                ? (validGhost ? Color.FromArgb(135, 34, 197, 94) : Color.FromArgb(135, 239, 68, 68))
-                : ParseRgba(d.Rgba);
-            var brush = new SolidColorBrush(color);
+            var group = new ModelVisual3D();
+            var alpha = (byte)Math.Max(30, Math.Min(255, (int)Math.Round(opacity * 255)));
 
-            if (d.Kind == "wheel" || d.Kind == "caster")
+            foreach (var prim in spec.Primitives)
             {
-                var axis = BlockOrientation.RotateVector(b.Orient, d.AxisX, d.AxisY, d.AxisZ);
-                var halfW = d.WidthMeters * 0.5;
-                var p1 = new Point3D(cx - axis[0] * halfW, cy - axis[1] * halfW, cz - axis[2] * halfW);
-                var p2 = new Point3D(cx + axis[0] * halfW, cy + axis[1] * halfW, cz + axis[2] * halfW);
-                return new PipeVisual3D
+                if (rotorBodyOnly && (spec.Kind == "wheel" || spec.Kind == "caster") && prim.PartGroup == "static")
+                    continue;
+
+                var ox = prim.OffsetMeters[0];
+                var oy = prim.OffsetMeters[1];
+                var oz = prim.OffsetMeters[2];
+                var wx = cx + ex[0] * ox + ey[0] * oy + ez[0] * oz;
+                var wy = cy + ex[1] * ox + ey[1] * oy + ez[1] * oz;
+                var wz = cz + ex[2] * ox + ey[2] * oy + ez[2] * oz;
+
+                var raw = ParseRgba(prim.Rgba);
+                Color finalColor;
+                if (tintColor.HasValue)
                 {
-                    Point1 = p1,
-                    Point2 = p2,
-                    Diameter = d.RadiusMeters * 2,
-                    InnerDiameter = 0,
-                    Fill = brush
-                };
-            }
+                    var tc = tintColor.Value;
+                    finalColor = Color.FromArgb(alpha,
+                        (byte)((raw.R * 35 + tc.R * 65) / 100),
+                        (byte)((raw.G * 35 + tc.G * 65) / 100),
+                        (byte)((raw.B * 35 + tc.B * 65) / 100));
+                }
+                else
+                {
+                    finalColor = alpha == 255 ? raw : Color.FromArgb(alpha, raw.R, raw.G, raw.B);
+                }
+                var brush = new SolidColorBrush(finalColor);
 
-            return new BoxVisual3D
-            {
-                Center = new Point3D(cx, cy, cz),
-                Length = Math.Max(0.005, sz[0] * g - 0.0008),
-                Width = Math.Max(0.005, sz[1] * g - 0.0008),
-                Height = Math.Max(0.005, sz[2] * g - 0.0008),
-                Fill = brush
-            };
+                if (prim.Shape == "cylinder")
+                {
+                    var radius = prim.SizeMeters[0];
+                    var halfLen = prim.SizeMeters[1] * 0.5;
+                    double lax = prim.Axis != null && prim.Axis.Length >= 3 ? prim.Axis[0] : 0;
+                    double lay = prim.Axis != null && prim.Axis.Length >= 3 ? prim.Axis[1] : 1;
+                    double laz = prim.Axis != null && prim.Axis.Length >= 3 ? prim.Axis[2] : 0;
+
+                    if (Math.Abs(prim.PitchDegrees) > 1e-3)
+                    {
+                        var rad = prim.PitchDegrees * Math.PI / 180.0;
+                        var ca = Math.Cos(rad);
+                        var sa = Math.Sin(rad);
+                        var rx = lax * ca + laz * sa;
+                        var rz = -lax * sa + laz * ca;
+                        lax = rx;
+                        laz = rz;
+                    }
+
+                    var wax = ex[0] * lax + ey[0] * lay + ez[0] * laz;
+                    var way = ex[1] * lax + ey[1] * lay + ez[1] * laz;
+                    var waz = ex[2] * lax + ey[2] * lay + ez[2] * laz;
+
+                    group.Children.Add(new PipeVisual3D
+                    {
+                        Point1 = new Point3D(wx - wax * halfLen, wy - way * halfLen, wz - waz * halfLen),
+                        Point2 = new Point3D(wx + wax * halfLen, wy + way * halfLen, wz + waz * halfLen),
+                        Diameter = Math.Max(0.001, radius * 2.0),
+                        InnerDiameter = 0,
+                        Fill = brush
+                    });
+                }
+                else
+                {
+                    var sx = prim.SizeMeters[0];
+                    var sy = prim.SizeMeters[1];
+                    var sz = prim.SizeMeters[2];
+                    var wsx = Math.Abs(ex[0]) * sx + Math.Abs(ey[0]) * sy + Math.Abs(ez[0]) * sz;
+                    var wsy = Math.Abs(ex[1]) * sx + Math.Abs(ey[1]) * sy + Math.Abs(ez[1]) * sz;
+                    var wsz = Math.Abs(ex[2]) * sx + Math.Abs(ey[2]) * sy + Math.Abs(ez[2]) * sz;
+
+                    group.Children.Add(new BoxVisual3D
+                    {
+                        Center = new Point3D(wx, wy, wz),
+                        Length = Math.Max(0.0012, wsx),
+                        Width = Math.Max(0.0012, wsy),
+                        Height = Math.Max(0.0012, wsz),
+                        Fill = brush
+                    });
+                }
+            }
+            return group;
+        }
+
+        private Visual3D CreateGhostBlockVisual(BlockInstance b, bool validGhost)
+        {
+            var c = BlockCenter(b);
+            var tint = validGhost ? Color.FromRgb(34, 197, 94) : Color.FromRgb(239, 68, 68);
+            // Composite translucent ghost so motor housings, wheel spokes, battery terminals & actuator rods clearly show orientation!
+            return CreateCompositeBlockVisual(b, c.X, c.Y, c.Z, 0.4, false, 0.56, tint);
         }
 
         private static Color ParseRgba(string rgba)
@@ -1039,101 +2977,48 @@ namespace ElectroForge.Desktop
             try
             {
                 var s = assembly.Summarize();
+                var stab = assembly.ComputeStability();
+                var env = assembly.Environment ?? BlockEnvironment.Default();
                 var inv = CultureInfo.InvariantCulture;
+
+                var marginText = assembly.Instances.Count == 0
+                    ? "—"
+                    : (stab.StabilityMarginMeters >= 0 ? "+" : "") + (stab.StabilityMarginMeters * 1000.0).ToString("0.1", inv) + " mm";
+
                 summaryLabel.Text =
-                    "积木数量：" + s.BlockCount + " 块\n" +
+                    "积木：" + s.BlockCount + " 块 · 导线：" + s.WireCount + " 根\n" +
                     "总质量：" + s.TotalMassKg.ToString("0.000", inv) + " kg\n" +
                     "质心 (m)：(" + s.ComX.ToString("0.000", inv) + ", " + s.ComY.ToString("0.000", inv) + ", " + s.ComZ.ToString("0.000", inv) + ")\n" +
                     "刚体组：" + s.RigidBodyCount + " · 关节：" + s.JointCount + " · 执行器：" + s.ActuatorCount + "\n" +
-                    "三维导线：" + s.WireCount + " 根";
-                warningsLabel.Text = s.Warnings.Count == 0
-                    ? "状态：结构与基础检查正常"
-                    : "提示：\n" + string.Join("\n", s.Warnings.Select(w => "• " + w));
-                warningsLabel.ForeColor = s.Warnings.Count == 0
-                    ? System.Drawing.Color.FromArgb(22, 128, 70)
-                    : System.Drawing.Color.FromArgb(180, 60, 20);
+                    "抗倾稳定裕度：" + marginText;
+
+                arenaInfoLabel.Text =
+                    "坡度：" + env.SlopeDegrees.ToString("0.#", inv) + "° · 摩擦 μ=" + env.GroundFriction.ToString("0.00", inv) +
+                    " · g=" + env.GravityMps2.ToString("0.00", inv) +
+                    " · 障碍物 " + (env.Obstacles == null ? 0 : env.Obstacles.Count) + " 处";
+
+                var allWarnings = new List<string>(s.Warnings);
+                if (!string.IsNullOrEmpty(stab.TipOverRiskWarning))
+                    allWarnings.Add(stab.TipOverRiskWarning);
+
+                warningsLabel.Text = allWarnings.Count == 0
+                    ? "状态：结构、回路与接地支撑均正常"
+                    : "工程提示：\n" + string.Join("\n", allWarnings.Select(w => "• " + w));
+                warningsLabel.ForeColor = allWarnings.Count == 0
+                    ? Theme.Success
+                    : Theme.Warning;
             }
             catch (Exception ex)
             {
                 warningsLabel.Text = "校验异常：" + ex.Message;
+                warningsLabel.ForeColor = Theme.Danger;
             }
-        }
-
-        private void OnViewportMouseMove(object sender, System.Windows.Input.MouseEventArgs e)
-        {
-            if (runMode || wireMode || deleteMode || Keyboard.Modifiers == System.Windows.Input.ModifierKeys.Alt)
-            {
-                ClearGhost();
-                return;
-            }
-            var pos = e.GetPosition(viewport.Viewport);
-            int tx, ty, tz;
-            if (TryComputeSnapCell(pos, out tx, out ty, out tz))
-                UpdateGhost(tx, ty, tz);
-            else
-                ClearGhost();
-        }
-
-        private void OnViewportLeftDown(object sender, MouseButtonEventArgs e)
-        {
-            if (runMode) return;
-            var pos = e.GetPosition(viewport.Viewport);
-            if (wireMode)
-            {
-                BlockInstance hitWireBlock;
-                Point3D hitWirePt;
-                if (TryHitBlock(pos, out hitWireBlock, out hitWirePt))
-                {
-                    HandleWireClick(hitWireBlock);
-                    e.Handled = true;
-                }
-                return;
-            }
-            var isDelete = deleteMode || Keyboard.Modifiers == System.Windows.Input.ModifierKeys.Alt;
-
-            if (isDelete)
-            {
-                BlockInstance hitBlock;
-                Point3D hitPt;
-                if (TryHitBlock(pos, out hitBlock, out hitPt))
-                {
-                    PushUndo();
-                    assembly.Remove(hitBlock.Id);
-                    CommitAndRefresh(false);
-                    statusLabel.Text = "已删除积木：" + BlockCatalog.Get(hitBlock.Type).Name;
-                    e.Handled = true;
-                }
-                return;
-            }
-
-            int tx, ty, tz;
-            if (!TryComputeSnapCell(pos, out tx, out ty, out tz)) return;
-            string reason;
-            if (!assembly.CanPlace(selectedType, tx, ty, tz, currentOrient, out reason))
-            {
-                statusLabel.Text = "无法放置：" + reason;
-                return;
-            }
-
-            PushUndo();
-            assembly.Place(selectedType, tx, ty, tz, currentOrient);
-            if (mirrorY)
-            {
-                var my = ComputeMirroredY(ty, selectedType, currentOrient);
-                string mirrorReason;
-                if (my != ty && assembly.CanPlace(selectedType, tx, my, tz, currentOrient, out mirrorReason))
-                    assembly.Place(selectedType, tx, my, tz, currentOrient);
-            }
-            CommitAndRefresh(false);
-            statusLabel.Text = "已放置 " + BlockCatalog.Get(selectedType).Name + " @ (" + tx + ", " + ty + ", " + tz + ")";
-            e.Handled = true;
         }
 
         private int ComputeMirroredY(int y, string type, int orient)
         {
             var d = BlockCatalog.Get(type);
             var sz = BlockOrientation.RotatedSize(orient, d.SizeX, d.SizeY, d.SizeZ);
-            // Mirror across assembly center Y (default plane Y = 1.5 grid units for 3-wide chassis, or 0 for empty)
             double centerY = 0;
             if (assembly.Instances.Count > 0)
             {
@@ -1151,19 +3036,43 @@ namespace ElectroForge.Desktop
                 viewport.Children.Remove(ghostVisual);
                 ghostVisual = null;
             }
-            hasGhost = false;
+            if (snapFaceVisual != null)
+            {
+                viewport.Children.Remove(snapFaceVisual);
+                snapFaceVisual = null;
+            }
         }
 
-        private void UpdateGhost(int x, int y, int z)
+        private void UpdateGhost(int x, int y, int z, SnapFaceHighlight snapFace)
         {
-            ghostX = x; ghostY = y; ghostZ = z;
-            hasGhost = true;
             ghostValid = assembly.CanPlace(selectedType, x, y, z, currentOrient, out ghostReason);
 
             if (ghostVisual != null) viewport.Children.Remove(ghostVisual);
+            if (snapFaceVisual != null) { viewport.Children.Remove(snapFaceVisual); snapFaceVisual = null; }
+
+            if (snapFace != null && snapFace.CornersMeters != null && snapFace.CornersMeters.Length == 4)
+            {
+                var c = snapFace.CornersMeters;
+                var pts = new Point3DCollection();
+                for (var i = 0; i < 4; i++)
+                {
+                    var a = c[i];
+                    var b = c[(i + 1) % 4];
+                    pts.Add(new Point3D(a[0], a[1], a[2]));
+                    pts.Add(new Point3D(b[0], b[1], b[2]));
+                }
+                snapFaceVisual = new LinesVisual3D
+                {
+                    Color = ghostValid ? ToWpfColor(Theme.Accent) : ToWpfColor(Theme.Danger),
+                    Thickness = 3.0,
+                    Points = pts
+                };
+                viewport.Children.Add(snapFaceVisual);
+            }
+
             ghostVisual = new ModelVisual3D();
             var probe = new BlockInstance { Id = "ghost", Type = selectedType, X = x, Y = y, Z = z, Orient = currentOrient };
-            ghostVisual.Children.Add(CreateBlockVisual(probe, true, ghostValid));
+            ghostVisual.Children.Add(CreateGhostBlockVisual(probe, ghostValid));
 
             if (mirrorY && ghostValid)
             {
@@ -1173,14 +3082,14 @@ namespace ElectroForge.Desktop
                 {
                     var mValid = assembly.CanPlace(selectedType, x, my, z, currentOrient, out mReason);
                     var mProbe = new BlockInstance { Id = "ghost_m", Type = selectedType, X = x, Y = my, Z = z, Orient = currentOrient };
-                    ghostVisual.Children.Add(CreateBlockVisual(mProbe, true, mValid));
+                    ghostVisual.Children.Add(CreateGhostBlockVisual(mProbe, mValid));
                 }
             }
 
             viewport.Children.Add(ghostVisual);
             statusLabel.Text = ghostValid
-                ? "预览：" + BlockCatalog.Get(selectedType).Name + " @ (" + x + ", " + y + ", " + z + ") · 左键放置"
-                : "无法放置 @ (" + x + ", " + y + ", " + z + ")：" + ghostReason;
+                ? "可放置：" + BlockCatalog.Get(selectedType).Name + " @ (" + x + ", " + y + ", " + z + ") · 左键放置 · Ctrl+滚轮旋转 · Shift+滚轮微调"
+                : "待贴面 @ (" + x + ", " + y + ", " + z + ")：" + ghostReason;
         }
 
         private bool TryHitBlock(Point mousePos, out BlockInstance hitBlock, out Point3D hitPoint)
@@ -1222,10 +3131,11 @@ namespace ElectroForge.Desktop
             return false;
         }
 
-        private bool TryComputeSnapCell(Point mousePos, out int tx, out int ty, out int tz)
+        private bool TryComputeSnapCell(Point mousePos, out int tx, out int ty, out int tz, out SnapFaceHighlight snapFace)
         {
             tx = ty = tz = 0;
-            var g = assembly.GridMeters;
+            snapFace = null;
+            var g = assembly.GridMeters > 0 ? assembly.GridMeters : BlockAssembly.DefaultGrid;
             var d = BlockCatalog.Get(selectedType);
             var newSz = BlockOrientation.RotatedSize(currentOrient, d.SizeX, d.SizeY, d.SizeZ);
 
@@ -1233,28 +3143,22 @@ namespace ElectroForge.Desktop
             Point3D pt;
             if (TryHitBlock(mousePos, out hit, out pt))
             {
+                snapFace = assembly.DescribeSnapFace(hit, pt.X, pt.Y, pt.Z);
+                var face = snapFace.FaceIndex;
                 var hitSz = BlockAssembly.EffectiveSize(hit);
-                var minX = hit.X * g; var maxX = (hit.X + hitSz[0]) * g;
-                var minY = hit.Y * g; var maxY = (hit.Y + hitSz[1]) * g;
-                var minZ = hit.Z * g; var maxZ = (hit.Z + hitSz[2]) * g;
-
-                // Pick the AABB face closest to the ray hit point
-                var dists = new[]
-                {
-                    Math.Abs(pt.X - maxX), Math.Abs(pt.X - minX),
-                    Math.Abs(pt.Y - maxY), Math.Abs(pt.Y - minY),
-                    Math.Abs(pt.Z - maxZ), Math.Abs(pt.Z - minZ)
-                };
-                var face = 0;
-                for (var i = 1; i < 6; i++) if (dists[i] < dists[face]) face = i;
 
                 var gx = (int)Math.Floor(pt.X / g);
                 var gy = (int)Math.Floor(pt.Y / g);
                 var gz = (int)Math.Floor(pt.Z / g);
 
-                tx = Clamp(gx - newSz[0] / 2, hit.X - newSz[0] + 1, hit.X + hitSz[0] - 1);
+                // Side faces (+-X, +-Y): Shift+Wheel / Q/E nudges Z height so mounting low/high wheels on beams is effortless!
+                // Top/Bottom faces (+-Z): Shift+Wheel / Q/E nudges X alignment!
+                var nudgeX = (face == 4 || face == 5) ? snapOffsetNudge : 0;
+                var nudgeZ = (face <= 3) ? snapOffsetNudge : 0;
+
+                tx = Clamp(gx - newSz[0] / 2 + nudgeX, hit.X - newSz[0] + 1, hit.X + hitSz[0] - 1);
                 ty = Clamp(gy - newSz[1] / 2, hit.Y - newSz[1] + 1, hit.Y + hitSz[1] - 1);
-                tz = Clamp(gz - newSz[2] / 2, hit.Z - newSz[2] + 1, hit.Z + hitSz[2] - 1);
+                tz = Clamp(gz - newSz[2] / 2 + nudgeZ, hit.Z - newSz[2] + 1, hit.Z + hitSz[2] - 1);
 
                 switch (face)
                 {
@@ -1268,19 +3172,22 @@ namespace ElectroForge.Desktop
                 return true;
             }
 
-            // Empty scene: snap to ground plane Z = 0
-            if (assembly.Instances.Count == 0)
+            // Continuous ground-plane raycast (even when blocks already exist, so preview never vanishes off a narrow beam!)
+            var ray = Viewport3DHelper.Point2DtoRay3D(viewport.Viewport, mousePos);
+            if (ray != null && Math.Abs(ray.Direction.Z) > 1e-5)
             {
-                var ray = Viewport3DHelper.Point2DtoRay3D(viewport.Viewport, mousePos);
-                if (ray != null && Math.Abs(ray.Direction.Z) > 1e-6)
+                var planeZ = assembly.Instances.Count == 0
+                    ? 0.0
+                    : assembly.Instances.Min(b => b.Z) * g;
+                var t = (planeZ - ray.Origin.Z) / ray.Direction.Z;
+                if (t > 0 && t < 15.0)
                 {
-                    var t = -ray.Origin.Z / ray.Direction.Z;
-                    if (t > 0)
+                    var p = ray.Origin + ray.Direction * t;
+                    if (Math.Abs(p.X) <= 1.2 && Math.Abs(p.Y) <= 1.2)
                     {
-                        var p = ray.Origin + ray.Direction * t;
                         tx = (int)Math.Floor(p.X / g) - newSz[0] / 2;
                         ty = (int)Math.Floor(p.Y / g) - newSz[1] / 2;
-                        tz = 0;
+                        tz = (assembly.Instances.Count == 0 ? 0 : assembly.Instances.Min(b => b.Z)) + snapOffsetNudge;
                         return true;
                     }
                 }
@@ -1292,6 +3199,161 @@ namespace ElectroForge.Desktop
         {
             if (lo > hi) return lo;
             return v < lo ? lo : (v > hi ? hi : v);
+        }
+    }
+
+    /// <summary>
+    /// Theme-integrated 60fps real-time multi-trace telemetry strip chart for Forge3D Run Mode.
+    /// Displays Bus Voltage Vbus(t), Total Current I(t), Chassis Speed v(t), and Pitch(t) with hover cursor readout.
+    /// </summary>
+    internal sealed class ForgeTelemetryChart : Control
+    {
+        private IList<SimFrame> frames;
+        private int playheadIndex = -1;
+        private int hoverX = -1;
+
+        internal ForgeTelemetryChart()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            BackColor = Theme.Surface;
+            AccessibleName = "Forge3D 实时机电遥测曲线";
+        }
+
+        public void Bind(IList<SimFrame> recordedFrames, int replayPlayhead)
+        {
+            frames = recordedFrames;
+            playheadIndex = replayPlayhead;
+            Invalidate();
+        }
+
+        protected override void OnMouseMove(System.Windows.Forms.MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            hoverX = e.X;
+            Invalidate();
+        }
+
+        protected override void OnMouseLeave(EventArgs e)
+        {
+            base.OnMouseLeave(e);
+            hoverX = -1;
+            Invalidate();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            using (var bg = new System.Drawing.SolidBrush(Theme.Surface))
+                g.FillRectangle(bg, ClientRectangle);
+            using (var topBorder = new System.Drawing.Pen(Theme.Border))
+                g.DrawLine(topBorder, 0, 0, Width, 0);
+
+            var plot = new System.Drawing.Rectangle(14, 26, Math.Max(60, Width - 28), Math.Max(36, Height - 34));
+            Theme.FillRounded(g, plot, 6, Theme.Canvas);
+            Theme.StrokeRounded(g, plot, 6, Theme.Border);
+
+            using (var gridPen = new System.Drawing.Pen(Theme.ChartGrid))
+            {
+                for (var r = 1; r <= 2; r++)
+                {
+                    var gy = plot.Top + plot.Height * r / 3;
+                    g.DrawLine(gridPen, plot.Left + 1, gy, plot.Right - 1, gy);
+                }
+                for (var c = 1; c <= 5; c++)
+                {
+                    var gx = plot.Left + plot.Width * c / 6;
+                    g.DrawLine(gridPen, gx, plot.Top + 1, gx, plot.Bottom - 1);
+                }
+            }
+
+            if (frames == null || frames.Count < 2)
+            {
+                Theme.Label(g, "实时机电遥测波形 · Vbus(V) / 电流 I(A) / 线速度 v(m/s) / 俯仰角 Pitch(°)",
+                    Theme.Small, new System.Drawing.Rectangle(14, 4, Width - 28, 20), Theme.Muted,
+                    TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+                return;
+            }
+
+            var count = frames.Count;
+            var start = playheadIndex >= 0 ? 0 : Math.Max(0, count - 240);
+            var span = count - start;
+            if (span < 2) return;
+
+            double maxV = 12.0, maxI = 4.0, maxSpd = 0.3, maxTau = 0.15, maxPwr = 25.0;
+            for (var i = start; i < count; i++)
+            {
+                var f = frames[i];
+                if (f.BusVolts > maxV) maxV = f.BusVolts * 1.1;
+                if (f.TotalCurrentAmps > maxI) maxI = f.TotalCurrentAmps * 1.1;
+                if (f.SpeedMps > maxSpd) maxSpd = f.SpeedMps * 1.15;
+                if (f.TotalTorqueNm > maxTau) maxTau = f.TotalTorqueNm * 1.15;
+                if (f.ElectricalPowerWatts > maxPwr) maxPwr = f.ElectricalPowerWatts * 1.15;
+            }
+
+            DrawSeries(g, plot, start, span, f => f.SpeedMps / maxSpd, Theme.Teal, 1.8f);
+            DrawSeries(g, plot, start, span, f => f.TotalCurrentAmps / maxI, Theme.Warning, 1.6f);
+            DrawSeries(g, plot, start, span, f => f.TotalTorqueNm / maxTau, Theme.Accent, 1.6f);
+            DrawSeries(g, plot, start, span, f => f.ElectricalPowerWatts / maxPwr, Theme.Success, 1.5f);
+
+            int inspectIdx = count - 1;
+            if (playheadIndex >= 0 && playheadIndex < count)
+            {
+                inspectIdx = playheadIndex;
+                var px = plot.Left + (int)Math.Round((playheadIndex - start) * (plot.Width - 4.0) / Math.Max(1, span - 1)) + 2;
+                using (var pen = new System.Drawing.Pen(Theme.Accent, 1.5f))
+                    g.DrawLine(pen, px, plot.Top + 1, px, plot.Bottom - 1);
+            }
+            else if (hoverX >= plot.Left && hoverX <= plot.Right)
+            {
+                var frac = (hoverX - plot.Left) / (double)Math.Max(1, plot.Width);
+                inspectIdx = Math.Max(start, Math.Min(count - 1, start + (int)Math.Round(frac * (span - 1))));
+                using (var pen = new System.Drawing.Pen(Theme.BorderStrong, 1f))
+                    g.DrawLine(pen, hoverX, plot.Top + 1, hoverX, plot.Bottom - 1);
+            }
+
+            var cur = frames[inspectIdx];
+            var inv = CultureInfo.InvariantCulture;
+            var xLeft = 14;
+            xLeft = DrawLegendItem(g, xLeft, "v " + cur.SpeedMps.ToString("0.000", inv) + " m/s", Theme.Teal);
+            xLeft = DrawLegendItem(g, xLeft, "I " + cur.TotalCurrentAmps.ToString("0.00", inv) + " A", Theme.Warning);
+            xLeft = DrawLegendItem(g, xLeft, "τ " + cur.TotalTorqueNm.ToString("0.000", inv) + " N·m", Theme.Accent);
+            xLeft = DrawLegendItem(g, xLeft, "P " + cur.ElectricalPowerWatts.ToString("0.0", inv) + " W", Theme.Success);
+
+            var rightMeta = "Vbus=" + cur.BusVolts.ToString("0.0", inv) + "V · t=" + cur.TimeSeconds.ToString("0.00", inv) + "s";
+            Theme.Label(g, rightMeta, Theme.MonoSmall,
+                new System.Drawing.Rectangle(Math.Max(xLeft, Width - 210), 4, 196, 18), Theme.Muted,
+                TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+        }
+
+        private void DrawSeries(System.Drawing.Graphics g, System.Drawing.Rectangle plot, int start, int span,
+            Func<SimFrame, double> normSelector, System.Drawing.Color color, float width)
+        {
+            var pts = new System.Drawing.PointF[span];
+            var innerW = Math.Max(1, plot.Width - 6);
+            var innerH = Math.Max(1, plot.Height - 8);
+            for (var i = 0; i < span; i++)
+            {
+                var v = normSelector(frames[start + i]);
+                if (double.IsNaN(v) || double.IsInfinity(v)) v = 0;
+                if (v < 0) v = 0; else if (v > 1) v = 1;
+                var x = plot.Left + 3 + (float)(i * innerW / (double)(span - 1));
+                var y = plot.Bottom - 4 - (float)(v * innerH);
+                pts[i] = new System.Drawing.PointF(x, y);
+            }
+            using (var pen = new System.Drawing.Pen(color, width))
+                g.DrawLines(pen, pts);
+        }
+
+        private static int DrawLegendItem(System.Drawing.Graphics g, int x, string text, System.Drawing.Color dotColor)
+        {
+            using (var b = new System.Drawing.SolidBrush(dotColor))
+                g.FillEllipse(b, x, 9, 8, 8);
+            var w = Theme.Measure(text, Theme.MonoSmall).Width + 6;
+            Theme.Label(g, text, Theme.MonoSmall, new System.Drawing.Rectangle(x + 11, 3, w, 20), Theme.Ink,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+            return x + 11 + w + 12;
         }
     }
 }

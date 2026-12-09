@@ -336,11 +336,22 @@ namespace ElectroForge.Desktop
             area = Rectangle.Intersect(area, screen);
             if (area.Width < 40 || area.Height < 40) area = screen;
             var path = Path.Combine(folder, name + ".png");
-            using (var bitmap = new Bitmap(area.Width, area.Height))
-            using (var graphics = Graphics.FromImage(bitmap))
+            try
             {
-                graphics.CopyFromScreen(area.Location, Point.Empty, area.Size);
-                bitmap.Save(path, ImageFormat.Png);
+                using (var bitmap = new Bitmap(area.Width, area.Height))
+                using (var graphics = Graphics.FromImage(bitmap))
+                {
+                    graphics.CopyFromScreen(area.Location, Point.Empty, area.Size);
+                    bitmap.Save(path, ImageFormat.Png);
+                }
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                using (var bitmap = new Bitmap(Math.Max(1, Width), Math.Max(1, Height)))
+                {
+                    DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
+                    bitmap.Save(path, ImageFormat.Png);
+                }
             }
             note("截图 " + name + ".png · " + area.Width + "×" + area.Height + " · " + caption);
             check(File.Exists(path), "截图生成 " + name, new FileInfo(path).Length + " 字节");

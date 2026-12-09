@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process"
-import { mkdtempSync, rmSync } from "node:fs"
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -128,17 +128,31 @@ try {
   }
   // Forge3D blocks + MJCF + MuJoCo probe MCP verification
   const catalog = (await call("list_block_catalog", {})).structuredContent.blocks
-  assert.ok(catalog.length >= 17)
+  assert.ok(catalog.length >= 24)
   const demoBlocks = (await call("create_blocks_demo", { output: "forge-demo.efproj" })).structuredContent
-  assert.equal(demoBlocks.summary.blockCount, 7)
+  assert.equal(demoBlocks.summary.blockCount, 10)
   assert.equal(demoBlocks.summary.wireCount, 5)
+  const inspected = (await call("inspect_block_assembly", { project: "forge-demo.efproj" })).structuredContent
+  assert.equal(inspected.instances.length, 10)
+  assert.ok(inspected.constraints.length >= 2)
+  const batBlock = inspected.instances.find(b => b.type === "battery_3s")
+  const tunedBat = (await call("set_block_param", { project: "forge-demo.efproj", output: "forge-lowv.efproj", blockId: batBlock.id, key: "voltageV", value: 6.0 })).structuredContent
+  const voltEntry = Array.isArray(tunedBat.block.params)
+    ? tunedBat.block.params.find(p => p.Key === "voltageV")
+    : { Value: tunedBat.block.params?.voltageV }
+  assert.equal(voltEntry?.Value, 6.0)
+  const beamBlock = inspected.instances.find(b => b.type === "beam_2020")
+  const steelBeam = (await call("set_block_material", { project: "forge-demo.efproj", output: "forge-steel.efproj", blockId: beamBlock.id, materialId: "steel_45" })).structuredContent
+  assert.equal(steelBeam.block.materialId, "steel_45")
+  const explicitCst = (await call("add_block_constraint", { project: "forge-demo.efproj", output: "forge-cst.efproj", kind: "fixed", parentBlockId: beamBlock.id, childBlockId: batBlock.id })).structuredContent
+  assert.equal(explicitCst.constraint.kind, "fixed")
   const placedBlock = (await call("place_block", { project: "forge-demo.efproj", output: "forge-plus.efproj", type: "ballast_500g", x: 4, y: 0, z: 2, orient: 0 })).structuredContent
   assert.equal(placedBlock.block.type, "ballast_500g")
   const floatingErr = await call("place_block", { project: "forge-demo.efproj", output: "forge-bad.efproj", type: "cube_alu", x: 20, y: 20, z: 20 })
   assert.equal(floatingErr.isError, true)
   const mjcfOut = (await call("export_mjcf", { project: "forge-plus.efproj", output: "forge-plus.xml" })).structuredContent
   assert.equal(mjcfOut.file, "forge-plus.xml")
-  assert.equal(mjcfOut.summary.blockCount, 8)
+  assert.equal(mjcfOut.summary.blockCount, 11)
   const synced = (await call("sync_blocks_to_circuit", { project: "forge-demo.efproj", output: "forge-synced.efproj" })).structuredContent
   assert.equal(synced.report.solved, true)
   assert.ok(synced.report.partCount >= 5)
@@ -153,6 +167,46 @@ try {
     const optMcp = (await call("optimize_blocks_for_requirement", { project: "forge-plus.efproj", output: "forge-opt.efproj", targetSlopeDegrees: 8, minDistanceMeters: 0.05 })).structuredContent
     assert.equal(optMcp.file, "forge-opt.efproj")
     assert.ok(optMcp.report.candidates.length >= 1)
+    const arenaMcp = (await call("set_block_environment", { project: "forge-demo.efproj", output: "forge-bumps.efproj", preset: "bumps_steps" })).structuredContent
+    assert.equal(arenaMcp.environment.preset, "bumps_steps")
+    assert.equal(arenaMcp.environment.obstacles.length, 3)
+    const simMcp = (await call("run_blocks_simulation", { project: "forge-bumps.efproj", durationSeconds: 2.8, throttle: 1.0, steer: 0.0, csvOutput: "forge-bumps.csv" })).structuredContent
+    assert.equal(simMcp.csvFile, "forge-bumps.csv")
+    assert.equal(simMcp.stability.isComInsideSupport, true)
+    assert.equal(simMcp.simulation.hasNaNOrDivergence, false)
+    assert.ok(simMcp.simulation.finalX > 0.32)
+
+    // 11-step closed-loop MCP test: photo_match_parts -> photo_confirm_and_assemble -> fault CSV -> diagnose_electromechanical
+    const pngBytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64")
+    writeFileSync(join(directory, "device.png"), pngBytes)
+    const matched = (await call("photo_match_parts", {
+      photo: "device.png",
+      draftOutput: "photo-draft.json",
+      observations: [
+        { rawName: "2020铝型材底盘", quantity: 4 },
+        { rawName: "3S锂电池", quantity: 1, specText: "11.1V" },
+        { rawName: "TT直流减速电机", quantity: 2 },
+        { rawName: "608滚珠轴承", quantity: 2 },
+        { rawName: "65mm独立车轮", quantity: 2 },
+      ],
+    })).structuredContent
+    assert.equal(matched.draftFile, "photo-draft.json")
+    assert.equal(matched.draft.items.length, 5)
+    const assembled = (await call("photo_confirm_and_assemble", { draft: "photo-draft.json", output: "photo-car.efproj" })).structuredContent
+    assert.equal(assembled.file, "photo-car.efproj")
+    const carInfo = (await call("inspect_block_assembly", { project: "photo-car.efproj" })).structuredContent
+    const carBat = carInfo.instances.find(b => b.type.startsWith("battery_"))
+    await call("set_block_param", { project: "photo-car.efproj", output: "photo-car-lowv.efproj", blockId: carBat.id, key: "voltageV", value: 6.66 })
+    await call("run_blocks_simulation", { project: "photo-car-lowv.efproj", durationSeconds: 1.2, throttle: 1.0, steer: 0.0, csvOutput: "faulty-lowv.csv" })
+    const emDiag = (await call("diagnose_electromechanical", {
+      project: "photo-car.efproj",
+      measurementsCsv: "faulty-lowv.csv",
+      reportOutput: "em-diagnosis.md",
+      photoDraft: "photo-draft.json",
+    })).structuredContent
+    assert.equal(emDiag.reportFile, "em-diagnosis.md")
+    assert.equal(emDiag.report.topFaultId, "battery_undervoltage")
+    assert.ok(emDiag.report.candidates[0].score < 0.25)
   }
   assert.equal((await call("read_project", { project: "base.efproj" })).structuredContent.parts.length, 3)
   console.log("MCP stdio, ngspice instrument readouts, terminal wiring, registered modules, fan assembly, and workspace boundary: OK")

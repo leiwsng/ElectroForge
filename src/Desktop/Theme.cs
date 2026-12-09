@@ -7,58 +7,78 @@ using ElectroForge.Core;
 
 namespace ElectroForge.Desktop
 {
-    /// <summary>Design tokens and shared drawing helpers for the desktop shell.</summary>
+    internal enum ForgePalette
+    {
+        WarmForge = 0,
+        PhosphorScope = 1,
+        GbPaper = 2
+    }
+
+    /// <summary>Design tokens, live palette switching, and shared vector drawing helpers for the desktop shell.</summary>
     internal static class Theme
     {
-        // Surfaces (Modern Dark Lab Workbench)
-        public static readonly Color AppBg = Color.FromArgb(15, 19, 28);
-        public static readonly Color Surface = Color.FromArgb(22, 27, 38);
-        public static readonly Color SurfaceAlt = Color.FromArgb(28, 34, 48);
-        public static readonly Color SurfaceHover = Color.FromArgb(36, 44, 62);
-        public static readonly Color SurfaceSunken = Color.FromArgb(18, 22, 32);
-        public static readonly Color Border = Color.FromArgb(43, 52, 70);
-        public static readonly Color BorderStrong = Color.FromArgb(62, 74, 98);
+        private sealed class PaletteSnapshot
+        {
+            public Color AppBg, Surface, SurfaceAlt, SurfaceHover, SurfaceSunken, Border, BorderStrong;
+            public Color Ink, InkSoft, Muted, Faint;
+            public Color Accent, AccentSoft, Teal, TealSoft, Canvas;
+        }
+
+        public static ForgePalette CurrentPalette { get; private set; }
+        public static bool IsLight { get; private set; }
+        public static event Action Changed;
+
+        // Surfaces
+        public static Color AppBg { get; private set; }
+        public static Color Surface { get; private set; }
+        public static Color SurfaceAlt { get; private set; }
+        public static Color SurfaceHover { get; private set; }
+        public static Color SurfaceSunken { get; private set; }
+        public static Color Border { get; private set; }
+        public static Color BorderStrong { get; private set; }
 
         // Text
-        public static readonly Color Ink = Color.FromArgb(238, 242, 249);
-        public static readonly Color InkSoft = Color.FromArgb(201, 211, 228);
-        public static readonly Color Muted = Color.FromArgb(146, 160, 184);
-        public static readonly Color Faint = Color.FromArgb(102, 116, 140);
+        public static Color Ink { get; private set; }
+        public static Color InkSoft { get; private set; }
+        public static Color Muted { get; private set; }
+        public static Color Faint { get; private set; }
 
         // Brand
-        public static readonly Color Accent = Color.FromArgb(56, 139, 253);
-        public static readonly Color AccentHover = Color.FromArgb(82, 158, 255);
-        public static readonly Color AccentPressed = Color.FromArgb(38, 114, 224);
-        public static readonly Color AccentSoft = Color.FromArgb(27, 46, 77);
-        public static readonly Color AccentSoftHover = Color.FromArgb(34, 58, 96);
-        public static readonly Color AccentBorder = Color.FromArgb(66, 128, 220);
-        public static readonly Color Teal = Color.FromArgb(45, 212, 191);
-        public static readonly Color TealSoft = Color.FromArgb(19, 54, 56);
+        public static Color Accent { get; private set; }
+        public static Color AccentHover { get; private set; }
+        public static Color AccentPressed { get; private set; }
+        public static Color AccentOnPrimary { get; private set; }
+        public static Color AccentSoft { get; private set; }
+        public static Color AccentSoftHover { get; private set; }
+        public static Color AccentBorder { get; private set; }
+        public static Color Teal { get; private set; }
+        public static Color TealSoft { get; private set; }
 
         // Chrome
-        public static readonly Color ChromeTop = Color.FromArgb(12, 16, 24);
-        public static readonly Color ChromeBottom = Color.FromArgb(17, 22, 33);
-        public static readonly Color ChromeText = Color.FromArgb(241, 245, 252);
-        public static readonly Color ChromeMuted = Color.FromArgb(138, 154, 180);
-        public static readonly Color ChromeLine = Color.FromArgb(34, 43, 61);
+        public static Color ChromeTop { get; private set; }
+        public static Color ChromeBottom { get; private set; }
+        public static Color ChromeText { get; private set; }
+        public static Color ChromeMuted { get; private set; }
+        public static Color ChromeLine { get; private set; }
 
         // Semantic
-        public static readonly Color Success = Color.FromArgb(52, 211, 153);
-        public static readonly Color SuccessSoft = Color.FromArgb(18, 52, 42);
-        public static readonly Color Warning = Color.FromArgb(251, 191, 36);
-        public static readonly Color Danger = Color.FromArgb(248, 113, 113);
-        public static readonly Color DangerSoft = Color.FromArgb(66, 26, 32);
+        public static Color Success { get; private set; }
+        public static Color SuccessSoft { get; private set; }
+        public static Color Warning { get; private set; }
+        public static Color WarningSoft { get; private set; }
+        public static Color Danger { get; private set; }
+        public static Color DangerSoft { get; private set; }
 
         // Canvas and signals
-        public static readonly Color Canvas = Color.FromArgb(16, 21, 31);
-        public static readonly Color CanvasDot = Color.FromArgb(44, 56, 78);
-        public static readonly Color Symbol = Color.FromArgb(226, 234, 246);
-        public static readonly Color Wire = Color.FromArgb(45, 212, 191);
-        public static readonly Color WireSoft = Color.FromArgb(36, 98, 96);
-        public static readonly Color Ground = Color.FromArgb(148, 163, 184);
-        public static readonly Color TraceA = Color.FromArgb(56, 189, 248);
-        public static readonly Color TraceB = Color.FromArgb(192, 132, 252);
-        public static readonly Color ChartGrid = Color.FromArgb(38, 48, 66);
+        public static Color Canvas { get; private set; }
+        public static Color CanvasDot { get; private set; }
+        public static Color Symbol { get; private set; }
+        public static Color Wire { get; private set; }
+        public static Color WireSoft { get; private set; }
+        public static Color Ground { get; private set; }
+        public static Color TraceA { get; private set; }
+        public static Color TraceB { get; private set; }
+        public static Color ChartGrid { get; private set; }
 
         // Type
         public static readonly Font Body = new Font("Microsoft YaHei UI", 9.5f);
@@ -66,14 +86,301 @@ namespace ElectroForge.Desktop
         public static readonly Font Small = new Font("Microsoft YaHei UI", 8.8f);
         public static readonly Font SmallBold = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Bold);
         public static readonly Font Section = new Font("Microsoft YaHei UI", 8.4f, FontStyle.Bold);
-        public static readonly Font Title = new Font("Segoe UI", 15.5f, FontStyle.Bold);
+        public static readonly Font Title = new Font("Segoe UI", 14.5f, FontStyle.Bold);
         public static readonly Font Mono = new Font("Consolas", 9.5f);
+        public static readonly Font MonoSmall = new Font("Consolas", 8.6f);
+        public static readonly Font MonoBold = new Font("Consolas", 9.5f, FontStyle.Bold);
+
+        static Theme()
+        {
+            LoadTokens(LoadSavedPalette());
+        }
+
+        private static string PaletteFilePath()
+        {
+            return System.IO.Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "ElectroForge", "theme.txt");
+        }
+
+        private static ForgePalette LoadSavedPalette()
+        {
+            try
+            {
+                var path = PaletteFilePath();
+                if (System.IO.File.Exists(path))
+                {
+                    var raw = System.IO.File.ReadAllText(path).Trim();
+                    ForgePalette parsed;
+                    if (Enum.TryParse(raw, true, out parsed)) return parsed;
+                }
+            }
+            catch { }
+            return ForgePalette.WarmForge;
+        }
+
+        public static void SavePalette()
+        {
+            try
+            {
+                var path = PaletteFilePath();
+                var dir = System.IO.Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(dir)) System.IO.Directory.CreateDirectory(dir);
+                System.IO.File.WriteAllText(path, CurrentPalette.ToString());
+            }
+            catch { }
+        }
+
+        public static string PaletteLabel(ForgePalette palette)
+        {
+            switch (palette)
+            {
+                case ForgePalette.PhosphorScope: return "荧光示波器";
+                case ForgePalette.GbPaper: return "国标纸本";
+                default: return "琥珀锻造台";
+            }
+        }
+
+        private static PaletteSnapshot CaptureSnapshot()
+        {
+            return new PaletteSnapshot
+            {
+                AppBg = AppBg, Surface = Surface, SurfaceAlt = SurfaceAlt,
+                SurfaceHover = SurfaceHover, SurfaceSunken = SurfaceSunken,
+                Border = Border, BorderStrong = BorderStrong,
+                Ink = Ink, InkSoft = InkSoft, Muted = Muted, Faint = Faint,
+                Accent = Accent, AccentSoft = AccentSoft, Teal = Teal, TealSoft = TealSoft,
+                Canvas = Canvas
+            };
+        }
+
+        private static void LoadTokens(ForgePalette palette)
+        {
+            CurrentPalette = palette;
+            if (palette == ForgePalette.PhosphorScope)
+            {
+                IsLight = false;
+                AppBg = Color.FromArgb(8, 14, 18);
+                Surface = Color.FromArgb(12, 21, 27);
+                SurfaceAlt = Color.FromArgb(17, 29, 37);
+                SurfaceHover = Color.FromArgb(24, 41, 52);
+                SurfaceSunken = Color.FromArgb(6, 11, 14);
+                Border = Color.FromArgb(28, 50, 62);
+                BorderStrong = Color.FromArgb(46, 80, 98);
+
+                Ink = Color.FromArgb(228, 247, 239);
+                InkSoft = Color.FromArgb(184, 220, 208);
+                Muted = Color.FromArgb(122, 162, 154);
+                Faint = Color.FromArgb(78, 112, 108);
+
+                Accent = Color.FromArgb(16, 185, 129);
+                AccentHover = Color.FromArgb(52, 211, 153);
+                AccentPressed = Color.FromArgb(5, 150, 105);
+                AccentOnPrimary = Color.FromArgb(4, 22, 16);
+                AccentSoft = Color.FromArgb(14, 48, 40);
+                AccentSoftHover = Color.FromArgb(20, 64, 52);
+                AccentBorder = Color.FromArgb(36, 148, 112);
+                Teal = Color.FromArgb(56, 189, 248);
+                TealSoft = Color.FromArgb(14, 46, 66);
+
+                ChromeTop = Color.FromArgb(6, 11, 14);
+                ChromeBottom = Color.FromArgb(10, 18, 23);
+                ChromeText = Color.FromArgb(232, 250, 242);
+                ChromeMuted = Color.FromArgb(118, 160, 152);
+                ChromeLine = Color.FromArgb(22, 42, 52);
+
+                Success = Color.FromArgb(52, 211, 153);
+                SuccessSoft = Color.FromArgb(14, 48, 38);
+                Warning = Color.FromArgb(251, 191, 36);
+                WarningSoft = Color.FromArgb(58, 44, 14);
+                Danger = Color.FromArgb(248, 113, 113);
+                DangerSoft = Color.FromArgb(64, 24, 30);
+
+                Canvas = Color.FromArgb(9, 16, 20);
+                CanvasDot = Color.FromArgb(28, 54, 66);
+                Symbol = Color.FromArgb(218, 245, 234);
+                Wire = Color.FromArgb(52, 211, 153);
+                WireSoft = Color.FromArgb(24, 92, 72);
+                Ground = Color.FromArgb(124, 164, 158);
+                TraceA = Color.FromArgb(52, 211, 153);
+                TraceB = Color.FromArgb(56, 189, 248);
+                ChartGrid = Color.FromArgb(22, 44, 54);
+            }
+            else if (palette == ForgePalette.GbPaper)
+            {
+                IsLight = true;
+                AppBg = Color.FromArgb(236, 233, 225);
+                Surface = Color.FromArgb(248, 246, 240);
+                SurfaceAlt = Color.FromArgb(240, 237, 229);
+                SurfaceHover = Color.FromArgb(229, 225, 214);
+                SurfaceSunken = Color.FromArgb(231, 227, 218);
+                Border = Color.FromArgb(206, 201, 189);
+                BorderStrong = Color.FromArgb(172, 166, 152);
+
+                Ink = Color.FromArgb(24, 24, 27);
+                InkSoft = Color.FromArgb(52, 52, 58);
+                Muted = Color.FromArgb(100, 97, 90);
+                Faint = Color.FromArgb(140, 136, 127);
+
+                Accent = Color.FromArgb(217, 78, 20);
+                AccentHover = Color.FromArgb(234, 88, 12);
+                AccentPressed = Color.FromArgb(180, 60, 14);
+                AccentOnPrimary = Color.White;
+                AccentSoft = Color.FromArgb(250, 228, 214);
+                AccentSoftHover = Color.FromArgb(245, 214, 194);
+                AccentBorder = Color.FromArgb(224, 122, 74);
+                Teal = Color.FromArgb(15, 118, 110);
+                TealSoft = Color.FromArgb(216, 239, 235);
+
+                ChromeTop = Color.FromArgb(234, 230, 220);
+                ChromeBottom = Color.FromArgb(242, 239, 231);
+                ChromeText = Color.FromArgb(24, 24, 27);
+                ChromeMuted = Color.FromArgb(102, 98, 90);
+                ChromeLine = Color.FromArgb(214, 209, 198);
+
+                Success = Color.FromArgb(5, 135, 92);
+                SuccessSoft = Color.FromArgb(214, 242, 229);
+                Warning = Color.FromArgb(180, 105, 8);
+                WarningSoft = Color.FromArgb(250, 236, 202);
+                Danger = Color.FromArgb(204, 38, 38);
+                DangerSoft = Color.FromArgb(250, 222, 222);
+
+                Canvas = Color.FromArgb(252, 251, 247);
+                CanvasDot = Color.FromArgb(204, 199, 188);
+                Symbol = Color.FromArgb(24, 24, 27);
+                Wire = Color.FromArgb(15, 118, 110);
+                WireSoft = Color.FromArgb(148, 196, 190);
+                Ground = Color.FromArgb(88, 86, 80);
+                TraceA = Color.FromArgb(217, 78, 20);
+                TraceB = Color.FromArgb(14, 116, 144);
+                ChartGrid = Color.FromArgb(224, 220, 210);
+            }
+            else
+            {
+                // WarmForge (Default signature theme: Charcoal Anvil + Molten Amber + Oscilloscope Teal)
+                IsLight = false;
+                AppBg = Color.FromArgb(17, 17, 20);
+                Surface = Color.FromArgb(24, 24, 29);
+                SurfaceAlt = Color.FromArgb(31, 31, 38);
+                SurfaceHover = Color.FromArgb(42, 41, 50);
+                SurfaceSunken = Color.FromArgb(13, 13, 16);
+                Border = Color.FromArgb(50, 49, 60);
+                BorderStrong = Color.FromArgb(76, 73, 88);
+
+                Ink = Color.FromArgb(245, 243, 239);
+                InkSoft = Color.FromArgb(214, 211, 205);
+                Muted = Color.FromArgb(156, 152, 145);
+                Faint = Color.FromArgb(110, 107, 102);
+
+                Accent = Color.FromArgb(245, 158, 11);
+                AccentHover = Color.FromArgb(251, 191, 36);
+                AccentPressed = Color.FromArgb(217, 119, 6);
+                AccentOnPrimary = Color.FromArgb(18, 15, 10);
+                AccentSoft = Color.FromArgb(54, 38, 16);
+                AccentSoftHover = Color.FromArgb(72, 50, 20);
+                AccentBorder = Color.FromArgb(184, 120, 18);
+                Teal = Color.FromArgb(45, 212, 191);
+                TealSoft = Color.FromArgb(18, 52, 52);
+
+                ChromeTop = Color.FromArgb(13, 13, 16);
+                ChromeBottom = Color.FromArgb(19, 19, 24);
+                ChromeText = Color.FromArgb(246, 244, 240);
+                ChromeMuted = Color.FromArgb(152, 148, 140);
+                ChromeLine = Color.FromArgb(38, 37, 46);
+
+                Success = Color.FromArgb(52, 211, 153);
+                SuccessSoft = Color.FromArgb(18, 52, 42);
+                Warning = Color.FromArgb(251, 191, 36);
+                WarningSoft = Color.FromArgb(58, 42, 16);
+                Danger = Color.FromArgb(248, 113, 113);
+                DangerSoft = Color.FromArgb(66, 26, 32);
+
+                Canvas = Color.FromArgb(19, 19, 23);
+                CanvasDot = Color.FromArgb(54, 52, 64);
+                Symbol = Color.FromArgb(238, 235, 228);
+                Wire = Color.FromArgb(45, 212, 191);
+                WireSoft = Color.FromArgb(34, 96, 94);
+                Ground = Color.FromArgb(156, 152, 145);
+                TraceA = Color.FromArgb(245, 158, 11);
+                TraceB = Color.FromArgb(45, 212, 191);
+                ChartGrid = Color.FromArgb(38, 37, 47);
+            }
+        }
+
+        public static void ApplyPalette(ForgePalette next, Control root = null)
+        {
+            var previous = CaptureSnapshot();
+            LoadTokens(next);
+            if (root != null)
+            {
+                RethemeControlTree(root, previous);
+                var form = root as Form ?? root.FindForm();
+                if (form != null)
+                {
+                    ApplyDarkTitleBar(form);
+                    foreach (var owned in form.OwnedForms)
+                    {
+                        RethemeControlTree(owned, previous);
+                        ApplyDarkTitleBar(owned);
+                    }
+                }
+            }
+            if (Changed != null) Changed();
+            if (root != null) root.Invalidate(true);
+        }
+
+        public static ForgePalette CyclePalette(Control root = null)
+        {
+            var next = (ForgePalette)(((int)CurrentPalette + 1) % 3);
+            ApplyPalette(next, root);
+            return next;
+        }
+
+        private static void RethemeControlTree(Control control, PaletteSnapshot old)
+        {
+            if (control == null) return;
+            control.BackColor = MapBackColor(control.BackColor, old);
+            control.ForeColor = MapForeColor(control.ForeColor, old);
+
+            var grid = control as DataGridView;
+            if (grid != null) StyleGrid(grid);
+
+            ApplyDarkScrollBar(control);
+            foreach (Control child in control.Controls)
+                RethemeControlTree(child, old);
+        }
+
+        private static Color MapBackColor(Color c, PaletteSnapshot old)
+        {
+            if (c == old.AppBg) return AppBg;
+            if (c == old.Surface) return Surface;
+            if (c == old.SurfaceAlt) return SurfaceAlt;
+            if (c == old.SurfaceHover) return SurfaceHover;
+            if (c == old.SurfaceSunken) return SurfaceSunken;
+            if (c == old.Canvas) return Canvas;
+            if (c == old.AccentSoft) return AccentSoft;
+            if (c == old.TealSoft) return TealSoft;
+            if (c == old.Border) return Border;
+            return c;
+        }
+
+        private static Color MapForeColor(Color c, PaletteSnapshot old)
+        {
+            if (c == old.Ink) return Ink;
+            if (c == old.InkSoft) return InkSoft;
+            if (c == old.Muted) return Muted;
+            if (c == old.Faint) return Faint;
+            if (c == old.Accent) return Accent;
+            if (c == old.Teal) return Teal;
+            return c;
+        }
 
         public static GraphicsPath Rounded(Rectangle bounds, int radius)
         {
             var path = new GraphicsPath();
-            if (radius <= 0) { path.AddRectangle(bounds); return path; }
+            if (radius <= 0 || bounds.Width <= 0 || bounds.Height <= 0) { path.AddRectangle(bounds); return path; }
             var d = Math.Min(radius * 2, Math.Min(bounds.Width, bounds.Height));
+            if (d <= 0) { path.AddRectangle(bounds); return path; }
             path.AddArc(bounds.Left, bounds.Top, d, d, 180, 90);
             path.AddArc(bounds.Right - d, bounds.Top, d, d, 270, 90);
             path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
@@ -84,12 +391,14 @@ namespace ElectroForge.Desktop
 
         public static void FillRounded(Graphics g, Rectangle bounds, int radius, Color fill)
         {
+            if (bounds.Width <= 0 || bounds.Height <= 0) return;
             using (var path = Rounded(bounds, radius))
             using (var brush = new SolidBrush(fill)) g.FillPath(brush, path);
         }
 
         public static void StrokeRounded(Graphics g, Rectangle bounds, int radius, Color stroke)
         {
+            if (bounds.Width <= 1 || bounds.Height <= 1) return;
             var box = new RectangleF(bounds.X + 0.5f, bounds.Y + 0.5f, bounds.Width - 1f, bounds.Height - 1f);
             using (var path = Rounded(Rectangle.Round(box), radius))
             using (var pen = new Pen(stroke)) g.DrawPath(pen, path);
@@ -101,19 +410,20 @@ namespace ElectroForge.Desktop
             {
                 var box = new Rectangle(bounds.X - i, bounds.Y - i + 2, bounds.Width + i * 2, bounds.Height + i * 2);
                 using (var path = Rounded(box, radius + i))
-                using (var brush = new SolidBrush(Color.FromArgb(9 + (depth - i) * 5, 15, 23, 42))) g.FillPath(brush, path);
+                using (var brush = new SolidBrush(Color.FromArgb(9 + (depth - i) * 5, 12, 12, 16))) g.FillPath(brush, path);
             }
         }
 
         public static Size Measure(string value, Font font)
         {
-            return TextRenderer.MeasureText(value, font, new Size(int.MaxValue, int.MaxValue),
+            return TextRenderer.MeasureText(value ?? string.Empty, font, new Size(int.MaxValue, int.MaxValue),
                 TextFormatFlags.NoPrefix | TextFormatFlags.SingleLine);
         }
 
         public static void Label(Graphics g, string value, Font font, Rectangle bounds, Color color, TextFormatFlags flags)
         {
-            TextRenderer.DrawText(g, value, font, bounds, color,
+            if (bounds.Width <= 0 || bounds.Height <= 0) return;
+            TextRenderer.DrawText(g, value ?? string.Empty, font, bounds, color,
                 flags | TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
         }
 
@@ -154,6 +464,7 @@ namespace ElectroForge.Desktop
                 tag == "schematic_wattmeter" ? "bolt" :
                 tag == "schematic_logic" ? "grid" :
                 tag == "schematic_voltmeter" || tag == "schematic_ammeter" || tag == "schematic_multimeter" ? "op" :
+                tag == SchematicEditor.GroundItem ? "ground" :
                 group ? "folder" : "dot";
             DrawIcon(g, key, box, color);
         }
@@ -175,6 +486,42 @@ namespace ElectroForge.Desktop
                 pen.LineJoin = LineJoin.Round;
                 switch (key)
                 {
+                    case "home":
+                        g.DrawLines(pen, new[] { at(2, 7.6f), at(8, 2.2f), at(14, 7.6f) });
+                        g.DrawLines(pen, new[] { at(3.8f, 6.6f), at(3.8f, 13.8f), at(12.2f, 13.8f), at(12.2f, 6.6f) });
+                        break;
+                    case "command":
+                        g.DrawRectangle(pen, at(2.2f, 3).X, at(2.2f, 3).Y, span(11.6f, 10).Width, span(11.6f, 10).Height);
+                        g.DrawLines(pen, new[] { at(4.8f, 6.2f), at(7.2f, 8.2f), at(4.8f, 10.2f) });
+                        g.DrawLine(pen, at(8.6f, 10.2f), at(11.4f, 10.2f));
+                        break;
+                    case "palette":
+                        g.DrawEllipse(pen, at(2, 2).X, at(2, 2).Y, span(12, 12).Width, span(12, 12).Height);
+                        g.FillEllipse(brush, at(5.2f, 5).X, at(5.2f, 5).Y, span(2, 2).Width, span(2, 2).Height);
+                        g.FillEllipse(brush, at(8.8f, 5).X, at(8.8f, 5).Y, span(2, 2).Width, span(2, 2).Height);
+                        g.FillEllipse(brush, at(4.6f, 8.6f).X, at(4.6f, 8.6f).Y, span(2, 2).Width, span(2, 2).Height);
+                        break;
+                    case "compass":
+                        g.DrawEllipse(pen, at(2, 2).X, at(2, 2).Y, span(12, 12).Width, span(12, 12).Height);
+                        g.DrawLine(pen, at(8, 8), at(11.6f, 4.4f));
+                        g.DrawLine(pen, at(8, 8), at(4.8f, 10.8f));
+                        g.FillEllipse(brush, at(7, 7).X, at(7, 7).Y, span(2, 2).Width, span(2, 2).Height);
+                        break;
+                    case "ground":
+                        g.DrawLine(pen, at(8, 2.5f), at(8, 8.5f));
+                        g.DrawLine(pen, at(3, 8.5f), at(13, 8.5f));
+                        g.DrawLine(pen, at(4.8f, 11), at(11.2f, 11));
+                        g.DrawLine(pen, at(6.6f, 13.5f), at(9.4f, 13.5f));
+                        break;
+                    case "rotate":
+                        g.DrawArc(pen, at(2.6f, 2.6f).X, at(2.6f, 2.6f).Y, span(10.8f, 10.8f).Width, span(10.8f, 10.8f).Height, 35, 275);
+                        g.DrawLines(pen, new[] { at(10.4f, 2.2f), at(13.4f, 4.8f), at(10.2f, 6.2f) });
+                        break;
+                    case "wire":
+                        g.FillEllipse(brush, at(2.2f, 10.6f).X, at(2.2f, 10.6f).Y, span(3, 3).Width, span(3, 3).Height);
+                        g.FillEllipse(brush, at(10.8f, 2.4f).X, at(10.8f, 2.4f).Y, span(3, 3).Width, span(3, 3).Height);
+                        g.DrawLines(pen, new[] { at(3.7f, 12.1f), at(8, 12.1f), at(8, 3.9f), at(12.3f, 3.9f) });
+                        break;
                     case "new":
                         g.DrawLines(pen, new[] { at(4, 1.8f), at(9.8f, 1.8f), at(12.6f, 4.6f), at(12.6f, 14.2f), at(4, 14.2f), at(4, 1.8f) });
                         g.DrawLines(pen, new[] { at(9.8f, 1.8f), at(9.8f, 4.6f), at(12.6f, 4.6f) });
@@ -291,6 +638,9 @@ namespace ElectroForge.Desktop
                     case "chevron-right":
                         g.DrawLines(pen, new[] { at(6.2f, 4.2f), at(10, 8), at(6.2f, 11.8f) });
                         break;
+                    case "chevron-up":
+                        g.DrawLines(pen, new[] { at(4.2f, 9.8f), at(8, 6), at(11.8f, 9.8f) });
+                        break;
                     case "list":
                         for (var row = 0; row < 3; row++)
                         {
@@ -378,19 +728,11 @@ namespace ElectroForge.Desktop
             g.FillPolygon(brush, points);
         }
 
-        public static DataGridView Grid()
+        public static void StyleGrid(DataGridView grid)
         {
-            var grid = new DataGridView {
-                Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, BackgroundColor = Surface, GridColor = Border,
-                RowHeadersVisible = false, AllowUserToAddRows = false, AllowUserToDeleteRows = false,
-                AllowUserToResizeRows = false, MultiSelect = false, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
-                SelectionMode = DataGridViewSelectionMode.CellSelect, EnableHeadersVisualStyles = false,
-                CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal,
-                ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None,
-                ColumnHeadersHeight = 32, ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing,
-                ScrollBars = ScrollBars.Vertical
-            };
-            grid.RowTemplate.Height = 30;
+            if (grid == null) return;
+            grid.BackgroundColor = Surface;
+            grid.GridColor = Border;
             grid.ColumnHeadersDefaultCellStyle.BackColor = SurfaceAlt;
             grid.ColumnHeadersDefaultCellStyle.ForeColor = Muted;
             grid.ColumnHeadersDefaultCellStyle.Font = SmallBold;
@@ -403,6 +745,23 @@ namespace ElectroForge.Desktop
             grid.DefaultCellStyle.SelectionForeColor = Ink;
             grid.DefaultCellStyle.Padding = new Padding(9, 0, 9, 0);
             grid.AlternatingRowsDefaultCellStyle.BackColor = SurfaceAlt;
+        }
+
+        public static DataGridView Grid()
+        {
+            var grid = new DataGridView
+            {
+                Dock = DockStyle.Fill, BorderStyle = BorderStyle.None,
+                RowHeadersVisible = false, AllowUserToAddRows = false, AllowUserToDeleteRows = false,
+                AllowUserToResizeRows = false, MultiSelect = false, AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
+                SelectionMode = DataGridViewSelectionMode.CellSelect, EnableHeadersVisualStyles = false,
+                CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal,
+                ColumnHeadersBorderStyle = DataGridViewHeaderBorderStyle.None,
+                ColumnHeadersHeight = 32, ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing,
+                ScrollBars = ScrollBars.Vertical
+            };
+            grid.RowTemplate.Height = 30;
+            StyleGrid(grid);
             grid.CellPainting += delegate(object sender, DataGridViewCellPaintingEventArgs e)
             {
                 if (e.RowIndex != -1 || e.ColumnIndex < 0) return;
@@ -417,6 +776,11 @@ namespace ElectroForge.Desktop
         {
             var menu = new ContextMenuStrip { Font = Body, ShowImageMargin = false, BackColor = Surface, ForeColor = Ink };
             menu.Renderer = new MenuRenderer();
+            menu.Opening += delegate
+            {
+                menu.BackColor = Surface;
+                menu.ForeColor = Ink;
+            };
             return menu;
         }
 
@@ -437,7 +801,7 @@ namespace ElectroForge.Desktop
             Action apply = delegate
             {
                 if (!control.IsHandleCreated) return;
-                try { SetWindowTheme(control.Handle, "DarkMode_Explorer", null); }
+                try { SetWindowTheme(control.Handle, IsLight ? "Explorer" : "DarkMode_Explorer", null); }
                 catch { }
             };
             if (control.IsHandleCreated) apply();
@@ -452,7 +816,7 @@ namespace ElectroForge.Desktop
                 if (!form.IsHandleCreated) return;
                 try
                 {
-                    var enabled = 1;
+                    var enabled = IsLight ? 0 : 1;
                     if (DwmSetWindowAttribute(form.Handle, 20, ref enabled, sizeof(int)) != 0)
                         DwmSetWindowAttribute(form.Handle, 19, ref enabled, sizeof(int));
                 }

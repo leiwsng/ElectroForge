@@ -30,6 +30,13 @@ namespace ElectroForge.Core
         void View(string name, Func<Project, PluginView> render);
     }
 
+    /// <summary>Optional extended plugin host supporting external physics engines and mechanical/CAD part providers.</summary>
+    public interface IPluginHostV2 : IPluginHost
+    {
+        void PhysicsEngine(string name, Func<IPhysicsEngine> factory);
+        void PartProvider(string name, Func<IMechanicalPartProvider> factory);
+    }
+
     public sealed class PluginView
     {
         public IReadOnlyList<string> Rows { get; set; }
@@ -44,7 +51,7 @@ namespace ElectroForge.Core
         private static readonly Regex Identifier = new Regex(@"^[a-z][a-z0-9.-]{0,39}\z");
         private readonly Dictionary<string, Contributions> plugins = new Dictionary<string, Contributions>();
 
-        private sealed class Contributions : IPluginHost
+        private sealed class Contributions : IPluginHostV2
         {
             private readonly Dictionary<string, object> handlers = new Dictionary<string, object>();
             private bool sealedRegistry;
@@ -64,6 +71,8 @@ namespace ElectroForge.Core
             public void AgentTool(string name, Func<Project, string, string> tool) { Add("agent", name, tool); }
             public void Format(string name, IProjectFormat integratedFormat) { Add("format", name, integratedFormat); }
             public void View(string name, Func<Project, PluginView> render) { Add("view", name, render); }
+            public void PhysicsEngine(string name, Func<IPhysicsEngine> factory) { Add("physics", name, factory); }
+            public void PartProvider(string name, Func<IMechanicalPartProvider> factory) { Add("parts", name, factory); }
             public IEnumerable<string> Names(string kind)
             {
                 var prefix = kind + ":";

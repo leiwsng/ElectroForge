@@ -173,6 +173,63 @@ namespace ElectroForge.Cli
                     case "blocks-catalog":
                         Emit(BlockCatalog.All.ToArray());
                         break;
+                    case "blocks-presets":
+                        Emit(BlockEnvironment.AllPresets());
+                        break;
+                    case "blocks-visuals":
+                    {
+                        if (args.Length == 1) Emit(BlockVisualCatalog.DescribeAll());
+                        else if (args.Length == 2 || args.Length == 3)
+                            Emit(BlockVisualCatalog.Describe(args[1], args.Length == 3 ? ParseNumber(args[2]) : 0.0));
+                        else throw new ArgumentException("用法：blocks-visuals [积木类型] [活动状态值]");
+                        break;
+                    }
+                    case "blocks-stability":
+                    {
+                        Require(args, 2);
+                        var stProj = ProjectStore.Load(args[1]);
+                        if (stProj.Blocks == null) throw new InvalidDataException("工程未包含积木装配（blocks）。");
+                        Emit(stProj.Blocks.ComputeStability());
+                        break;
+                    }
+                    case "blocks-env":
+                    {
+                        if (args.Length < 4 || args.Length > 7)
+                            throw new ArgumentException("用法：blocks-env <工程> <输出> <preset|custom> [坡度deg] [摩擦系数] [重力m/s2]");
+                        var ep = ProjectStore.Load(args[1]);
+                        if (ep.Blocks == null) throw new InvalidDataException("工程未包含积木装配（blocks）。");
+                        BlockEnvironment env;
+                        if (string.Equals(args[3], "custom", StringComparison.OrdinalIgnoreCase))
+                        {
+                            env = ep.Blocks.Environment ?? BlockEnvironment.Default();
+                            env.Preset = "custom";
+                        }
+                        else
+                        {
+                            env = BlockEnvironment.FromPreset(args[3]);
+                        }
+                        if (args.Length >= 5 && args[4] != "-") env.SlopeDegrees = ParseNumber(args[4]);
+                        if (args.Length >= 6 && args[5] != "-") env.GroundFriction = ParseNumber(args[5]);
+                        if (args.Length >= 7 && args[6] != "-") env.GravityMps2 = ParseNumber(args[6]);
+                        ep.Blocks.Environment = env;
+                        ep.Blocks.Validate();
+                        ProjectStore.Save(args[2], ep);
+                        Emit(env);
+                        break;
+                    }
+                    case "blocks-run":
+                    {
+                        if (args.Length < 2 || args.Length > 6)
+                            throw new ArgumentException("用法：blocks-run <工程> [时长秒] [油门] [转向] [输出.csv]");
+                        var rp = ProjectStore.Load(args[1]);
+                        if (rp.Blocks == null) throw new InvalidDataException("工程未包含积木装配（blocks）。");
+                        var dur = args.Length >= 3 ? ParseNumber(args[2]) : 1.2;
+                        var thr = args.Length >= 4 ? ParseNumber(args[3]) : 1.0;
+                        var str = args.Length >= 5 ? ParseNumber(args[4]) : 0.0;
+                        var csv = args.Length >= 6 ? args[5] : null;
+                        Emit(MuJoCoSession.RunCoupledScenario(rp.Blocks, dur, thr, str, true, csv));
+                        break;
+                    }
                     case "blocks-place":
                     {
                         if (args.Length < 7 || args.Length > 8)
@@ -268,6 +325,130 @@ namespace ElectroForge.Cli
                         var vKey = args.Length == 7 ? Environment.GetEnvironmentVariable(args[6]) : null;
                         var vProv = ModelProviderFactory.Create(args[3], args[4], args[5], vKey, 1024);
                         Emit(BlockAgent.VisualSelfReview(vrProj.Blocks, pngBytes, vProv, solver));
+                        break;
+                    }
+                    case "blocks-set-param":
+                    {
+                        Require(args, 6);
+                        var bp = ProjectStore.Load(args[1]);
+                        if (bp.Blocks == null) throw new InvalidDataException("工程未包含 3D 装配（blocks）。");
+                        var updated = bp.Blocks.SetBlockParam(args[3], args[4], ParseNumber(args[5]));
+                        ProjectStore.Save(args[2], bp);
+                        Emit(updated);
+                        break;
+                    }
+                    case "blocks-set-material":
+                    {
+                        Require(args, 5);
+                        var bp = ProjectStore.Load(args[1]);
+                        if (bp.Blocks == null) throw new InvalidDataException("工程未包含 3D 装配（blocks）。");
+                        var updated = bp.Blocks.SetBlockMaterial(args[3], args[4]);
+                        ProjectStore.Save(args[2], bp);
+                        Emit(updated);
+                        break;
+                    }
+                    case "blocks-add-constraint":
+                    {
+                        if (args.Length < 6 || args.Length > 12)
+                            throw new ArgumentException("用法：blocks-add-constraint <工程> <输出> <kind> <parentId> <childId> [ax] [ay] [az] [damping] [stiffness] [gearRatio]");
+                        var bp = ProjectStore.Load(args[1]);
+                        if (bp.Blocks == null) throw new InvalidDataException("工程未包含 3D 装配（blocks）。");
+                        var ax = args.Length > 6 ? ParseNumber(args[6]) : 0.0;
+                        var ay = args.Length > 7 ? ParseNumber(args[7]) : 1.0;
+                        var az = args.Length > 8 ? ParseNumber(args[8]) : 0.0;
+                        var damp = args.Length > 9 ? ParseNumber(args[9]) : 0.015;
+                        var stiff = args.Length > 10 ? ParseNumber(args[10]) : 0.0;
+                        var gr = args.Length > 11 ? ParseNumber(args[11]) : 0.0;
+                        var cst = bp.Blocks.AddConstraint(args[3], args[4], args[5], ax, ay, az,
+                            damping: damp, stiffness: stiff, gearRatio: gr);
+                        ProjectStore.Save(args[2], bp);
+                        Emit(cst);
+                        break;
+                    }
+                    case "blocks-auto-constraints":
+                    {
+                        Require(args, 3);
+                        var bp = ProjectStore.Load(args[1]);
+                        if (bp.Blocks == null) throw new InvalidDataException("工程未包含 3D 装配（blocks）。");
+                        var added = bp.Blocks.AutoGenerateConstraints();
+                        ProjectStore.Save(args[2], bp);
+                        Emit(bp.Blocks.Constraints);
+                        break;
+                    }
+                    case "blocks-inspect":
+                    {
+                        Require(args, 2);
+                        var bp = ProjectStore.Load(args[1]);
+                        if (bp.Blocks == null) throw new InvalidDataException("工程未包含 3D 装配（blocks）。");
+                        var summary = bp.Blocks.Summarize();
+                        var mates = bp.Blocks.DetectCandidateMates();
+                        Emit(new BlockInspectionOutput
+                        {
+                            Summary = summary,
+                            Instances = bp.Blocks.Instances,
+                            Constraints = bp.Blocks.Constraints ?? new List<BlockConstraint>(),
+                            CandidateMates = mates,
+                            Wires = bp.Blocks.Wires ?? new List<BlockWire>()
+                        });
+                        break;
+                    }
+                    case "blocks-demo-modular-car":
+                    {
+                        Require(args, 2);
+                        var carProj = Project.Create("模块化电动小车（阶段一验收）");
+                        carProj.Blocks = BlockAssembly.DemoModularCar();
+                        int netCount;
+                        BlockCircuitSync.SyncToProject(carProj.Blocks, carProj, out netCount);
+                        ProjectStore.Save(args[1], carProj);
+                        Emit(carProj.Blocks.Summarize());
+                        break;
+                    }
+                    case "photo-match":
+                    {
+                        Require(args, 4);
+                        var obsList = Json.FromString<List<PhotoPartObservation>>(File.ReadAllText(args[2], System.Text.Encoding.UTF8));
+                        var draft = PhotoIntakeWorkflow.CreateFromObservations(args[1], obsList, "cli-or-agent-observation");
+                        File.WriteAllText(args[3], Json.ToString(draft), new System.Text.UTF8Encoding(false));
+                        Emit(draft);
+                        break;
+                    }
+                    case "photo-confirm-assemble":
+                    {
+                        Require(args, 3);
+                        var draft = Json.FromString<PhotoIntakeDraft>(File.ReadAllText(args[1], System.Text.Encoding.UTF8));
+                        if (!draft.HumanConfirmed) PhotoIntakeWorkflow.ConfirmAllMatched(draft);
+                        var asm = PhotoIntakeWorkflow.BuildAssemblyFromConfirmedDraft(draft);
+                        var outProj = Project.Create("照片识别确认装配设备");
+                        outProj.Blocks = asm;
+                        if (outProj.References == null) outProj.References = new List<AssetReference>();
+                        outProj.References.Add(new AssetReference
+                        {
+                            Kind = "photo",
+                            Uri = draft.PhotoPath
+                        });
+                        int nc;
+                        BlockCircuitSync.SyncToProject(asm, outProj, out nc);
+                        ProjectStore.Save(args[2], outProj);
+                        Emit(asm.Summarize());
+                        break;
+                    }
+                    case "em-diagnose":
+                    {
+                        if (args.Length < 3 || args.Length > 5)
+                            throw new ArgumentException("用法：em-diagnose <工程.efproj> <测量CSV> [报告.md] [照片草稿.json]");
+                        var diagProj = ProjectStore.Load(args[1]);
+                        if (diagProj.Blocks == null) throw new InvalidDataException("工程未包含 3D 机电装配（blocks）。");
+                        var samples = ElectromechanicalDiagnosis.LoadMeasurementsCsv(args[2]);
+                        var diagRep = ElectromechanicalDiagnosis.Evaluate(diagProj.Blocks, samples, diagProj.Name, Path.GetFileName(args[2]));
+                        if (args.Length >= 4 && !string.IsNullOrWhiteSpace(args[3]) && args[3] != "-")
+                        {
+                            PhotoIntakeDraft pd = null;
+                            if (args.Length == 5 && File.Exists(args[4]))
+                                pd = Json.FromString<PhotoIntakeDraft>(File.ReadAllText(args[4], System.Text.Encoding.UTF8));
+                            var md = ElectromechanicalDiagnosis.FormatMarkdownReport(diagRep, pd, diagProj.Blocks);
+                            File.WriteAllText(args[3], md, new System.Text.UTF8Encoding(false));
+                        }
+                        Emit(diagRep);
                         break;
                     }
                     case "list-kicad-symbols":
@@ -476,6 +657,16 @@ namespace ElectroForge.Cli
             [DataMember(Name = "unit")] public string Unit;
             [DataMember(Name = "value", EmitDefaultValue = false)] public double? Value;
             [DataMember(Name = "values", EmitDefaultValue = false)] public List<double> Values;
+        }
+
+        [DataContract]
+        private sealed class BlockInspectionOutput
+        {
+            [DataMember(Name = "summary", Order = 1)] public BlockCompileSummary Summary;
+            [DataMember(Name = "instances", Order = 2)] public List<BlockInstance> Instances;
+            [DataMember(Name = "constraints", Order = 3)] public List<BlockConstraint> Constraints;
+            [DataMember(Name = "candidateMates", Order = 4)] public List<MateCandidate> CandidateMates;
+            [DataMember(Name = "wires", Order = 5)] public List<BlockWire> Wires;
         }
     }
 }

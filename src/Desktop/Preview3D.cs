@@ -59,14 +59,35 @@ namespace ElectroForge.Desktop
         internal event Action<BlockAssembly> BlocksChanged;
         internal event Action<BlockAssembly> SyncSchematicRequested;
         internal event Action LoadCarRequested;
+        internal event Action ForgeStateChanged;
+
+        internal bool IsForgeRunMode { get { return forgeMode && forgeView != null && forgeView.IsRunMode; } }
+        internal bool IsForgeWireMode { get { return forgeMode && forgeView != null && forgeView.IsWireMode; } }
+        internal bool HasForgeElectricalSync { get { return forgeView != null && forgeView.HasElectricalSync; } }
+        internal int ForgeRecordedFrames { get { return forgeView != null ? forgeView.RecordedFrameCount : 0; } }
+        internal BlockAssembly CurrentForgeBlocks { get { return forgeView != null ? forgeView.CurrentBlocks : (currentProject != null ? currentProject.Blocks : null); } }
+
+        internal void ToggleForgeRunMode() { if (forgeView != null) forgeView.ToggleRunModePublic(); }
+        internal void ToggleForgeWireMode() { if (forgeView != null) forgeView.ToggleWireModePublic(); }
+        internal void TriggerForgeSync() { if (forgeView != null) forgeView.TriggerSyncElectrical(); }
+        internal void TriggerForgeExportBom() { if (forgeView != null) forgeView.TriggerExportBom(); }
+        internal void TriggerForgeExportMjcf() { if (forgeView != null) forgeView.TriggerExportMjcf(); }
+        internal void TriggerForgeExportCsv() { if (forgeView != null) forgeView.TriggerExportTelemetryCsv(); }
+        internal void OpenForge3DBlank(Project project)
+        {
+            currentProject = project;
+            ShowForge3D(true);
+            if (forgeView != null) forgeView.LoadBlankAssembly();
+        }
 
         public Preview3D()
         {
             Dock = DockStyle.Fill;
             viewport.ShowCoordinateSystem = true;
             viewport.ShowViewCube = true;
-            viewport.Background = new LinearGradientBrush(Color.FromRgb(247, 249, 252), Color.FromRgb(226, 233, 242),
-                new System.Windows.Point(0, 0), new System.Windows.Point(0, 1));
+            ApplyViewportTheme();
+            Theme.Changed += OnThemeChanged;
+            Disposed += delegate { Theme.Changed -= OnThemeChanged; };
             viewport.Camera = new PerspectiveCamera(new Point3D(0.7, -0.9, 0.65), new Vector3D(-0.7, 0.9, -0.5),
                 new Vector3D(0, 0, 1), 42);
 
@@ -165,6 +186,46 @@ namespace ElectroForge.Desktop
             table.Controls.Add(input);
         }
 
+        private void OnThemeChanged()
+        {
+            ApplyViewportTheme();
+            if (currentProject != null && !forgeMode)
+            {
+                if (currentProject.Mechanical != null) RenderMechanicalScene(currentProject.Mechanical, false);
+                else RenderSchematicPreview(currentProject);
+            }
+        }
+
+        private void ApplyViewportTheme()
+        {
+            var top = Theme.Canvas;
+            var bot = Theme.AppBg;
+            viewport.Background = new LinearGradientBrush(
+                Color.FromRgb(top.R, top.G, top.B),
+                Color.FromRgb(bot.R, bot.G, bot.B),
+                new System.Windows.Point(0, 0), new System.Windows.Point(0, 1));
+            bodyList.BackColor = Theme.Surface;
+            bodyList.ForeColor = Theme.Ink;
+            blockLeft.ForeColor = Theme.Ink;
+            blockRight.ForeColor = Theme.Ink;
+        }
+
+        public void OpenForge3D(Project project, bool ensureStarterCar = true)
+        {
+            currentProject = project;
+            ShowForge3D(true);
+            if (ensureStarterCar && forgeView != null && (project == null || project.Blocks == null || project.Blocks.Instances == null || project.Blocks.Instances.Count == 0))
+            {
+                forgeView.EnsureStarterCarIfEmpty();
+            }
+        }
+
+        public void OpenForge3DArena(Project project, string presetKey)
+        {
+            OpenForge3D(project, true);
+            if (forgeView != null) forgeView.ApplyArenaPreset(presetKey);
+        }
+
         private void ShowForge3D(bool enable)
         {
             forgeMode = enable;
@@ -181,6 +242,10 @@ namespace ElectroForge.Desktop
                     forgeView.SyncSchematicRequested += blocks =>
                     {
                         if (SyncSchematicRequested != null) SyncSchematicRequested(blocks);
+                    };
+                    forgeView.StateChanged += delegate
+                    {
+                        if (ForgeStateChanged != null) ForgeStateChanged();
                     };
                     forgeView.SwitchToLegacyRequested += delegate { ShowForge3D(false); };
                     Controls.Add(forgeView);
@@ -512,18 +577,20 @@ namespace ElectroForge.Desktop
             slopeGroup.Transform = new RotateTransform3D(new AxisAngleRotation3D(new Vector3D(0, 1, 0), -env.SlopeDegrees));
 
             // Ground / ramp surface + grid
+            var groundFill = Theme.IsLight ? Color.FromRgb(226, 222, 212) : Color.FromRgb(30, 32, 40);
+            var gridFill = Theme.IsLight ? Color.FromRgb(164, 158, 146) : Color.FromRgb(68, 74, 90);
             slopeGroup.Children.Add(new BoxVisual3D
             {
                 Center = new Point3D(0.6, 0, -0.015),
                 Length = 3.0, Width = 1.6, Height = 0.03,
-                Fill = new SolidColorBrush(Color.FromRgb(215, 224, 234))
+                Fill = new SolidColorBrush(groundFill)
             });
             slopeGroup.Children.Add(new GridLinesVisual3D
             {
                 Center = new Point3D(0.6, 0, 0.001),
                 Length = 3.0, Width = 1.6,
                 MinorDistance = 0.1, MajorDistance = 0.5, Thickness = 0.003,
-                Fill = new SolidColorBrush(Color.FromRgb(148, 163, 184))
+                Fill = new SolidColorBrush(gridFill)
             });
 
             // Obstacles on ground
@@ -549,10 +616,12 @@ namespace ElectroForge.Desktop
             foreach (var body in world.Bodies)
             {
                 var selected = string.Equals(body.Id, selectedBodyId, StringComparison.OrdinalIgnoreCase);
-                var color = selected ? Color.FromRgb(37, 99, 235) :
-                    body.Role == "wheel" ? Color.FromRgb(45, 55, 72) :
-                    body.Role == "chassis" ? Color.FromRgb(20, 110, 100) :
-                    Color.FromRgb(100, 116, 139);
+                var acc = Theme.Accent;
+                var teal = Theme.Teal;
+                var color = selected ? Color.FromRgb(acc.R, acc.G, acc.B) :
+                    body.Role == "wheel" ? Color.FromRgb(56, 62, 74) :
+                    body.Role == "chassis" ? Color.FromRgb(teal.R, teal.G, teal.B) :
+                    Color.FromRgb(124, 134, 150);
                 var brush = new SolidColorBrush(color);
 
                 if (body.Collider == "cylinder")

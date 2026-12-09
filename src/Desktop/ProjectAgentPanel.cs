@@ -93,6 +93,23 @@ namespace ElectroForge.Desktop
         internal Func<int> Revision;
         internal Func<string> Analysis;
         internal Action<AgentRun> UseResult;
+        internal event Action StateChanged;
+
+        internal string StatusText { get { return status.Text; } }
+        internal bool HasFreshDraft
+        {
+            get { return !Running && completed != null && completed.Draft != null && Revision != null && startRevision == Revision(); }
+        }
+        internal void ApplyDraft() { Apply(); }
+        internal Task RunTaskText(string prompt)
+        {
+            task.Text = prompt ?? string.Empty;
+            return Execute(null);
+        }
+        internal Task RunPreset(string preset)
+        {
+            return Execute(preset);
+        }
 
         internal void FocusTask() { task.Focus(); }
         internal void ProjectChanged()
@@ -118,6 +135,7 @@ namespace ElectroForge.Desktop
             apply.Enabled = !Running && fresh && completed.Draft != null;
             export.Enabled = !Running && completed != null && (completed.Netlist != null || completed.Diagnosis != null ||
                 completed.Simulation != null || completed.Measurements.Count > 0);
+            if (StateChanged != null) StateChanged();
         }
 
         private async Task Execute(string preset)

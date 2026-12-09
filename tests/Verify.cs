@@ -36,6 +36,21 @@ internal static class Verify
 
     public static int Main(string[] args)
     {
+        Console.OutputEncoding = new System.Text.UTF8Encoding(false);
+        try
+        {
+            return RunMain(args);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine("VERIFY_ERROR: " + ex.GetType().Name + ": " + ex.Message);
+            Console.WriteLine(ex.StackTrace);
+            return 1;
+        }
+    }
+
+    private static int RunMain(string[] args)
+    {
         var solver = new SpiceSolver(SpiceSolver.Find());
         if (args.Length == 2 && args[0] == "--mock-model")
         {
@@ -1046,17 +1061,79 @@ internal static class Verify
         VerifyDualMotorCar();
         // Phase 3 Milestone 3.1: Forge3D grid-snapped block assembly, 24 orientations, MJCF compilation & persistence.
         VerifyForge3DBlocks();
+        // End-to-end Usage Workflow Guide (2D Circuit + 3D Forge3D state machine).
+        VerifyWorkflowGuide();
+    }
+
+    private static void VerifyWorkflowGuide()
+    {
+        var blank = Project.Create("空白测试");
+        var sBlank = WorkflowGuide.Evaluate2D(blank, false, 0, 0, false, false);
+        if (sBlank.Steps.Count != 5 || sBlank.Steps[0].Status != WorkflowStepStatus.Active ||
+            sBlank.Steps[1].Status != WorkflowStepStatus.Pending)
+            throw new Exception("WorkflowGuide blank 2D status mismatch.");
+
+        var divider = Samples.Create(Samples.Divider);
+        var sUnsolved = WorkflowGuide.Evaluate2D(divider, false, 0, 0, false, false);
+        if (sUnsolved.Steps[0].Status != WorkflowStepStatus.Done ||
+            sUnsolved.Steps[1].Status != WorkflowStepStatus.Done ||
+            sUnsolved.Steps[2].Status != WorkflowStepStatus.Active)
+            throw new Exception("WorkflowGuide unsolved divider status mismatch.");
+
+        var sSolved = WorkflowGuide.Evaluate2D(divider, true, 12, 4, false, true);
+        if (sSolved.Steps[2].Status != WorkflowStepStatus.Done ||
+            sSolved.Steps[3].Status != WorkflowStepStatus.Done ||
+            sSolved.Steps[4].Status != WorkflowStepStatus.Done)
+            throw new Exception("WorkflowGuide solved+saved divider status mismatch.");
+
+        var car = BlockAssembly.DemoCar();
+        var s3dBuild = WorkflowGuide.Evaluate3D(car, false, true, false, 0, true, false);
+        if (s3dBuild.Steps.Count != 5 ||
+            s3dBuild.Steps[0].Status != WorkflowStepStatus.Done ||
+            s3dBuild.Steps[1].Status != WorkflowStepStatus.Done ||
+            s3dBuild.Steps[2].Status != WorkflowStepStatus.Active)
+            throw new Exception("WorkflowGuide 3D pre-sync status mismatch.");
+
+        var s3dRun = WorkflowGuide.Evaluate3D(car, true, true, false, 120, false, true);
+        if (s3dRun.Steps[2].Status != WorkflowStepStatus.Done ||
+            s3dRun.Steps[3].Status != WorkflowStepStatus.Done ||
+            s3dRun.Steps[4].Status != WorkflowStepStatus.Done)
+            throw new Exception("WorkflowGuide 3D completed status mismatch.");
+
+        // AutoWire & multi-machine presets (4WD rover, lift platform, servo arm)
+        var rover = BlockAssembly.Demo4wdOffroad();
+        if (rover.Instances.Count != 10 || rover.Wires.Count < 11)
+            throw new Exception("Demo4wdOffroad counts mismatch: blocks=" + rover.Instances.Count + ", wires=" + rover.Wires.Count);
+        var roverMjcf = rover.ToMjcf("rover4wd");
+        if (!roverMjcf.Contains("<actuator>"))
+            throw new Exception("Demo4wdOffroad MJCF missing actuators.");
+        string awMsg;
+        if (rover.AutoWire(out awMsg) != 0)
+            throw new Exception("Repeated AutoWire must be idempotent (0 added).");
+
+        var lift = BlockAssembly.DemoLiftPlatform();
+        var liftElec = BlockCircuitSync.SolveElectrical(lift, new SpiceSolver(SpiceSolver.Find()));
+        if (!liftElec.Solved || lift.Wires.Count != 3)
+            throw new Exception("DemoLiftPlatform AutoWire/ngspice check failed: " + liftElec.Error);
+
+        var arm = BlockAssembly.DemoServoArm();
+        if (arm.Instances.Count != 8 || arm.Wires.Count < 9 || !arm.ToMjcf("servo_arm").Contains("<actuator>"))
+            throw new Exception("DemoServoArm assembly/wiring/MJCF check failed.");
+
+        Console.WriteLine("WorkflowGuide + AutoWire + 3D machine templates (4WD/Lift/Arm): OK");
     }
 
     private static void VerifyForge3DBlocks()
     {
         var car = BlockAssembly.DemoCar();
+        if (car.Instances.Count(b => b.Type == "caster_wheel") < 2)
+            throw new Exception("M4.1 DemoCar must include front and rear caster_wheel anti-tipping support.");
         var summary = car.Summarize();
-        if (summary.BlockCount != 7 || summary.WireCount != 5 || summary.ActuatorCount != 2 || summary.JointCount != 2)
+        if (summary.BlockCount != 10 || summary.WireCount != 5 || summary.ActuatorCount != 2 || summary.JointCount != 4)
             throw new Exception("Forge3D DemoCar counts mismatch.");
         if (summary.Warnings.Count != 0)
             throw new Exception("Forge3D DemoCar must have zero warnings: " + string.Join("; ", summary.Warnings));
-        Near(summary.TotalMassKg, 0.428, 1e-6, "Forge3D DemoCar total mass (kg)");
+        Near(summary.TotalMassKg, 0.548, 1e-6, "Forge3D DemoCar total mass (kg)");
 
         // Orientation group closure: 4x Yaw and 4x Pitch return to 0; beam_2020 (5x1x1) rotates to (1x5x1)
         var o = 0;
@@ -1092,9 +1169,9 @@ internal static class Verify
         {
             ProjectStore.Save(tmp, proj);
             var reloaded = ProjectStore.Load(tmp);
-            if (reloaded.Blocks == null || reloaded.Blocks.Instances.Count != 7 || reloaded.Blocks.Wires.Count != 5)
+            if (reloaded.Blocks == null || reloaded.Blocks.Instances.Count != 10 || reloaded.Blocks.Wires.Count != 5)
                 throw new Exception("Project save/reload lost Forge3D blocks or wires.");
-            Near(reloaded.Blocks.TotalMassKg(), 0.428, 1e-6, "Reloaded Forge3D mass (kg)");
+            Near(reloaded.Blocks.TotalMassKg(), 0.548, 1e-6, "Reloaded Forge3D mass (kg)");
         }
         finally { if (File.Exists(tmp)) File.Delete(tmp); }
         // Drive requirement engineering estimate & real ngspice 3D->2D circuit sync
@@ -1107,7 +1184,7 @@ internal static class Verify
         if (!elec.Solved || elec.PartCount != 5 || elec.SuppliedWatts <= 0.1 || elec.WireCurrentsAmps.Count != 5)
             throw new Exception("Forge3D 3D->2D ngspice sync failed: " + elec.Error);
         var bomMd = BlockCircuitSync.BuildBomMarkdown(syncCar, "DemoCar");
-        if (!bomMd.Contains("wheel_65") || !bomMd.Contains("0.428"))
+        if (!bomMd.Contains("wheel_65") || !bomMd.Contains("caster_wheel") || !bomMd.Contains("0.548"))
             throw new Exception("Forge3D BOM markdown missing expected rows.");
 
         var mjStatus = MuJoCoRuntime.Probe();
@@ -1172,8 +1249,358 @@ internal static class Verify
                 Console.WriteLine("Requirement-driven optimization: " + opt.Summary);
             }
         }
+        VerifyForge3DPhase4M1(mjStatus);
         Console.WriteLine("Forge3D BlockAssembly + 3D->2D ngspice sync (" + elec.SuppliedWatts.ToString("0.00", CultureInfo.InvariantCulture) +
             " W, MuJoCo=" + (mjStatus.Available ? mjStatus.VersionString : "not-installed") + "): OK");
+    }
+
+    private static void VerifyForge3DPhase4M1(MuJoCoStatus mjStatus)
+    {
+        // 1. BlockVisualSpec composite renderer-agnostic visual descriptors for all catalog blocks (>= 24)
+        var allVis = BlockVisualCatalog.DescribeAll();
+        if (allVis.Count < 24 || allVis.Any(v => v.Primitives == null || v.Primitives.Count < 2))
+            throw new Exception("BlockVisualCatalog must emit multi-primitive specs for all catalog blocks.");
+
+        var w65Vis = BlockVisualCatalog.Describe("wheel_65");
+        var w90Vis = BlockVisualCatalog.Describe("wheel_90");
+        if (!w65Vis.HasAsymmetricSpinMarker || !w90Vis.HasAsymmetricSpinMarker ||
+            !w65Vis.Primitives.Any(p => p.Role == "spoke_marker") ||
+            !w65Vis.Primitives.Any(p => p.Role == "motor_housing" && p.MaterialHint == "plastic_yellow") ||
+            !w90Vis.Primitives.Any(p => p.Role == "motor_housing" && p.MaterialHint == "brushed_metal"))
+            throw new Exception("Wheel visual specs must include tire, hub, asymmetric spin marker, and TT/775 motor housing.");
+
+        var batVis = BlockVisualCatalog.Describe("battery_3s");
+        if (!batVis.Primitives.Any(p => p.Role == "terminal_pos") || !batVis.Primitives.Any(p => p.Role == "terminal_neg"))
+            throw new Exception("Battery visual spec must expose red + and black - terminal posts.");
+
+        var beamVis = BlockVisualCatalog.Describe("beam_2020");
+        if (beamVis.Primitives.Count(p => p.Role == "slot_groove") != 4)
+            throw new Exception("2020 aluminum extrusion visual spec must include 4 T-slot grooves.");
+
+        var swOff = BlockVisualCatalog.Describe("switch_toggle", 0.0);
+        var swOn = BlockVisualCatalog.Describe("switch_toggle", 1.0);
+        var leverOff = swOff.Primitives.Single(p => p.Role == "switch_lever").PitchDegrees;
+        var leverOn = swOn.Primitives.Single(p => p.Role == "switch_lever").PitchDegrees;
+        if (leverOff >= 0 || leverOn <= 0)
+            throw new Exception("Toggle switch lever must deflect between negative OFF and positive ON angles.");
+
+        var servoHalf = BlockVisualCatalog.Describe("hinge_servo", 0.5);
+        Near(servoHalf.Primitives.Single(p => p.Role == "servo_horn").PitchDegrees, 45.0, 1e-6, "Servo horn 50% deflection (deg)");
+        var actZero = BlockVisualCatalog.Describe("linear_actuator", 0.0).Primitives.Single(p => p.Role == "actuator_rod");
+        var actFull = BlockVisualCatalog.Describe("linear_actuator", 1.0).Primitives.Single(p => p.Role == "actuator_rod");
+        Near(actFull.SizeMeters[1] - actZero.SizeMeters[1], 0.06, 1e-6, "Linear actuator full stroke extension (m)");
+
+        // 2. Build assistance: snap-face quad highlight & CoM support-polygon stability check
+        var demo = BlockAssembly.DemoCar();
+        var firstBeam = demo.Instances.First(b => b.Type == "beam_2020");
+        var snapTop = demo.DescribeSnapFace(firstBeam, 0.05, 0.01, 0.04);
+        if (snapTop.FaceIndex != 4 || snapTop.Normal[2] != 1 || snapTop.CornersMeters.Length != 4)
+            throw new Exception("DescribeSnapFace must identify +Z top face and return 4 quad corners.");
+
+        var stable = demo.ComputeStability();
+        if (!stable.IsComInsideSupport || stable.SupportPolygonXY.Count < 4 || stable.StabilityMarginMeters <= 0.01 ||
+            !string.IsNullOrEmpty(stable.TipOverRiskWarning))
+            throw new Exception("Upgraded DemoCar must have CoM well inside a 4+ vertex support polygon, got margin=" +
+                stable.StabilityMarginMeters + " warning=" + stable.TipOverRiskWarning);
+
+        var unstableTwoWheel = demo.Copy();
+        foreach (var cid in unstableTwoWheel.Instances.Where(b => b.Type == "caster_wheel").Select(b => b.Id).ToList())
+            unstableTwoWheel.Remove(cid);
+        var unstable = unstableTwoWheel.ComputeStability();
+        if (unstable.IsComInsideSupport || string.IsNullOrEmpty(unstable.TipOverRiskWarning))
+            throw new Exception("Two-wheel car without casters must be flagged as unstable tip-over risk.");
+
+        // 3. BlockEnvironment presets, validation bounds, MJCF obstacle compilation & .efproj persistence
+        var presets = BlockEnvironment.AllPresets();
+        if (presets.Count != 4) throw new Exception("Expected 4 built-in BlockEnvironment presets.");
+        ExpectInvalid(() => BlockEnvironment.FromPreset("unknown_arena"), "Unknown terrain preset");
+        ExpectInvalid(() => new BlockEnvironment { SlopeDegrees = 60, GroundFriction = 0.8, GravityMps2 = 9.81 }.Validate(), "Slope > 45 deg");
+        ExpectInvalid(() => new BlockEnvironment { SlopeDegrees = 0, GroundFriction = 0.02, GravityMps2 = 9.81 }.Validate(), "Friction < 0.1");
+        ExpectInvalid(() => new TerrainObstacle { Kind = "pyramid", LengthX = 0.1, WidthY = 0.1, HeightZ = 0.02 }.Validate(), "Unsupported obstacle kind");
+
+        var arenaCar = BlockAssembly.DemoCar();
+        arenaCar.Environment = BlockEnvironment.FromPreset(BlockEnvironment.PresetBumpsSteps);
+        var arenaXml = arenaCar.ToMjcf("arena_bumps");
+        if (!arenaXml.Contains("obs_ramp_mesh_") || !arenaXml.Contains("obs_box_") || !arenaXml.Contains("obs_step_"))
+            throw new Exception("Bumps/steps arena MJCF must compile ramp mesh, box bump, and 2-tier step obstacles.");
+
+        var envProj = Project.Create("Forge3D Env RoundTrip");
+        envProj.Blocks = arenaCar;
+        var envTmp = Path.Combine(Path.GetTempPath(), "ef_env_" + Guid.NewGuid().ToString("N") + ".efproj");
+        try
+        {
+            ProjectStore.Save(envTmp, envProj);
+            var envReloaded = ProjectStore.Load(envTmp);
+            if (envReloaded.Blocks.Environment == null ||
+                envReloaded.Blocks.Environment.Preset != BlockEnvironment.PresetBumpsSteps ||
+                envReloaded.Blocks.Environment.Obstacles == null ||
+                envReloaded.Blocks.Environment.Obstacles.Count != 3)
+                throw new Exception("Saving/reloading .efproj must preserve BlockEnvironment and obstacles.");
+        }
+        finally { if (File.Exists(envTmp)) File.Delete(envTmp); }
+
+        // 4. Real MuJoCo 4.1.0 terrain acceptance: 12-deg climb, speed-bumps/steps traversal, wet slip, CSV & replay parity
+        if (mjStatus != null && mjStatus.Available)
+        {
+            // 4a. 12-deg continuous uphill climb without tipping, penetration, or divergence
+            var climbCar = BlockAssembly.DemoCar();
+            climbCar.Environment = BlockEnvironment.FromPreset(BlockEnvironment.PresetClimb12);
+            var climbRun = MuJoCoSession.RunCoupledScenario(climbCar, 1.5, 1.0, 0.0, true, null);
+            if (climbRun.HasNaNOrDivergence || climbRun.FinalX <= 0.10 || climbRun.MinZ < -0.01 ||
+                climbRun.MaxAbsPitchDeg > 15.0 || climbRun.MaxContactCount < 2)
+                throw new Exception("M4.1 12-deg climb acceptance failed: finalX=" + climbRun.FinalX +
+                    " m, maxPitch=" + climbRun.MaxAbsPitchDeg + " deg, minZ=" + climbRun.MinZ +
+                    ", diverged=" + climbRun.HasNaNOrDivergence);
+
+            // 4b. Speed-bumps & 2-tier step obstacle course traversal + UTF-8 CSV telemetry export
+            var bumpCar = BlockAssembly.DemoCar();
+            bumpCar.Environment = BlockEnvironment.FromPreset(BlockEnvironment.PresetBumpsSteps);
+            var csvTmp = Path.Combine(Path.GetTempPath(), "ef_telemetry_" + Guid.NewGuid().ToString("N") + ".csv");
+            try
+            {
+                var bumpRun = MuJoCoSession.RunCoupledScenario(bumpCar, 2.8, 1.0, 0.0, true, csvTmp);
+                if (bumpRun.HasNaNOrDivergence || bumpRun.FinalX <= 0.32 || bumpRun.MinZ < -0.01 ||
+                    (bumpRun.MaxZ - bumpRun.MinZ) < 0.003 || bumpRun.MaxAbsPitchDeg < 0.8 || bumpRun.MaxAbsPitchDeg > 35.0)
+                    throw new Exception("M4.1 speed-bump/step traversal acceptance failed: finalX=" + bumpRun.FinalX +
+                        " m, zSpan=" + (bumpRun.MaxZ - bumpRun.MinZ) + " m, maxPitch=" + bumpRun.MaxAbsPitchDeg +
+                        " deg, diverged=" + bumpRun.HasNaNOrDivergence);
+
+                var csvRows = SimTelemetryCsv.Parse(File.ReadAllText(csvTmp, System.Text.Encoding.UTF8));
+                if (csvRows.Count != bumpRun.FrameCount || csvRows.Count < 100)
+                    throw new Exception("Exported telemetry CSV row count mismatch: expected " + bumpRun.FrameCount + ", got " + csvRows.Count);
+                Near(csvRows[csvRows.Count - 1].X, bumpRun.FinalX, 1e-4, "Telemetry CSV final X parity (m)");
+                Near(csvRows.Max(r => r.SpeedMps), bumpRun.MaxSpeedMps, 1e-4, "Telemetry CSV max speed parity (m/s)");
+
+                Console.WriteLine("M4.1 MuJoCo terrain acceptance: 12-deg climb X=" +
+                    climbRun.FinalX.ToString("0.000", CultureInfo.InvariantCulture) + " m (maxPitch=" +
+                    climbRun.MaxAbsPitchDeg.ToString("0.0", CultureInfo.InvariantCulture) + " deg), bumps/steps X=" +
+                    bumpRun.FinalX.ToString("0.000", CultureInfo.InvariantCulture) + " m (zLift=" +
+                    ((bumpRun.MaxZ - bumpRun.MinZ) * 1000).ToString("0.1", CultureInfo.InvariantCulture) + " mm, contacts=" +
+                    bumpRun.MaxContactCount + ")");
+            }
+            finally { if (File.Exists(csvTmp)) File.Delete(csvTmp); }
+
+            // 4c. Wet low-friction surface (mu = 0.25) limits startup traction vs dry flat surface (mu = 0.80)
+            var dryCar = BlockAssembly.DemoCar();
+            dryCar.Environment = BlockEnvironment.FromPreset(BlockEnvironment.PresetFlat);
+            var wetCar = BlockAssembly.DemoCar();
+            wetCar.Environment = BlockEnvironment.FromPreset(BlockEnvironment.PresetWetLowFriction);
+            var dryShort = MuJoCoSession.RunCoupledScenario(dryCar, 0.35, 1.0, 0.0, true, null);
+            var wetShort = MuJoCoSession.RunCoupledScenario(wetCar, 0.35, 1.0, 0.0, true, null);
+            if (wetShort.FinalX >= dryShort.FinalX * 0.96)
+                throw new Exception("Wet low-friction ground (mu=0.25) must yield less startup traction/displacement than dry ground: wet=" +
+                    wetShort.FinalX + " vs dry=" + dryShort.FinalX);
+
+            // 4d. Deterministic replay parity across dynamic throttle/steer/power timeline
+            var replayCar = BlockAssembly.DemoCar();
+            replayCar.Environment = BlockEnvironment.FromPreset(BlockEnvironment.PresetBumpsSteps);
+            System.Collections.Generic.List<SimFrame> recorded;
+            using (var recSession = MuJoCoRuntime.CreateSession(replayCar.CompilePlan("rec_run")))
+            {
+                for (var i = 0; i < 25; i++) recSession.StepCoupled(replayCar, 1.0, 0.0, true, 8, true);
+                for (var i = 0; i < 20; i++) recSession.StepCoupled(replayCar, 0.8, 0.6, true, 8, true);
+                for (var i = 0; i < 15; i++) recSession.StepCoupled(replayCar, 0.0, 0.0, false, 8, true);
+                recorded = recSession.RecordedFrames.ToList();
+            }
+            var replayMaxDelta = MuJoCoSession.VerifyDeterministicReplayMaxDelta(replayCar, recorded, 8);
+            if (replayMaxDelta > 1e-12)
+                throw new Exception("Deterministic replay trajectory/telemetry diverged from live run: maxDelta=" + replayMaxDelta);
+            Console.WriteLine("M4.1 CSV telemetry + deterministic replay parity (maxDelta=" +
+                replayMaxDelta.ToString("E2", CultureInfo.InvariantCulture) + "): OK");
+
+            // Phase 1 Engineering Acceptance: Modular Electric Car (chassis + battery + switch + independent DC motors +
+            // steel shafts + 608 bearings + independent 65mm wheels + explicit revolute constraints + real coupled physics)
+            var modCar = BlockAssembly.DemoModularCar();
+            if (modCar.Instances.Count < 14 || modCar.Constraints == null ||
+                modCar.Constraints.Count(c => c.Kind == BlockConstraint.Revolute) < 2)
+                throw new Exception("DemoModularCar must include separate drivetrain parts and explicit revolute constraints.");
+            var modMates = modCar.DetectCandidateMates();
+            if (modMates.Count < 4)
+                throw new Exception("Auto-mate detection must recognize coaxial shaft/bearing/wheel interfaces.");
+
+            // Verify analytical inertia tensor & material mass scaling
+            var wheelInst = modCar.Instances.First(b => b.Type == "wheel_hub_65");
+            var wProps = MechanicalPhysicsCalculator.ComputeProperties(wheelInst, modCar.GridMeters);
+            if (wProps.Ixx <= 0 || wProps.Iyy <= 0 || wProps.Izz <= 0 || wProps.MassKg <= 0)
+                throw new Exception("Part physical properties must yield positive SI mass and principal inertia.");
+
+            // Verify 3D->2D schematic sync & real ngspice DC solve on independent dc_motor_tt circuit
+            var modElec = BlockCircuitSync.SolveElectrical(modCar, new SpiceSolver(SpiceSolver.Find()));
+            if (!modElec.Solved || modElec.SuppliedWatts <= 1.0)
+                throw new Exception("Modular car 3D->2D ngspice DC solve failed: " + modElec.Error);
+
+            // 1. Power-off car stays stationary
+            var modOff = MuJoCoSession.RunCoupledScenario(modCar, 0.5, 1.0, 0.0, false);
+            if (Math.Abs(modOff.FinalX) > 0.02 || modOff.PeakCurrentAmps > 1e-6 || modOff.PeakTorqueNm > 1e-6)
+                throw new Exception("Power-off modular car must not drive: X=" + modOff.FinalX + ", I=" + modOff.PeakCurrentAmps);
+
+            // 2. Baseline powered drive (11.1V 3S battery) with telemetry CSV (speed, current, torque, power)
+            var modCsvPath = Path.Combine(Path.GetTempPath(), "ef_phase1_modcar_" + Guid.NewGuid().ToString("N") + ".csv");
+            BlockSimulationReport modBase;
+            try
+            {
+                modBase = MuJoCoSession.RunCoupledScenario(modCar, 1.2, 1.0, 0.0, true, modCsvPath);
+                if (!modBase.Available || modBase.HasNaNOrDivergence || modBase.FinalX < 0.12 ||
+                    modBase.MaxSpeedMps < 0.12 || modBase.MaxContactCount <= 0 ||
+                    modBase.PeakTorqueNm <= 0.05 || modBase.MeanElectricalPowerWatts <= 1.0 ||
+                    modBase.MeanMechanicalPowerWatts <= 0.05 ||
+                    modBase.MeanElectricalPowerWatts < modBase.MeanMechanicalPowerWatts)
+                    throw new Exception("Phase 1 modular car baseline failed physical checks: X=" + modBase.FinalX +
+                        ", vMax=" + modBase.MaxSpeedMps + ", tauPeak=" + modBase.PeakTorqueNm +
+                        ", Pelec=" + modBase.MeanElectricalPowerWatts + ", Pmech=" + modBase.MeanMechanicalPowerWatts);
+                var modRows = SimTelemetryCsv.Parse(File.ReadAllText(modCsvPath));
+                if (modRows.Count != modBase.FrameCount || !modRows.Any(r => r.TotalTorqueNm > 0.05 && r.ElectricalPowerWatts > 1.0))
+                    throw new Exception("Phase 1 CSV must contain valid speed, current, torque, and power curves.");
+            }
+            finally { if (File.Exists(modCsvPath)) File.Delete(modCsvPath); }
+
+            // 3. Voltage sensitivity (11.1V -> 6.0V): lower steady speed, displacement, and electrical power
+            var lowVoltCar = modCar.Copy();
+            var batInst = lowVoltCar.Instances.First(b => b.Type == "battery_3s");
+            lowVoltCar.SetBlockParam(batInst.Id, "voltageV", 6.0);
+            var modLowV = MuJoCoSession.RunCoupledScenario(lowVoltCar, 1.2, 1.0, 0.0, true);
+            if (modLowV.FinalX >= modBase.FinalX * 0.88 || modLowV.FinalSpeedMps >= modBase.FinalSpeedMps * 0.82 ||
+                modLowV.MeanElectricalPowerWatts >= modBase.MeanElectricalPowerWatts * 0.55)
+                throw new Exception("Lowering battery voltage (11.1V->6.0V) must reduce speed and power: baseX=" +
+                    modBase.FinalX + ", lowVX=" + modLowV.FinalX + ", baseV=" + modBase.FinalSpeedMps + ", lowVV=" + modLowV.FinalSpeedMps +
+                    ", baseP=" + modBase.MeanElectricalPowerWatts + ", lowVP=" + modLowV.MeanElectricalPowerWatts);
+
+            // 4. Mass sensitivity (+2.5 kg chassis mass): slower acceleration / shorter displacement in 0.8s
+            var baseShort = MuJoCoSession.RunCoupledScenario(modCar, 0.8, 1.0, 0.0, true);
+            var heavyModCar = modCar.Copy();
+            var chassisBeam = heavyModCar.Instances.First(b => b.Type == "beam_2020");
+            heavyModCar.SetBlockParam(chassisBeam.Id, "massKg", 2.5);
+            var heavyShort = MuJoCoSession.RunCoupledScenario(heavyModCar, 0.8, 1.0, 0.0, true);
+            if (heavyShort.FinalX >= baseShort.FinalX * 0.92)
+                throw new Exception("Increasing chassis mass must slow acceleration: lightX=" + baseShort.FinalX + ", heavyX=" + heavyShort.FinalX);
+
+            // 5. External mechanical load torque sensitivity (+0.035 N*m on driven wheels): lower steady speed, higher current
+            var loadedModCar = modCar.Copy();
+            foreach (var w in loadedModCar.Instances.Where(b => b.Type == "wheel_hub_65"))
+                loadedModCar.SetBlockParam(w.Id, "loadTorqueNm", 0.035);
+            var modLoaded = MuJoCoSession.RunCoupledScenario(loadedModCar, 1.2, 1.0, 0.0, true);
+            if (modLoaded.FinalSpeedMps >= modBase.FinalSpeedMps * 0.95 || modLoaded.FinalCurrentAmps <= modBase.FinalCurrentAmps)
+                throw new Exception("Adding wheel load torque must lower steady speed and raise motor current: baseV=" +
+                    modBase.FinalSpeedMps + " vs loadedV=" + modLoaded.FinalSpeedMps +
+                    ", baseI=" + modBase.FinalCurrentAmps + " vs loadedI=" + modLoaded.FinalCurrentAmps);
+
+            // 6. Save, reload .efproj, and verify exact parameter/constraint preservation + deterministic replay
+            var modProjPath = Path.Combine(Path.GetTempPath(), "ef_phase1_modcar_" + Guid.NewGuid().ToString("N") + ".efproj");
+            try
+            {
+                var saveProj = Project.Create("Phase1 Modular Car");
+                saveProj.Blocks = loadedModCar;
+                saveProj.Blocks.LastSimulation = modLoaded;
+                ProjectStore.Save(modProjPath, saveProj);
+                var reloadedProj = ProjectStore.Load(modProjPath);
+                if (reloadedProj.Blocks == null || reloadedProj.Blocks.Constraints.Count != loadedModCar.Constraints.Count)
+                    throw new Exception("Reloaded .efproj lost mechanical constraints.");
+                var reloadedWheel = reloadedProj.Blocks.Instances.First(b => b.Type == "wheel_hub_65");
+                if (Math.Abs(MechanicalPhysicsCalculator.GetParam(reloadedWheel, "loadTorqueNm", 0) - 0.035) > 1e-9)
+                    throw new Exception("Reloaded .efproj lost instance parameter override.");
+                var reloadedRun = MuJoCoSession.RunCoupledScenario(reloadedProj.Blocks, 1.2, 1.0, 0.0, true);
+                if (Math.Abs(reloadedRun.FinalX - modLoaded.FinalX) > 1e-12 ||
+                    Math.Abs(reloadedRun.FinalCurrentAmps - modLoaded.FinalCurrentAmps) > 1e-12)
+                    throw new Exception("Reloaded project failed exact deterministic simulation reproduction.");
+            }
+            finally { if (File.Exists(modProjPath)) File.Delete(modProjPath); }
+
+            Console.WriteLine("Phase 1 Modular Electric Car Acceptance: baseX=" + modBase.FinalX.ToString("0.000", CultureInfo.InvariantCulture) +
+                "m (11.1V) -> lowVX=" + modLowV.FinalX.ToString("0.000", CultureInfo.InvariantCulture) +
+                "m (6V), heavyX=" + heavyShort.FinalX.ToString("0.000", CultureInfo.InvariantCulture) +
+                "m vs " + baseShort.FinalX.ToString("0.000", CultureInfo.InvariantCulture) +
+                "m, loadedI=" + modLoaded.FinalCurrentAmps.ToString("0.00", CultureInfo.InvariantCulture) +
+                "A > " + modBase.FinalCurrentAmps.ToString("0.00", CultureInfo.InvariantCulture) +
+                "A, P=" + modBase.MeanElectricalPowerWatts.ToString("0.0", CultureInfo.InvariantCulture) + "W: OK");
+
+            // 7. Full 11-step closed loop: Photo Import -> Recognition/Matching -> Human Confirmation Gate ->
+            //    Assembly -> Wiring -> Co-Sim -> Measurement CSV Import -> Fault Hypothesis -> Sim Verification -> Diagnosis Report
+            var fakePng = Convert.FromBase64String("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
+            var photoTmp = Path.Combine(Path.GetTempPath(), "ef_device_photo_" + Guid.NewGuid().ToString("N") + ".png");
+            var measCsvTmp = Path.Combine(Path.GetTempPath(), "ef_em_meas_" + Guid.NewGuid().ToString("N") + ".csv");
+            var measVoltCsvTmp = Path.Combine(Path.GetTempPath(), "ef_em_volt_meas_" + Guid.NewGuid().ToString("N") + ".csv");
+            try
+            {
+                File.WriteAllBytes(photoTmp, fakePng);
+                var obs = new[]
+                {
+                    new PhotoPartObservation { RawName = "2020铝型材底盘", Quantity = 4, EvidenceNote = "主体框架" },
+                    new PhotoPartObservation { RawName = "3S锂电池包", Quantity = 1, SpecText = "11.1V", EvidenceNote = "顶部蓝色热缩包" },
+                    new PhotoPartObservation { RawName = "拨动开关", Quantity = 1, EvidenceNote = "前部红色开关" },
+                    new PhotoPartObservation { RawName = "TT直流减速电机", Quantity = 2, EvidenceNote = "底盘两侧黄色电机" },
+                    new PhotoPartObservation { RawName = "钢制传动轴", Quantity = 2, EvidenceNote = "连接电机与轮毂" },
+                    new PhotoPartObservation { RawName = "608滚珠轴承", Quantity = 2, EvidenceNote = "两侧轴座" },
+                    new PhotoPartObservation { RawName = "65mm独立车轮", Quantity = 2, EvidenceNote = "左右橡胶轮" },
+                    new PhotoPartObservation { RawName = "无法辨识的黑色遮挡盒", Quantity = 1, EvidenceNote = "被线束遮挡" }
+                };
+                var photoDraft = PhotoIntakeWorkflow.CreateFromObservations(photoTmp, obs, "test-photo-observation");
+                if (string.IsNullOrEmpty(photoDraft.PhotoSha256) || photoDraft.Items.Count != 8)
+                    throw new Exception("Photo intake draft must record photo SHA-256 and all observations.");
+                var unknownItem = photoDraft.Items.Single(i => i.RawName.Contains("无法辨识"));
+                if (unknownItem.ConfirmationStatus != PhotoIntakeDraft.StatusUnknown || unknownItem.MatchedBlockType != null)
+                    throw new Exception("Unmatched obscured item must remain unknown until human review.");
+
+                // Must reject unconfirmed draft!
+                var rejectedUnconfirmed = false;
+                try { PhotoIntakeWorkflow.BuildAssemblyFromConfirmedDraft(photoDraft); }
+                catch (InvalidDataException) { rejectedUnconfirmed = true; }
+                if (!rejectedUnconfirmed)
+                    throw new Exception("BuildAssemblyFromConfirmedDraft must reject unconfirmed drafts.");
+
+                // Human confirms matched parts and ignores unknown occluded box
+                PhotoIntakeWorkflow.ConfirmAllMatched(photoDraft);
+                PhotoIntakeWorkflow.ConfirmItem(photoDraft, unknownItem.Id, null, 0, ignore: true);
+                var confirmedAsm = PhotoIntakeWorkflow.BuildAssemblyFromConfirmedDraft(photoDraft);
+                if (confirmedAsm.Constraints == null || confirmedAsm.Constraints.Count(c => c.Kind == BlockConstraint.Revolute) < 2)
+                    throw new Exception("Confirmed photo assembly must include explicit revolute constraints.");
+
+                // Generate genuine measured telemetry CSV from a real faulty machine (bearing high friction = 0.045 N*m)
+                var faultyBearingCar = confirmedAsm.Copy();
+                foreach (var w in faultyBearingCar.Instances.Where(b => b.Type == "wheel_hub_65"))
+                    faultyBearingCar.SetBlockParam(w.Id, "loadTorqueNm", 0.045);
+                MuJoCoSession.RunCoupledScenario(faultyBearingCar, 1.2, 1.0, 0.0, true, measCsvTmp);
+
+                var loadedSamples = ElectromechanicalDiagnosis.LoadMeasurementsCsv(measCsvTmp);
+                var bearingDiag = ElectromechanicalDiagnosis.Evaluate(confirmedAsm, loadedSamples, "照片装配小车", Path.GetFileName(measCsvTmp));
+                if (bearingDiag.TopFaultId != "bearing_high_friction" || bearingDiag.Candidates[0].Score > 0.25 ||
+                    bearingDiag.Baseline.Score <= bearingDiag.Candidates[0].Score * 3.0)
+                    throw new Exception("Bearing friction fault diagnosis failed: top=" + bearingDiag.TopFaultId +
+                        ", bestScore=" + bearingDiag.Candidates[0].Score + ", baseScore=" + bearingDiag.Baseline.Score);
+
+                // Second fault check: battery undervoltage (6.66V)
+                var faultyVoltCar = confirmedAsm.Copy();
+                var fBat = faultyVoltCar.Instances.First(b => b.Type.StartsWith("battery_", StringComparison.OrdinalIgnoreCase));
+                faultyVoltCar.SetBlockParam(fBat.Id, "voltageV", 6.66);
+                MuJoCoSession.RunCoupledScenario(faultyVoltCar, 1.2, 1.0, 0.0, true, measVoltCsvTmp);
+                var voltDiag = ElectromechanicalDiagnosis.Evaluate(confirmedAsm, ElectromechanicalDiagnosis.LoadMeasurementsCsv(measVoltCsvTmp), "照片装配小车", Path.GetFileName(measVoltCsvTmp));
+                if (voltDiag.TopFaultId != "battery_undervoltage" || voltDiag.Candidates[0].Score > 0.25)
+                    throw new Exception("Battery undervoltage diagnosis failed: top=" + voltDiag.TopFaultId + ", score=" + voltDiag.Candidates[0].Score);
+
+                // Insufficient single-channel data warning check
+                var singleChan = loadedSamples.Where(s => s.Signal == "x_m").Take(1).ToList();
+                var insuffDiag = ElectromechanicalDiagnosis.Evaluate(confirmedAsm, singleChan);
+                if (!insuffDiag.IsInsufficientData)
+                    throw new Exception("Single-channel measurement must set IsInsufficientData=true.");
+
+                // Traceable Markdown report verification
+                var mdReport = ElectromechanicalDiagnosis.FormatMarkdownReport(bearingDiag, photoDraft, confirmedAsm);
+                if (!mdReport.Contains(photoDraft.PhotoSha256.Substring(0, 12)) ||
+                    !mdReport.Contains("轴承 / 传动轴卡滞") ||
+                    !mdReport.Contains("建议现场人工复核步骤"))
+                    throw new Exception("Diagnosis Markdown report missing required traceability or field check sections.");
+
+                Console.WriteLine("11-Step Electromechanical Closed-Loop Acceptance (Photo->Match->Confirm->Assemble->CoSim->CSV->FaultDiag->Report): " +
+                    "bearingFaultScore=" + bearingDiag.Candidates[0].Score.ToString("0.000", CultureInfo.InvariantCulture) +
+                    " (vs baseline " + bearingDiag.Baseline.Score.ToString("0.00", CultureInfo.InvariantCulture) +
+                    "), voltFaultScore=" + voltDiag.Candidates[0].Score.ToString("0.000", CultureInfo.InvariantCulture) + ": OK");
+            }
+            finally
+            {
+                if (File.Exists(photoTmp)) File.Delete(photoTmp);
+                if (File.Exists(measCsvTmp)) File.Delete(measCsvTmp);
+                if (File.Exists(measVoltCsvTmp)) File.Delete(measVoltCsvTmp);
+            }
+        }
     }
 
     private static void VerifyDualMotorCar()

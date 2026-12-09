@@ -1,0 +1,666 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Runtime.Serialization;
+
+namespace ElectroForge.Core
+{
+    /// <summary>
+    /// Standard engineering material definition (SI units).
+    /// Used for mass scaling, friction estimation, and visual rendering hints.
+    /// </summary>
+    [DataContract]
+    public sealed class MaterialDefinition
+    {
+        [DataMember(Name = "id", Order = 1)] public string Id { get; set; }
+        [DataMember(Name = "name", Order = 2)] public string Name { get; set; }
+        [DataMember(Name = "densityKgM3", Order = 3)] public double DensityKgM3 { get; set; }
+        [DataMember(Name = "friction", Order = 4)] public double Friction { get; set; }
+        [DataMember(Name = "restitution", Order = 5)] public double Restitution { get; set; }
+        [DataMember(Name = "rgba", Order = 6)] public string Rgba { get; set; }
+        [DataMember(Name = "materialHint", Order = 7)] public string MaterialHint { get; set; }
+    }
+
+    public static class MaterialCatalog
+    {
+        public const string Aluminum6061 = "alu_6061";
+        public const string Steel45 = "steel_45";
+        public const string RubberNbr = "rubber_nbr";
+        public const string AbsPlastic = "abs_plastic";
+        public const string BrassH62 = "brass_h62";
+        public const string LipoPack = "lipo_pack";
+
+        private static readonly Dictionary<string, MaterialDefinition> Items = new[]
+        {
+            new MaterialDefinition { Id = Aluminum6061, Name = "6061-T6 铝合金", DensityKgM3 = 2700, Friction = 0.45, Restitution = 0.15, Rgba = "0.66 0.70 0.75 1", MaterialHint = "brushed_metal" },
+            new MaterialDefinition { Id = Steel45, Name = "45# 碳素结构钢", DensityKgM3 = 7850, Friction = 0.35, Restitution = 0.20, Rgba = "0.46 0.49 0.54 1", MaterialHint = "brushed_metal" },
+            new MaterialDefinition { Id = RubberNbr, Name = "丁腈橡胶轮胎", DensityKgM3 = 1200, Friction = 1.00, Restitution = 0.08, Rgba = "0.16 0.18 0.22 1", MaterialHint = "rubber" },
+            new MaterialDefinition { Id = AbsPlastic, Name = "工程 ABS 塑料", DensityKgM3 = 1050, Friction = 0.50, Restitution = 0.12, Rgba = "0.86 0.72 0.18 1", MaterialHint = "plastic_yellow" },
+            new MaterialDefinition { Id = BrassH62, Name = "H62 黄铜", DensityKgM3 = 8430, Friction = 0.30, Restitution = 0.18, Rgba = "0.78 0.66 0.32 1", MaterialHint = "brushed_metal" },
+            new MaterialDefinition { Id = LipoPack, Name = "锂电芯模组", DensityKgM3 = 2100, Friction = 0.55, Restitution = 0.05, Rgba = "0.15 0.36 0.78 1", MaterialHint = "battery_wrap" }
+        }.ToDictionary(m => m.Id, StringComparer.OrdinalIgnoreCase);
+
+        public static IEnumerable<MaterialDefinition> All { get { return Items.Values; } }
+
+        public static bool TryGet(string id, out MaterialDefinition mat)
+        {
+            mat = null;
+            return !string.IsNullOrWhiteSpace(id) && Items.TryGetValue(id.Trim(), out mat);
+        }
+
+        public static MaterialDefinition GetOrDefault(string id, string fallbackId = Aluminum6061)
+        {
+            MaterialDefinition mat;
+            if (TryGet(id, out mat)) return mat;
+            if (TryGet(fallbackId, out mat)) return mat;
+            return Items[Aluminum6061];
+        }
+    }
+
+    /// <summary>
+    /// Standard mechanical connection port on a part (mounting face, bolt hole, shaft, bore, gear pitch, rail carriage, spring end).
+    /// Coordinates are in SI meters relative to the unrotated part AABB center.
+    /// </summary>
+    [DataContract]
+    public sealed class MechanicalPort
+    {
+        public const string FaceMount = "face_mount";
+        public const string ShaftMale = "shaft_male";
+        public const string BoreFemale = "bore_female";
+        public const string GearMesh = "gear_mesh";
+        public const string RailCarriage = "rail_carriage";
+        public const string SpringEnd = "spring_end";
+        public const string BoltHole = "bolt_hole";
+
+        [DataMember(Name = "name", Order = 1)] public string Name { get; set; }
+        [DataMember(Name = "kind", Order = 2)] public string Kind { get; set; }
+        [DataMember(Name = "offsetMeters", Order = 3)] public double[] OffsetMeters { get; set; }
+        [DataMember(Name = "axis", Order = 4)] public int[] Axis { get; set; }
+        [DataMember(Name = "nominalDiameterMeters", EmitDefaultValue = false, Order = 5)] public double NominalDiameterMeters { get; set; }
+    }
+
+    /// <summary>
+    /// Explicit mechanical constraint between two part instances (or between a part and world).
+    /// Supports fixed, revolute, prismatic, gear, spring_damper, and universal constraints.
+    /// </summary>
+    [DataContract]
+    public sealed class BlockConstraint
+    {
+        public const string Fixed = "fixed";
+        public const string Revolute = "revolute";
+        public const string Prismatic = "prismatic";
+        public const string Gear = "gear";
+        public const string SpringDamper = "spring_damper";
+        public const string Universal = "universal";
+
+        public static readonly string[] ValidKinds = { Fixed, Revolute, Prismatic, Gear, SpringDamper, Universal };
+
+        [DataMember(Name = "id", Order = 1)] public string Id { get; set; }
+        [DataMember(Name = "name", EmitDefaultValue = false, Order = 2)] public string Name { get; set; }
+        [DataMember(Name = "kind", Order = 3)] public string Kind { get; set; }
+        [DataMember(Name = "parentBlockId", Order = 4)] public string ParentBlockId { get; set; }
+        [DataMember(Name = "childBlockId", Order = 5)] public string ChildBlockId { get; set; }
+        [DataMember(Name = "parentPort", EmitDefaultValue = false, Order = 6)] public string ParentPort { get; set; }
+        [DataMember(Name = "childPort", EmitDefaultValue = false, Order = 7)] public string ChildPort { get; set; }
+        [DataMember(Name = "axisX", EmitDefaultValue = false, Order = 8)] public double AxisX { get; set; }
+        [DataMember(Name = "axisY", EmitDefaultValue = false, Order = 9)] public double AxisY { get; set; }
+        [DataMember(Name = "axisZ", EmitDefaultValue = false, Order = 10)] public double AxisZ { get; set; }
+        [DataMember(Name = "hasLimits", EmitDefaultValue = false, Order = 11)] public bool HasLimits { get; set; }
+        [DataMember(Name = "lowerLimit", EmitDefaultValue = false, Order = 12)] public double LowerLimit { get; set; }
+        [DataMember(Name = "upperLimit", EmitDefaultValue = false, Order = 13)] public double UpperLimit { get; set; }
+        [DataMember(Name = "damping", EmitDefaultValue = false, Order = 14)] public double Damping { get; set; }
+        [DataMember(Name = "stiffness", EmitDefaultValue = false, Order = 15)] public double Stiffness { get; set; }
+        [DataMember(Name = "frictionLoss", EmitDefaultValue = false, Order = 16)] public double FrictionLoss { get; set; }
+        [DataMember(Name = "gearRatio", EmitDefaultValue = false, Order = 17)] public double GearRatio { get; set; }
+        [DataMember(Name = "autoGenerated", EmitDefaultValue = false, Order = 18)] public bool AutoGenerated { get; set; }
+
+        public void Validate(Func<string, BlockInstance> findBlock)
+        {
+            Guid g;
+            if (!Guid.TryParse(Id, out g))
+                throw new InvalidDataException("机械约束 ID 无效。");
+            var k = (Kind ?? "").Trim().ToLowerInvariant();
+            if (!ValidKinds.Contains(k))
+                throw new InvalidDataException("不支持的机械约束类型：" + Kind);
+            if (string.IsNullOrWhiteSpace(ParentBlockId) || string.IsNullOrWhiteSpace(ChildBlockId) ||
+                string.Equals(ParentBlockId, ChildBlockId, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("机械约束必须连接两个不同的零件实例。");
+            if (findBlock(ParentBlockId) == null || findBlock(ChildBlockId) == null)
+                throw new InvalidDataException("机械约束引用了不存在的零件实例。");
+            if (!Circuit.Finite(AxisX) || !Circuit.Finite(AxisY) || !Circuit.Finite(AxisZ))
+                throw new InvalidDataException("机械约束轴线向量包含无效数值。");
+            if (HasLimits && (!Circuit.Finite(LowerLimit) || !Circuit.Finite(UpperLimit) || LowerLimit > UpperLimit))
+                throw new InvalidDataException("机械约束上下限无效。");
+            if (!Circuit.Finite(Damping) || Damping < 0 || !Circuit.Finite(Stiffness) || Stiffness < 0 ||
+                !Circuit.Finite(FrictionLoss) || FrictionLoss < 0)
+                throw new InvalidDataException("机械约束阻尼、刚度或摩擦损耗不能为负。");
+        }
+    }
+
+    /// <summary>
+    /// Automatically detected candidate mate between two adjacent/coaxial part ports.
+    /// </summary>
+    [DataContract]
+    public sealed class MateCandidate
+    {
+        [DataMember(Name = "parentBlockId", Order = 1)] public string ParentBlockId { get; set; }
+        [DataMember(Name = "childBlockId", Order = 2)] public string ChildBlockId { get; set; }
+        [DataMember(Name = "parentPort", Order = 3)] public string ParentPort { get; set; }
+        [DataMember(Name = "childPort", Order = 4)] public string ChildPort { get; set; }
+        [DataMember(Name = "suggestedKind", Order = 5)] public string SuggestedKind { get; set; }
+        [DataMember(Name = "axis", Order = 6)] public double[] Axis { get; set; }
+        [DataMember(Name = "alignmentScore", Order = 7)] public double AlignmentScore { get; set; }
+        [DataMember(Name = "reason", Order = 8)] public string Reason { get; set; }
+    }
+
+    /// <summary>
+    /// Principal moments of inertia (kg*m^2) and effective physical properties of a block instance.
+    /// </summary>
+    [DataContract]
+    public sealed class PartPhysicalProperties
+    {
+        [DataMember(Name = "massKg", Order = 1)] public double MassKg { get; set; }
+        [DataMember(Name = "ixx", Order = 2)] public double Ixx { get; set; }
+        [DataMember(Name = "iyy", Order = 3)] public double Iyy { get; set; }
+        [DataMember(Name = "izz", Order = 4)] public double Izz { get; set; }
+        [DataMember(Name = "materialId", Order = 5)] public string MaterialId { get; set; }
+        [DataMember(Name = "friction", Order = 6)] public double Friction { get; set; }
+    }
+
+    /// <summary>
+    /// Computes real SI mass, principal inertia tensors, and effective electrical/mechanical parameters
+    /// taking per-instance parametric overrides and material properties into account.
+    /// </summary>
+    public static class MechanicalPhysicsCalculator
+    {
+        public static double GetParam(BlockInstance inst, string key, double defaultValue)
+        {
+            if (inst == null || inst.Params == null || string.IsNullOrWhiteSpace(key))
+                return defaultValue;
+            double v;
+            if (inst.Params.TryGetValue(key, out v) && Circuit.Finite(v))
+                return v;
+            foreach (var kv in inst.Params)
+            {
+                if (string.Equals(kv.Key, key, StringComparison.OrdinalIgnoreCase) && Circuit.Finite(kv.Value))
+                    return kv.Value;
+            }
+            return defaultValue;
+        }
+
+        public static PartPhysicalProperties ComputeProperties(BlockInstance inst, double gridMeters = BlockAssembly.DefaultGrid)
+        {
+            var def = BlockCatalog.Get(inst.Type);
+            var g = gridMeters > 0 ? gridMeters : BlockAssembly.DefaultGrid;
+            var defaultMat = MaterialCatalog.GetOrDefault(def.DefaultMaterialId);
+            var mat = MaterialCatalog.GetOrDefault(inst.MaterialId, def.DefaultMaterialId);
+
+            var baseMass = def.MassKg;
+            if (!string.IsNullOrWhiteSpace(inst.MaterialId) &&
+                !string.Equals(mat.Id, defaultMat.Id, StringComparison.OrdinalIgnoreCase) &&
+                defaultMat.DensityKgM3 > 0)
+            {
+                baseMass = def.MassKg * (mat.DensityKgM3 / defaultMat.DensityKgM3);
+            }
+            var mass = Math.Max(1e-4, GetParam(inst, "massKg", baseMass));
+            var friction = Math.Max(0.05, GetParam(inst, "friction", mat.Friction));
+
+            var sz = BlockAssembly.EffectiveSize(inst);
+            var lx = Math.Max(0.005, GetParam(inst, "lengthM", sz[0] * g));
+            var ly = Math.Max(0.005, GetParam(inst, "widthM", sz[1] * g));
+            var lz = Math.Max(0.005, GetParam(inst, "heightM", sz[2] * g));
+
+            double ixx, iyy, izz;
+            if (def.Kind == "wheel" || def.Kind == "gear" || def.Kind == "shaft" || def.Kind == "bearing")
+            {
+                var r = Math.Max(0.003, GetParam(inst, "radiusM", def.RadiusMeters > 0 ? def.RadiusMeters : 0.015));
+                var w = Math.Max(0.004, GetParam(inst, "widthM", def.WidthMeters > 0 ? def.WidthMeters : 0.020));
+                var rIn = def.Kind == "bearing" ? r * 0.45 : 0.0;
+                var iAxial = 0.5 * mass * (r * r + rIn * rIn);
+                var iRadial = (1.0 / 12.0) * mass * (3.0 * (r * r + rIn * rIn) + w * w);
+
+                var axis = BlockOrientation.RotateVector(inst.Orient, def.AxisX, def.AxisY, def.AxisZ);
+                if (Math.Abs(axis[0]) == 1) { ixx = iAxial; iyy = iRadial; izz = iRadial; }
+                else if (Math.Abs(axis[1]) == 1) { ixx = iRadial; iyy = iAxial; izz = iRadial; }
+                else { ixx = iRadial; iyy = iRadial; izz = iAxial; }
+            }
+            else if (def.Kind == "caster")
+            {
+                var r = Math.Max(0.005, GetParam(inst, "radiusM", def.RadiusMeters > 0 ? def.RadiusMeters : 0.020));
+                var iSphere = 0.4 * mass * r * r;
+                ixx = iSphere; iyy = iSphere; izz = iSphere;
+            }
+            else
+            {
+                ixx = (1.0 / 12.0) * mass * (ly * ly + lz * lz);
+                iyy = (1.0 / 12.0) * mass * (lx * lx + lz * lz);
+                izz = (1.0 / 12.0) * mass * (lx * lx + ly * ly);
+            }
+
+            return new PartPhysicalProperties
+            {
+                MassKg = mass,
+                Ixx = Math.Max(1e-7, ixx),
+                Iyy = Math.Max(1e-7, iyy),
+                Izz = Math.Max(1e-7, izz),
+                MaterialId = mat.Id,
+                Friction = friction
+            };
+        }
+
+        public static void ResolveBatteryParams(BlockAssembly assembly, out double voltageV, out double internalResistanceOhm)
+        {
+            voltageV = 0.0;
+            internalResistanceOhm = 0.30;
+            if (assembly == null || assembly.Instances == null) return;
+            var bat = assembly.Instances.FirstOrDefault(b => b.Type.StartsWith("battery_", StringComparison.OrdinalIgnoreCase));
+            if (bat == null) return;
+            var is3s = string.Equals(bat.Type, "battery_3s", StringComparison.OrdinalIgnoreCase);
+            var defV = is3s ? 11.1 : 7.4;
+            var defR = is3s ? 0.30 : 0.25;
+            voltageV = Math.Max(0.0, GetParam(bat, "voltageV", defV));
+            internalResistanceOhm = Math.Max(0.01, GetParam(bat, "internalResistanceOhm", defR));
+        }
+
+        public static void ResolveMotorParams(BlockInstance inst, out double ra, out double keMotor, out double ktMotor,
+            out double gearRatio, out double efficiency, out double loadTorqueNm, out double maxTorqueNm)
+        {
+            var type = inst != null ? (inst.Type ?? "") : "";
+            var is775 = string.Equals(type, "wheel_90", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(type, "dc_motor_775", StringComparison.OrdinalIgnoreCase);
+            var defRa = is775 ? 1.8 : 5.2;
+            var defGear = is775 ? 20.0 : 48.0;
+            var defKe = is775 ? 0.012 : 0.008;
+            var defKt = is775 ? 0.012 : 0.008;
+            var defEff = 0.85;
+            var defMaxNm = is775 ? 0.55 : 0.16;
+
+            ra = Math.Max(0.1, GetParam(inst, "armatureResistanceOhm", defRa));
+            gearRatio = Math.Max(1.0, GetParam(inst, "gearRatio", defGear));
+            keMotor = Math.Max(1e-4, GetParam(inst, "ke", defKe));
+            ktMotor = Math.Max(1e-4, GetParam(inst, "kt", defKt));
+            efficiency = Math.Max(0.1, Math.Min(1.0, GetParam(inst, "efficiency", defEff)));
+            loadTorqueNm = Math.Max(0.0, GetParam(inst, "loadTorqueNm", 0.0));
+            maxTorqueNm = Math.Max(0.05, GetParam(inst, "maxTorqueNm", defMaxNm));
+        }
+    }
+
+    /// <summary>
+    /// Detects compatible mechanical interfaces (coaxial shafts/bores, mounting faces, gear meshes, rails)
+    /// and auto-generates explicit BlockConstraint entries.
+    /// </summary>
+    public static class AssemblyMateEngine
+    {
+        public static List<MateCandidate> DetectCandidateMates(BlockAssembly assembly)
+        {
+            var results = new List<MateCandidate>();
+            if (assembly == null || assembly.Instances == null || assembly.Instances.Count < 2)
+                return results;
+
+            var g = assembly.GridMeters > 0 ? assembly.GridMeters : BlockAssembly.DefaultGrid;
+            var list = assembly.Instances;
+            for (var i = 0; i < list.Count; i++)
+            {
+                for (var j = i + 1; j < list.Count; j++)
+                {
+                    var a = list[i];
+                    var b = list[j];
+                    if (!BlockAssembly.Touches(a, b)) continue;
+
+                    var da = BlockCatalog.Get(a.Type);
+                    var db = BlockCatalog.Get(b.Type);
+                    var mate = InferMate(a, da, b, db, g);
+                    if (mate != null) results.Add(mate);
+                }
+            }
+            return results;
+        }
+
+        private static MateCandidate InferMate(BlockInstance a, BlockDefinition da, BlockInstance b, BlockDefinition db, double g)
+        {
+            var axA = BlockOrientation.RotateVector(a.Orient, da.AxisX, da.AxisY, da.AxisZ);
+            var axB = BlockOrientation.RotateVector(b.Orient, db.AxisX, db.AxisY, db.AxisZ);
+
+            // 1. Gear-to-gear mesh
+            if (da.Kind == "gear" && db.Kind == "gear")
+            {
+                var dot = Math.Abs(axA[0] * axB[0] + axA[1] * axB[1] + axA[2] * axB[2]);
+                if (dot > 0.9)
+                {
+                    return new MateCandidate
+                    {
+                        ParentBlockId = a.Id,
+                        ChildBlockId = b.Id,
+                        ParentPort = "gear_teeth",
+                        ChildPort = "gear_teeth",
+                        SuggestedKind = BlockConstraint.Gear,
+                        Axis = new double[] { axA[0], axA[1], axA[2] },
+                        AlignmentScore = 0.98,
+                        Reason = "检测到平行轴直齿轮啮合接口，建议建立齿轮传动约束。"
+                    };
+                }
+            }
+
+            // 2. Coaxial shaft / bearing / motor / independent wheel
+            var aRotary = da.Kind == "wheel" || da.Kind == "bearing" || da.Kind == "shaft" || da.Kind == "motor";
+            var bRotary = db.Kind == "wheel" || db.Kind == "bearing" || db.Kind == "shaft" || db.Kind == "motor";
+            if (aRotary && bRotary)
+            {
+                var dot = Math.Abs(axA[0] * axB[0] + axA[1] * axB[1] + axA[2] * axB[2]);
+                if (dot > 0.9)
+                {
+                    var isRevolute = da.Kind == "bearing" || db.Kind == "bearing" || da.Kind == "wheel" || db.Kind == "wheel";
+                    var parent = (da.Kind == "motor" || da.Kind == "bearing" || da.Kind == "shaft") ? a : b;
+                    var child = parent == a ? b : a;
+                    var axis = parent == a ? axA : axB;
+                    return new MateCandidate
+                    {
+                        ParentBlockId = parent.Id,
+                        ChildBlockId = child.Id,
+                        ParentPort = "shaft_out",
+                        ChildPort = "bore_center",
+                        SuggestedKind = isRevolute ? BlockConstraint.Revolute : BlockConstraint.Fixed,
+                        Axis = new double[] { axis[0], axis[1], axis[2] },
+                        AlignmentScore = 0.99,
+                        Reason = "检测到同轴孔/轴配合，自动对齐旋转轴线。"
+                    };
+                }
+            }
+
+            // 3. Structural <-> Wheel / Bearing / Hinge / Linear / Spring / Rail
+            if (da.IsArticulated ^ db.IsArticulated)
+            {
+                var parent = da.IsArticulated ? b : a;
+                var child = da.IsArticulated ? a : b;
+                var dc = da.IsArticulated ? da : db;
+                var axis = BlockOrientation.RotateVector(child.Orient, dc.AxisX, dc.AxisY, dc.AxisZ);
+                var kind = BlockConstraint.Revolute;
+                if (dc.Kind == "linear" || dc.Kind == "rail") kind = BlockConstraint.Prismatic;
+                else if (dc.Kind == "spring") kind = BlockConstraint.SpringDamper;
+                else if (dc.Kind == "caster") kind = BlockConstraint.Universal;
+                return new MateCandidate
+                {
+                    ParentBlockId = parent.Id,
+                    ChildBlockId = child.Id,
+                    ParentPort = "face_mount",
+                    ChildPort = dc.Kind == "wheel" ? "bore_center" : "mount_base",
+                    SuggestedKind = kind,
+                    Axis = new double[] { axis[0], axis[1], axis[2] },
+                    AlignmentScore = 0.95,
+                    Reason = "检测到结构件与运动副零件贴合，建议建立 " + kind + " 约束。"
+                };
+            }
+
+            // 4. Default structural face mount
+            return new MateCandidate
+            {
+                ParentBlockId = a.Id,
+                ChildBlockId = b.Id,
+                ParentPort = "face_mount",
+                ChildPort = "face_mount",
+                SuggestedKind = BlockConstraint.Fixed,
+                Axis = new double[] { 0, 0, 1 },
+                AlignmentScore = 0.90,
+                Reason = "检测到相邻结构件贴合面，建立固定副。"
+            };
+        }
+
+        public static int AutoGenerateConstraints(BlockAssembly assembly)
+        {
+            if (assembly == null) return 0;
+            if (assembly.Constraints == null) assembly.Constraints = new List<BlockConstraint>();
+            var candidates = DetectCandidateMates(assembly);
+            var added = 0;
+            foreach (var c in candidates)
+            {
+                // Skip structural-to-structural fixed noise unless needed; always record kinematic joints & rotary chains
+                if (c.SuggestedKind == BlockConstraint.Fixed && c.AlignmentScore < 0.95)
+                    continue;
+                var exists = assembly.Constraints.Any(x =>
+                    (string.Equals(x.ParentBlockId, c.ParentBlockId, StringComparison.OrdinalIgnoreCase) &&
+                     string.Equals(x.ChildBlockId, c.ChildBlockId, StringComparison.OrdinalIgnoreCase)) ||
+                    (string.Equals(x.ParentBlockId, c.ChildBlockId, StringComparison.OrdinalIgnoreCase) &&
+                     string.Equals(x.ChildBlockId, c.ParentBlockId, StringComparison.OrdinalIgnoreCase)));
+                if (exists) continue;
+                var childDef = BlockCatalog.Get(assembly.Instances.First(b => b.Id == c.ChildBlockId).Type);
+                var cst = new BlockConstraint
+                {
+                    Id = Guid.NewGuid().ToString("D"),
+                    Name = childDef.Name + " (" + c.SuggestedKind + ")",
+                    Kind = c.SuggestedKind,
+                    ParentBlockId = c.ParentBlockId,
+                    ChildBlockId = c.ChildBlockId,
+                    ParentPort = c.ParentPort,
+                    ChildPort = c.ChildPort,
+                    AxisX = c.Axis != null && c.Axis.Length == 3 ? c.Axis[0] : 0,
+                    AxisY = c.Axis != null && c.Axis.Length == 3 ? c.Axis[1] : 1,
+                    AxisZ = c.Axis != null && c.Axis.Length == 3 ? c.Axis[2] : 0,
+                    Damping = c.SuggestedKind == BlockConstraint.SpringDamper ? 2.5 : 0.015,
+                    Stiffness = c.SuggestedKind == BlockConstraint.SpringDamper ? 180.0 : 0.0,
+                    GearRatio = c.SuggestedKind == BlockConstraint.Gear ? 1.0 : 0.0,
+                    AutoGenerated = true
+                };
+                assembly.Constraints.Add(cst);
+                added++;
+            }
+            return added;
+        }
+    }
+
+    /// <summary>
+    /// Plugin extension contract for external physics engines (e.g., MuJoCo, Bullet, Chrono, ODE).
+    /// </summary>
+    public interface IPhysicsEngine
+    {
+        string Id { get; }
+        string DisplayName { get; }
+        bool IsAvailable { get; }
+        string VersionString { get; }
+        BlockSimulationReport RunCoupledScenario(BlockAssembly assembly, double durationSeconds,
+            double throttle = 1.0, double steer = 0.0, bool powerOn = true, string csvOutputPath = null);
+    }
+
+    /// <summary>
+    /// Plugin extension contract for external mechanical part catalogs and CAD mesh providers.
+    /// </summary>
+    public interface IMechanicalPartProvider
+    {
+        string ProviderId { get; }
+        IEnumerable<BlockDefinition> GetDefinitions();
+    }
+
+    /// <summary>
+    /// Bidirectional electromechanical coupling contract between electrical solver and mechanical physics engine.
+    /// </summary>
+    public interface IElectromechanicalCoupler
+    {
+        string Name { get; }
+        void StepCoupling(BlockAssembly assembly, CompiledMachinePlan plan, double throttle, double steer, bool powerOn,
+            double[] qvel, double[] ctrlOut, out double busVolts, out double totalCurrentAmps,
+            out double totalTorqueNm, out double electricalPowerWatts, out double mechanicalPowerWatts, out double meanWheelRadPerSec);
+    }
+
+    /// <summary>
+    /// Built-in lumped DC bus + back-EMF electromechanical coupler honoring per-instance battery &amp; motor parameters.
+    /// </summary>
+    public sealed class LumpedBusCoupler : IElectromechanicalCoupler
+    {
+        public string Name { get { return "lumped-dc-bus"; } }
+
+        public void StepCoupling(BlockAssembly assembly, CompiledMachinePlan plan, double throttle, double steer, bool powerOn,
+            double[] qvel, double[] ctrlOut, out double busVolts, out double totalCurrentAmps,
+            out double totalTorqueNm, out double electricalPowerWatts, out double mechanicalPowerWatts, out double meanWheelRadPerSec)
+        {
+            busVolts = 0;
+            totalCurrentAmps = 0;
+            totalTorqueNm = 0;
+            electricalPowerWatts = 0;
+            mechanicalPowerWatts = 0;
+            meanWheelRadPerSec = 0;
+
+            var nu = ctrlOut != null ? ctrlOut.Length : 0;
+            for (var i = 0; i < nu; i++) ctrlOut[i] = 0;
+
+            double vBat, rBat;
+            MechanicalPhysicsCalculator.ResolveBatteryParams(assembly, out vBat, out rBat);
+            var hasPowerPath = vBat > 0 && assembly != null && assembly.Wires != null && assembly.Wires.Count > 0;
+            if (!powerOn || !hasPowerPath || nu <= 0 || plan == null || plan.Actuators == null)
+                return;
+
+            var nv = qvel != null ? qvel.Length : 0;
+            var blockMap = assembly.Instances != null
+                ? assembly.Instances.ToDictionary(b => b.Id, StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, BlockInstance>(StringComparer.OrdinalIgnoreCase);
+
+            double num = vBat / rBat;
+            double den = 1.0 / rBat;
+            var count = plan.Actuators.Count;
+            var duties = new double[count];
+            var omegas = new double[count];
+            var ras = new double[count];
+            var kes = new double[count];
+            var kts = new double[count];
+            var loads = new double[count];
+            var maxTrqs = new double[count];
+
+            double omegaSum = 0;
+            int wheelCount = 0;
+
+            for (var idx = 0; idx < count; idx++)
+            {
+                var act = plan.Actuators[idx];
+                if (act.Kind != "wheel" || act.Index < 0 || act.Index >= nu) continue;
+                var u = act.Side == "left" ? throttle - steer * 0.7
+                    : (act.Side == "right" ? throttle + steer * 0.7 : throttle);
+                u = Math.Max(-1.0, Math.Min(1.0, u));
+                var omega = (act.DofIndex >= 0 && act.DofIndex < nv) ? qvel[act.DofIndex] : 0.0;
+
+                BlockInstance motorInst = null;
+                if (!string.IsNullOrEmpty(act.ElectricalBlockId))
+                    blockMap.TryGetValue(act.ElectricalBlockId, out motorInst);
+                if (motorInst == null && !string.IsNullOrEmpty(act.BlockId))
+                    blockMap.TryGetValue(act.BlockId, out motorInst);
+
+                double ra, keM, ktM, gear, eff, loadNm, maxNm;
+                MechanicalPhysicsCalculator.ResolveMotorParams(motorInst, out ra, out keM, out ktM, out gear, out eff, out loadNm, out maxNm);
+
+                // Also add any loadTorqueNm placed on the driven wheel instance itself
+                BlockInstance wheelInst = null;
+                if (!string.IsNullOrEmpty(act.BlockId) && blockMap.TryGetValue(act.BlockId, out wheelInst) && wheelInst != motorInst)
+                    loadNm += Math.Max(0.0, MechanicalPhysicsCalculator.GetParam(wheelInst, "loadTorqueNm", 0.0));
+
+                var keEff = keM * gear;
+                var ktEff = ktM * gear * eff;
+                duties[idx] = u;
+                omegas[idx] = omega;
+                ras[idx] = ra;
+                kes[idx] = keEff;
+                kts[idx] = ktEff;
+                loads[idx] = loadNm;
+                maxTrqs[idx] = Math.Max(act.MaxCtrl, maxNm);
+
+                num += (u * keEff * omega) / ra;
+                den += (u * u) / ra;
+                omegaSum += Math.Abs(omega);
+                wheelCount++;
+            }
+
+            busVolts = den > 1e-9 ? num / den : vBat;
+            double totalI = 0, totalTau = 0, totalPMech = 0;
+
+            for (var idx = 0; idx < count; idx++)
+            {
+                var act = plan.Actuators[idx];
+                if (act.Index < 0 || act.Index >= nu) continue;
+                if (act.Kind == "wheel")
+                {
+                    var u = duties[idx];
+                    var iArm = (u * busVolts - kes[idx] * omegas[idx]) / ras[idx];
+                    totalI += Math.Abs(u * iArm);
+                    var emTorque = kts[idx] * iArm;
+                    var satEmTorque = Math.Max(-maxTrqs[idx], Math.Min(maxTrqs[idx], emTorque));
+                    // External resistive load torque opposes shaft motion AFTER motor torque saturation
+                    var sign = Math.Abs(omegas[idx]) > 1e-3 ? Math.Sign(omegas[idx]) : Math.Sign(satEmTorque);
+                    var netTorque = satEmTorque - sign * loads[idx];
+                    if (Math.Abs(omegas[idx]) <= 1e-3 && Math.Sign(netTorque) != Math.Sign(satEmTorque))
+                        netTorque = 0.0;
+                    ctrlOut[act.Index] = Math.Max(-maxTrqs[idx], Math.Min(maxTrqs[idx], netTorque));
+                    totalTau += Math.Abs(satEmTorque);
+                    totalPMech += Math.Max(0.0, satEmTorque * omegas[idx]);
+                }
+                else if (act.Kind == "hinge")
+                {
+                    ctrlOut[act.Index] = steer * act.MaxCtrl;
+                }
+                else if (act.Kind == "linear")
+                {
+                    ctrlOut[act.Index] = throttle * act.MaxCtrl;
+                }
+            }
+
+            totalCurrentAmps = totalI;
+            totalTorqueNm = totalTau;
+            electricalPowerWatts = busVolts * totalI;
+            mechanicalPowerWatts = totalPMech;
+            meanWheelRadPerSec = wheelCount > 0 ? omegaSum / wheelCount : 0.0;
+        }
+    }
+
+    /// <summary>
+    /// Built-in MuJoCo 4.1.0 physics engine adapter implementing IPhysicsEngine.
+    /// </summary>
+    public sealed class MuJoCoPhysicsEngine : IPhysicsEngine
+    {
+        public string Id { get { return "mujoco-4.1"; } }
+        public string DisplayName { get { return "MuJoCo 4.1.0 刚体物理引擎"; } }
+        public bool IsAvailable { get { return MuJoCoRuntime.Probe().Available; } }
+        public string VersionString { get { return MuJoCoRuntime.Probe().VersionString ?? ""; } }
+
+        public BlockSimulationReport RunCoupledScenario(BlockAssembly assembly, double durationSeconds,
+            double throttle = 1.0, double steer = 0.0, bool powerOn = true, string csvOutputPath = null)
+        {
+            return MuJoCoSession.RunCoupledScenario(assembly, durationSeconds, throttle, steer, powerOn, csvOutputPath);
+        }
+    }
+
+    /// <summary>
+    /// Registry for pluggable physics engines, electromechanical couplers, and external CAD/part providers.
+    /// </summary>
+    public static class MechanicalPluginRegistry
+    {
+        private static readonly Dictionary<string, IPhysicsEngine> Engines = new Dictionary<string, IPhysicsEngine>(StringComparer.OrdinalIgnoreCase);
+        private static readonly Dictionary<string, IElectromechanicalCoupler> Couplers = new Dictionary<string, IElectromechanicalCoupler>(StringComparer.OrdinalIgnoreCase);
+
+        static MechanicalPluginRegistry()
+        {
+            RegisterEngine(new MuJoCoPhysicsEngine());
+            RegisterCoupler(new LumpedBusCoupler());
+        }
+
+        public static void RegisterEngine(IPhysicsEngine engine)
+        {
+            if (engine == null || string.IsNullOrWhiteSpace(engine.Id)) throw new ArgumentException("物理引擎插件无效。");
+            Engines[engine.Id] = engine;
+        }
+
+        public static IPhysicsEngine DefaultEngine
+        {
+            get { return Engines["mujoco-4.1"]; }
+        }
+
+        public static IEnumerable<IPhysicsEngine> AllEngines { get { return Engines.Values; } }
+
+        public static void RegisterCoupler(IElectromechanicalCoupler coupler)
+        {
+            if (coupler == null || string.IsNullOrWhiteSpace(coupler.Name)) throw new ArgumentException("机电耦合器插件无效。");
+            Couplers[coupler.Name] = coupler;
+        }
+
+        public static IElectromechanicalCoupler DefaultCoupler
+        {
+            get { return Couplers["lumped-dc-bus"]; }
+        }
+    }
+}
