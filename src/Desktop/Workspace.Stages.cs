@@ -91,11 +91,28 @@ namespace ElectroForge.Desktop
 
             if (stage == 1)
             {
+                if (project != null)
+                {
+                    if ((project.Blocks == null || project.Blocks.Instances == null || project.Blocks.Instances.Count == 0) &&
+                        project.Parts != null && project.Parts.Count > 0)
+                    {
+                        project.Blocks = BlockCircuitSync.SyncFromProject(Snapshot(false));
+                        modelStale = true;
+                    }
+                    else if (project.Blocks != null && BlockCircuitSync.SyncParametersFromProject(project, project.Blocks))
+                    {
+                        modelStale = true;
+                    }
+                }
                 if (tabs.SelectedTab != modelTab) tabs.SelectedTab = modelTab;
                 else Refresh3D();
                 if (modelView != null) modelView.OpenForge3D(SafeSnapshot(), true);
             }
-            else if (stage == 0 && tabs.SelectedIndex != 0) tabs.SelectedIndex = 0;
+            else if (stage == 0)
+            {
+                if (tabs.SelectedIndex != 0) tabs.SelectedIndex = 0;
+                view.FitAll();
+            }
 
             header.ActiveStage = stage;
             header.PhysicsRunning = modelView != null && modelView.IsForgeRunMode;

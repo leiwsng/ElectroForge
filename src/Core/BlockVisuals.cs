@@ -245,6 +245,39 @@ namespace ElectroForge.Core
                 prims.Add(Box("rail_bar", "static", 0, 0, -lz * 0.22, lx * 0.96, ly * 0.48, lz * 0.36, "0.62 0.66 0.72 1", "brushed_metal"));
                 prims.Add(Box("rail_carriage", "rod", 0, 0, lz * 0.18, lx * 0.30, ly * 0.88, lz * 0.44, "0.18 0.46 0.72 1", "anodized_alu"));
             }
+            else if (t == "bench_resistor")
+            {
+                prims.Add(Box("pcb_base", "static", 0, 0, -lz * 0.34, lx * 0.94, ly * 0.86, 0.003, "0.12 0.46 0.30 1", "pcb_board"));
+                prims.Add(Cyl("resistor_body", "static", 0, 0, 0.001, 0.0048, lx * 0.62, 1, 0, 0, "0.82 0.68 0.46 1", "ceramic"));
+                prims.Add(Cyl("band_1", "static", -lx * 0.14, 0, 0.001, 0.0051, 0.0022, 1, 0, 0, "0.56 0.24 0.12 1", "paint_accent"));
+                prims.Add(Cyl("band_2", "static", 0, 0, 0.001, 0.0051, 0.0022, 1, 0, 0, "0.12 0.12 0.14 1", "paint_accent"));
+                prims.Add(Cyl("band_3", "static", lx * 0.14, 0, 0.001, 0.0051, 0.0022, 1, 0, 0, "0.88 0.20 0.18 1", "paint_accent"));
+            }
+            else if (t == "bench_capacitor")
+            {
+                prims.Add(Box("pcb_base", "static", 0, 0, -lz * 0.34, lx * 0.90, ly * 0.90, 0.003, "0.12 0.46 0.30 1", "pcb_board"));
+                prims.Add(Cyl("cap_can", "static", 0, 0, 0.001, 0.0068, lz * 0.72, 0, 0, 1, "0.14 0.44 0.78 1", "anodized_alu"));
+                prims.Add(Cyl("cap_top", "static", 0, 0, lz * 0.38, 0.0064, 0.0012, 0, 0, 1, "0.84 0.88 0.92 1", "brushed_metal"));
+            }
+            else if (t == "bench_inductor")
+            {
+                prims.Add(Box("pcb_base", "static", 0, 0, -lz * 0.34, lx * 0.90, ly * 0.90, 0.003, "0.12 0.46 0.30 1", "pcb_board"));
+                prims.Add(Cyl("ferrite_core", "static", 0, 0, 0.001, 0.0042, lz * 0.68, 0, 0, 1, "0.24 0.26 0.30 1", "slot_dark"));
+                prims.Add(Cyl("copper_coil", "static", 0, 0, 0.001, 0.0072, lz * 0.46, 0, 0, 1, "0.80 0.46 0.20 1", "brass"));
+            }
+            else if (t == "bench_diode")
+            {
+                prims.Add(Box("pcb_base", "static", 0, 0, -lz * 0.34, lx * 0.90, ly * 0.90, 0.003, "0.12 0.46 0.30 1", "pcb_board"));
+                prims.Add(Cyl("diode_body", "static", 0, 0, 0.001, 0.0055, lz * 0.56, 0, 0, 1, "0.90 0.22 0.18 1", "paint_accent"));
+                prims.Add(Cyl("cathode_ring", "static", 0, 0, lz * 0.22, 0.0057, 0.0022, 0, 0, 1, "0.88 0.90 0.94 1", "brushed_metal"));
+            }
+            else if (t == "bench_source")
+            {
+                prims.Add(Box("psu_case", "static", 0, 0, 0, lx * 0.94, ly * 0.92, lz * 0.88, "0.16 0.36 0.68 1", "anodized_alu"));
+                prims.Add(Box("psu_screen", "static", 0, 0, lz * 0.45, lx * 0.62, ly * 0.44, 0.0015, "0.08 0.14 0.20 1", "slot_dark"));
+                prims.Add(Cyl("terminal_pos", "static", lx * 0.32, ly * 0.30, lz * 0.48, 0.003, 0.004, 0, 0, 1, "0.90 0.20 0.18 1", "paint_accent"));
+                prims.Add(Cyl("terminal_neg", "static", -lx * 0.32, ly * 0.30, lz * 0.48, 0.003, 0.004, 0, 0, 1, "0.14 0.16 0.20 1", "rubber"));
+            }
             else if (def.Kind == "electrical")
             {
                 // driver_tb6612, mcu_board, sensor_imu

@@ -263,6 +263,7 @@ namespace ElectroForge.Desktop
         private int currentOrient = 0;
         private int snapOffsetNudge = 0;
         private bool mirrorY = false;
+        private bool placeMode = false;
         private bool deleteMode = false;
         private bool ghostValid = false;
         private string ghostReason = "";
@@ -349,7 +350,7 @@ namespace ElectroForge.Desktop
             var yawBtn = Workspace.Button("水平转 (R)", "rotate", delegate { RotateYaw(); });
             var pitchBtn = Workspace.Button("俯仰转 (F)", "rotate", delegate { RotatePitch(); });
             mirrorBtn = Workspace.Button("镜像: 关 (M)", "cube", delegate { ToggleMirror(); });
-            modeBtn = Workspace.Button("模式: 放置", "plus", delegate { ToggleDeleteMode(); });
+            modeBtn = Workspace.Button("模式: 选择", "plus", delegate { CycleEditMode(); });
             wireBtn = Workspace.Button("手动接线 (W)", "wire", delegate { ToggleWireMode(); });
             autoWireBtn = Workspace.Button("智能接线", "bolt", delegate { RunAutoWire(); }, false, ButtonKind.Tinted);
             undoBtn = Workspace.Button("撤销", "undo", delegate { Undo(); });
@@ -724,7 +725,11 @@ namespace ElectroForge.Desktop
                     else ToggleWireMode();
                     return true;
                 }
-                if (deleteMode) { ToggleDeleteMode(); return true; }
+                if (deleteMode || placeMode)
+                {
+                    ExitToSelectMode();
+                    return true;
+                }
                 return false;
             }
             if (keyData == Keys.Delete || keyData == Keys.X) { ToggleDeleteMode(); return true; }
@@ -828,6 +833,12 @@ namespace ElectroForge.Desktop
                 return;
             }
 
+            if (!placeMode)
+            {
+                ClearGhost();
+                return;
+            }
+
             int tx, ty, tz;
             SnapFaceHighlight snapFace;
             if (TryComputeSnapCell(pos, out tx, out ty, out tz, out snapFace))
@@ -871,7 +882,7 @@ namespace ElectroForge.Desktop
 
             if (btn == MouseButton.Right)
             {
-                // Right-click tap on a block opens context menu (or cancels wire start if in wire mode)
+                // Right-click tap on a block opens context menu (or cancels wire/place mode on empty space)
                 if (wireMode && wireStartBlockId != null)
                 {
                     ClearWirePreview();
@@ -883,6 +894,10 @@ namespace ElectroForge.Desktop
                 if (TryHitBlock(pos, out ctxHit, out ctxPt))
                 {
                     ShowBlockContextMenu(ctxHit);
+                }
+                else if (placeMode || deleteMode)
+                {
+                    ExitToSelectMode();
                 }
                 return;
             }
@@ -920,7 +935,7 @@ namespace ElectroForge.Desktop
 
         private void RefreshHoverPreviewAtCurrentMouse()
         {
-            if (runMode || wireMode || deleteMode) return;
+            if (runMode || wireMode || deleteMode || !placeMode) { ClearGhost(); return; }
             var pos = Mouse.GetPosition(viewport.Viewport);
             if (pos.X < 0 || pos.Y < 0 || pos.X > viewport.ActualWidth || pos.Y > viewport.ActualHeight) return;
             RefreshHoverPreviewAtPoint(pos);
@@ -928,6 +943,7 @@ namespace ElectroForge.Desktop
 
         private void RefreshHoverPreviewAtPoint(Point pos)
         {
+            if (!placeMode) { ClearGhost(); return; }
             int tx, ty, tz;
             SnapFaceHighlight snapFace;
             if (TryComputeSnapCell(pos, out tx, out ty, out tz, out snapFace))
@@ -966,6 +982,20 @@ namespace ElectroForge.Desktop
                     assembly.Remove(hitBlock.Id);
                     CommitAndRefresh(false);
                     statusLabel.Text = "已删除积木：" + BlockCatalog.Get(hitBlock.Type).Name;
+                }
+                return;
+            }
+
+            if (!placeMode)
+            {
+                // Select / Inspect mode: clicking a block selects it in the Part Tree & Property Inspector
+                BlockInstance selHit;
+                Point3D selPt;
+                if (TryHitBlock(pos, out selHit, out selPt))
+                {
+                    SelectBlockInInspector(selHit);
+                    statusLabel.Text = "已选中零件：" + (string.IsNullOrWhiteSpace(selHit.Label) ? BlockCatalog.Get(selHit.Type).Name : selHit.Label) +
+                        " · 可在右侧属性面板改参数，或点击底部零件栏进入放置模式";
                 }
                 return;
             }
@@ -1534,7 +1564,8 @@ namespace ElectroForge.Desktop
                         var b = assembly.Instances[i];
                         var def = BlockCatalog.Get(b.Type);
                         var props = MechanicalPhysicsCalculator.ComputeProperties(b, assembly.GridMeters);
-                        var title = "#" + (i + 1) + " " + (string.IsNullOrWhiteSpace(b.Label) ? def.Name : b.Label) +
+                        var desTag = string.IsNullOrWhiteSpace(b.Designator) ? "" : ("[" + b.Designator + "] ");
+                        var title = "#" + (i + 1) + " " + desTag + (string.IsNullOrWhiteSpace(b.Label) ? def.Name : b.Label) +
                             " (" + props.MassKg.ToString("0.###", CultureInfo.InvariantCulture) + " kg)";
                         partsRoot.Nodes.Add(new TreeNode(title) { Tag = b });
                     }
@@ -1652,6 +1683,10 @@ namespace ElectroForge.Desktop
             var prevEnv = assembly != null ? assembly.Environment : null;
             assembly = next;
             if (prevEnv != null) assembly.Environment = prevEnv;
+            placeMode = false;
+            deleteMode = false;
+            ClearGhost();
+            UpdateModeButtonText();
             electricalSynced = false;
             lastRecordedFrames = 0;
             wireCurrents.Clear();
@@ -1902,7 +1937,7 @@ namespace ElectroForge.Desktop
                 quickIdx++;
                 var label = prefix + d.Name + " [" + d.SizeX + "×" + d.SizeY + "×" + d.SizeZ + " · " + massLabel + "]";
                 var btn = Workspace.Button(label, null, delegate { SelectBlockType(d.Type); },
-                    string.Equals(selectedType, d.Type, StringComparison.OrdinalIgnoreCase));
+                    placeMode && string.Equals(selectedType, d.Type, StringComparison.OrdinalIgnoreCase));
                 btn.Margin = new Padding(2, 2, 4, 4);
                 paletteButtons[d.Type] = btn;
                 palette.Controls.Add(btn);
@@ -1912,14 +1947,77 @@ namespace ElectroForge.Desktop
 
         private void SelectBlockType(string type)
         {
+            if (placeMode && string.Equals(selectedType, type, StringComparison.OrdinalIgnoreCase))
+            {
+                ExitToSelectMode();
+                return;
+            }
             selectedType = type;
             snapOffsetNudge = 0;
             deleteMode = false;
+            placeMode = true;
             if (wireMode) ToggleWireMode();
-            modeBtn.Text = "模式: 放置";
+            UpdateModeButtonText();
             BuildPalette();
             UpdatePartInfo();
             RefreshHoverPreviewAtCurrentMouse();
+            statusLabel.Text = "放置模式：" + BlockCatalog.Get(type).Name + " · 悬停在已有积木面上左键放置，按 Esc 或右键空白处放下";
+        }
+
+        private void ExitToSelectMode()
+        {
+            placeMode = false;
+            deleteMode = false;
+            ClearGhost();
+            UpdateModeButtonText();
+            BuildPalette();
+            statusLabel.Text = "选择/浏览模式 · 左键点选零件查看属性，点击底部零件栏开始放置";
+        }
+
+        private void CycleEditMode()
+        {
+            if (wireMode) ToggleWireMode();
+            if (!placeMode && !deleteMode)
+            {
+                placeMode = true;
+                deleteMode = false;
+                UpdateModeButtonText();
+                RefreshHoverPreviewAtCurrentMouse();
+                statusLabel.Text = "放置模式：" + BlockCatalog.Get(selectedType).Name + " · 悬停在已有积木面上左键放置（Esc 或右键空白处放下）";
+            }
+            else if (placeMode)
+            {
+                ToggleDeleteMode();
+            }
+            else
+            {
+                ExitToSelectMode();
+            }
+        }
+
+        private void UpdateModeButtonText()
+        {
+            if (modeBtn == null) return;
+            modeBtn.Text = deleteMode ? "模式: 删除" : (placeMode ? "模式: 放置 (Esc放下)" : "模式: 选择");
+        }
+
+        private void SelectBlockInInspector(BlockInstance target)
+        {
+            if (target == null) return;
+            selectedInspectorBlockId = target.Id;
+            if (assemblyTree.Nodes.Count > 0)
+            {
+                foreach (TreeNode n in assemblyTree.Nodes[0].Nodes)
+                {
+                    var b = n.Tag as BlockInstance;
+                    if (b != null && string.Equals(b.Id, target.Id, StringComparison.OrdinalIgnoreCase))
+                    {
+                        assemblyTree.SelectedNode = n;
+                        return;
+                    }
+                }
+            }
+            OnAssemblyTreeSelected();
         }
 
         private void UpdatePartInfo()
@@ -2028,15 +2126,16 @@ namespace ElectroForge.Desktop
             deleteMode = !deleteMode;
             if (deleteMode)
             {
+                placeMode = false;
                 if (wireMode) ToggleWireMode();
                 ClearGhost();
-                statusLabel.Text = "删除模式：左键点击任意积木即可移除（按 Esc 或再次点击退出；平时也可右键积木删除）";
+                statusLabel.Text = "删除模式：左键点击任意积木即可移除（按 Esc 或右键空白处退出）";
             }
             else
             {
-                statusLabel.Text = "已恢复放置模式 · 左键贴面放置积木";
+                statusLabel.Text = "选择/浏览模式 · 点击底部零件栏可重新进入放置模式";
             }
-            modeBtn.Text = deleteMode ? "模式: 删除" : "模式: 放置";
+            UpdateModeButtonText();
         }
 
         private void ToggleWireMode()
@@ -3172,14 +3271,13 @@ namespace ElectroForge.Desktop
                 return true;
             }
 
-            // Continuous ground-plane raycast (even when blocks already exist, so preview never vanishes off a narrow beam!)
+            // Only project onto empty ground plane when the scene has no blocks yet (avoids a floating red ghost chasing the cursor!)
+            if (assembly.Instances.Count > 0) return false;
+
             var ray = Viewport3DHelper.Point2DtoRay3D(viewport.Viewport, mousePos);
             if (ray != null && Math.Abs(ray.Direction.Z) > 1e-5)
             {
-                var planeZ = assembly.Instances.Count == 0
-                    ? 0.0
-                    : assembly.Instances.Min(b => b.Z) * g;
-                var t = (planeZ - ray.Origin.Z) / ray.Direction.Z;
+                var t = (0.0 - ray.Origin.Z) / ray.Direction.Z;
                 if (t > 0 && t < 15.0)
                 {
                     var p = ray.Origin + ray.Direction * t;
@@ -3187,7 +3285,7 @@ namespace ElectroForge.Desktop
                     {
                         tx = (int)Math.Floor(p.X / g) - newSz[0] / 2;
                         ty = (int)Math.Floor(p.Y / g) - newSz[1] / 2;
-                        tz = (assembly.Instances.Count == 0 ? 0 : assembly.Instances.Min(b => b.Z)) + snapOffsetNudge;
+                        tz = snapOffsetNudge;
                         return true;
                     }
                 }

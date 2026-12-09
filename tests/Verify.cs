@@ -1429,6 +1429,40 @@ internal static class Verify
             if (!modElec.Solved || modElec.SuppliedWatts <= 1.0)
                 throw new Exception("Modular car 3D->2D ngspice DC solve failed: " + modElec.Error);
 
+            // Verify 2D<->3D bidirectional correspondence (visible wires, GND, designator tags, 2D->3D voltage sync)
+            var syncProj = Project.Create("2D-3D Sync Check");
+            var syncAsm = BlockAssembly.DemoModularCar();
+            int syncNets;
+            BlockCircuitSync.SyncToProject(syncAsm, syncProj, out syncNets);
+            if (syncProj.Wires == null || syncProj.Wires.Count == 0 || syncProj.Grounds == null || syncProj.Grounds.Count == 0)
+                throw new Exception("3D->2D sync must generate visible 2D schematic wires and a GND symbol.");
+            var syncedBat = syncAsm.Instances.First(b => b.Type.StartsWith("battery_", StringComparison.OrdinalIgnoreCase));
+            if (string.IsNullOrEmpty(syncedBat.Designator))
+                throw new Exception("3D->2D sync must tag 3D blocks with their 2D schematic designators.");
+            var vPart2d = syncProj.Parts.First(p => string.Equals(p.Designator, syncedBat.Designator, StringComparison.OrdinalIgnoreCase));
+            vPart2d.Value = 7.5;
+            if (!BlockCircuitSync.SyncParametersFromProject(syncProj, syncAsm))
+                throw new Exception("2D->3D SyncParametersFromProject must propagate edited battery voltage.");
+            double syncedV, syncedR;
+            MechanicalPhysicsCalculator.ResolveBatteryParams(syncAsm, out syncedV, out syncedR);
+            if (Math.Abs(syncedV - 7.5) > 1e-6)
+                throw new Exception("3D battery voltage failed to match edited 2D V1=7.5V, got " + syncedV);
+
+            // Verify 2D->3D automatic bench synthesis for ANY 2D circuit (e.g., 5V divider -> 3D bench -> ngspice round-trip)
+            var div2d = Project.Create("5 V 电阻分压");
+            div2d.Add(Circuit.Voltage, "vin", "0", 5.0);
+            div2d.Add(Circuit.Resistor, "vin", "out", 1000.0);
+            div2d.Add(Circuit.Resistor, "out", "0", 1000.0);
+            var div3d = BlockCircuitSync.SyncFromProject(div2d);
+            if (div3d.Instances.Count(b => b.Designator == "V1") != 1 ||
+                div3d.Instances.Count(b => b.Designator == "R1") != 1 ||
+                div3d.Instances.Count(b => b.Designator == "R2") != 1 ||
+                div3d.Wires.Count < 3)
+                throw new Exception("2D->3D SyncFromProject must create matching V1/R1/R2 3D blocks and 3D wires for 5V divider.");
+            var div3dElec = BlockCircuitSync.SolveElectrical(div3d, new SpiceSolver(SpiceSolver.Find()));
+            if (!div3dElec.Solved || Math.Abs(div3dElec.SuppliedWatts - 0.0125) > 1e-4)
+                throw new Exception("Synthesized 3D 5V divider must solve to exact 0.0125 W in ngspice, got " + div3dElec.SuppliedWatts);
+
             // 1. Power-off car stays stationary
             var modOff = MuJoCoSession.RunCoupledScenario(modCar, 0.5, 1.0, 0.0, false);
             if (Math.Abs(modOff.FinalX) > 0.02 || modOff.PeakCurrentAmps > 1e-6 || modOff.PeakTorqueNm > 1e-6)

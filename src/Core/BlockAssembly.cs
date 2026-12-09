@@ -1293,6 +1293,7 @@ namespace ElectroForge.Core
         [DataMember(Name = "label", EmitDefaultValue = false, Order = 7)] public string Label { get; set; }
         [DataMember(Name = "materialId", EmitDefaultValue = false, Order = 8)] public string MaterialId { get; set; }
         [DataMember(Name = "params", EmitDefaultValue = false, Order = 9)] public Dictionary<string, double> Params { get; set; }
+        [DataMember(Name = "designator", EmitDefaultValue = false, Order = 10)] public string Designator { get; set; }
     }
 
     [DataContract]
@@ -1717,7 +1718,12 @@ namespace ElectroForge.Core
             new BlockDefinition { Type = "switch_toggle", Name = "拨动主开关", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 1, SizeY = 1, SizeZ = 1, MassKg = 0.008, Terminals = new[] { "IN", "OUT" }, Rgba = "0.86 0.24 0.20 1" },
             new BlockDefinition { Type = "driver_tb6612", Name = "TB6612 双路驱动板", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 2, SizeY = 2, SizeZ = 1, MassKg = 0.012, Terminals = new[] { "VM", "GND", "A1", "A2", "B1", "B2" }, Rgba = "0.12 0.50 0.32 1" },
             new BlockDefinition { Type = "mcu_board", Name = "嵌入式控制板", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 3, SizeY = 2, SizeZ = 1, MassKg = 0.025, Terminals = new[] { "5V", "GND", "PWM1", "PWM2" }, Rgba = "0.10 0.42 0.36 1" },
-            new BlockDefinition { Type = "sensor_imu", Name = "6轴姿态传感器 IMU", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 1, SizeY = 1, SizeZ = 1, MassKg = 0.004, Terminals = new[] { "VCC", "GND" }, Rgba = "0.52 0.28 0.72 1" }
+            new BlockDefinition { Type = "sensor_imu", Name = "6轴姿态传感器 IMU", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 1, SizeY = 1, SizeZ = 1, MassKg = 0.004, Terminals = new[] { "VCC", "GND" }, Rgba = "0.52 0.28 0.72 1" },
+            new BlockDefinition { Type = "bench_source", Name = "台式直流/交流电源模块", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 2, SizeY = 2, SizeZ = 1, MassKg = 0.090, Terminals = new[] { "+", "-" }, Rgba = "0.18 0.44 0.78 1" },
+            new BlockDefinition { Type = "bench_resistor", Name = "实验电阻模块", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 2, SizeY = 1, SizeZ = 1, MassKg = 0.010, Terminals = new[] { "1", "2" }, Rgba = "0.78 0.64 0.42 1" },
+            new BlockDefinition { Type = "bench_capacitor", Name = "实验电容模块", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.Aluminum6061, SizeX = 1, SizeY = 1, SizeZ = 1, MassKg = 0.008, Terminals = new[] { "+", "-" }, Rgba = "0.16 0.52 0.80 1" },
+            new BlockDefinition { Type = "bench_inductor", Name = "实验电感线圈模块", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.BrassH62, SizeX = 1, SizeY = 1, SizeZ = 1, MassKg = 0.014, Terminals = new[] { "1", "2" }, Rgba = "0.76 0.46 0.20 1" },
+            new BlockDefinition { Type = "bench_diode", Name = "二极管 / LED 模块", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 1, SizeY = 1, SizeZ = 1, MassKg = 0.006, Terminals = new[] { "A", "K" }, Rgba = "0.86 0.28 0.22 1" }
         }.ToDictionary(d => d.Type, StringComparer.OrdinalIgnoreCase);
 
         public static void RegisterCustom(BlockDefinition definition)

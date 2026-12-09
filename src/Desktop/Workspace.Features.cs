@@ -414,6 +414,22 @@ namespace ElectroForge.Desktop
                     modelView.BlocksChanged += blocks =>
                     {
                         project.Blocks = blocks;
+                        if (blocks != null && blocks.Instances != null && blocks.Wires != null && blocks.Wires.Count > 0)
+                        {
+                            try
+                            {
+                                int nets;
+                                var next = Snapshot(false);
+                                next.Blocks = blocks;
+                                BlockCircuitSync.SyncToProject(blocks, next, out nets);
+                                if (next.Parts.Count > 0)
+                                {
+                                    ApplySchematic(next);
+                                    return;
+                                }
+                            }
+                            catch { }
+                        }
                         Changed();
                     };
                     modelView.SyncSchematicRequested += blocks =>
