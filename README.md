@@ -107,4 +107,4 @@ npm.cmd --prefix mcp test
 node tests/mock-model.mjs
 ```
 
-更多资料见 [架构与格式](docs/ARCHITECTURE.md)、[上游调查](docs/UPSTREAM_RESEARCH.md)、[首版范围与路线图](docs/ROADMAP.md) 和 [第三方许可](THIRD_PARTY_NOTICES.md)。
+更多资料见 [架构与格式](docs/ARCHITECTURE.md)、[上游调查](docs/UPSTREAM_RESEARCH.md)、[路线图](ROADMAP.md) 和 [第三方许可](THIRD_PARTY_NOTICES.md)。
