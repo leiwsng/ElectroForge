@@ -5,7 +5,7 @@
 把 ElectroForge 做成**像 Steam《围城》（Besiege）一样用积木搭三维电子机械**的专业工具，并与 AI 深度融合。
 **不是游戏**：没有关卡和分数；使用 SI 单位、真实型号零件、真实物理与电路求解，输出 BOM 和工程报告。
 
-完整方案（已获用户批准）：`C:\Users\何磊\.gemini\antigravity\brain\563f61fb-6ef0-4682-a244-6b4b6e8ba966\forge3d_plan.md`
+完整方案（已获用户批准）：见仓库内 `ROADMAP.md` 与 `docs/FORGE3D_PHASE4_PLAN.zh-CN.md`。
 
 ## 2. 已定决策
 
