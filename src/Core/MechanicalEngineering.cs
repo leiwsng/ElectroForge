@@ -502,72 +502,115 @@ namespace ElectroForge.Core
 
             var nu = ctrlOut != null ? ctrlOut.Length : 0;
             for (var i = 0; i < nu; i++) ctrlOut[i] = 0;
+            if (nu <= 0 || plan == null || plan.Actuators == null || assembly == null) return;
 
-            double vBat, rBat;
-            MechanicalPhysicsCalculator.ResolveBatteryParams(assembly, out vBat, out rBat);
-            var hasPowerPath = vBat > 0 && assembly != null && assembly.Wires != null && assembly.Wires.Count > 0;
-            if (!powerOn || !hasPowerPath || nu <= 0 || plan == null || plan.Actuators == null)
-                return;
+            // Topology is cached on the plan and only rebuilt when wires, parts, params or power state change.
+            var topo = plan.GetOrUpdateTopology(assembly, powerOn);
+            var prm = plan.GetOrUpdateActuatorParams(assembly, topo.TopologyStamp);
 
             var nv = qvel != null ? qvel.Length : 0;
-            var blockMap = assembly.Instances != null
-                ? assembly.Instances.ToDictionary(b => b.Id, StringComparer.OrdinalIgnoreCase)
-                : new Dictionary<string, BlockInstance>(StringComparer.OrdinalIgnoreCase);
-
-            double num = vBat / rBat;
-            double den = 1.0 / rBat;
             var count = plan.Actuators.Count;
             var duties = new double[count];
             var omegas = new double[count];
-            var ras = new double[count];
-            var kes = new double[count];
-            var kts = new double[count];
-            var loads = new double[count];
-            var maxTrqs = new double[count];
+
+            // Per independent supply domain: Norton accumulation for the shared bus voltage.
+            var domNum = new Dictionary<int, double>();
+            var domDen = new Dictionary<int, double>();
+            foreach (var d in topo.Domains)
+            {
+                if (d.Status != PowerConnectionStatus.Closed) continue;
+                domNum[d.DomainId] = d.OpenCircuitVoltageV / d.InternalResistanceOhm;
+                domDen[d.DomainId] = 1.0 / d.InternalResistanceOhm + d.ShuntConductanceSiemens;
+            }
 
             double omegaSum = 0;
             int wheelCount = 0;
-
             for (var idx = 0; idx < count; idx++)
             {
                 var act = plan.Actuators[idx];
                 if (act.Kind != "wheel" || act.Index < 0 || act.Index >= nu) continue;
-                var u = act.Demand(throttle, steer);
                 var omega = (act.DofIndex >= 0 && act.DofIndex < nv) ? qvel[act.DofIndex] : 0.0;
-
-                BlockInstance motorInst = null;
-                if (!string.IsNullOrEmpty(act.ElectricalBlockId))
-                    blockMap.TryGetValue(act.ElectricalBlockId, out motorInst);
-                if (motorInst == null && !string.IsNullOrEmpty(act.BlockId))
-                    blockMap.TryGetValue(act.BlockId, out motorInst);
-
-                double ra, keM, ktM, gear, eff, loadNm, maxNm;
-                MechanicalPhysicsCalculator.ResolveMotorParams(motorInst, out ra, out keM, out ktM, out gear, out eff, out loadNm, out maxNm);
-
-                // Also add any loadTorqueNm placed on the driven wheel instance itself
-                BlockInstance wheelInst = null;
-                if (!string.IsNullOrEmpty(act.BlockId) && blockMap.TryGetValue(act.BlockId, out wheelInst) && wheelInst != motorInst)
-                    loadNm += Math.Max(0.0, MechanicalPhysicsCalculator.GetParam(wheelInst, "loadTorqueNm", 0.0));
-
-                var keEff = keM * gear;
-                var ktEff = ktM * gear * eff;
-                duties[idx] = u;
                 omegas[idx] = omega;
-                ras[idx] = ra;
-                kes[idx] = keEff;
-                kts[idx] = ktEff;
-                loads[idx] = loadNm;
-                maxTrqs[idx] = Math.Max(act.MaxCtrl, maxNm);
-
-                num += (u * keEff * omega) / ra;
-                den += (u * u) / ra;
                 omegaSum += Math.Abs(omega);
                 wheelCount++;
+                if (act.PowerStatus != PowerConnectionStatus.Closed || !domNum.ContainsKey(act.PowerDomainId)) continue;
+                var u = act.Demand(throttle, steer) * act.PowerPolarity;
+                duties[idx] = u;
+                var p = prm[idx];
+                domNum[act.PowerDomainId] += (u * p.KeEff * omega) / p.Ra;
+                domDen[act.PowerDomainId] += (u * u) / p.Ra;
             }
 
-            busVolts = den > 1e-9 ? num / den : vBat;
-            double totalI = 0, totalTau = 0, totalPMech = 0;
+            var domV = new Dictionary<int, double>();
+            foreach (var d in topo.Domains)
+            {
+                if (!domNum.ContainsKey(d.DomainId)) continue;
+                var v = domDen[d.DomainId] > 1e-12 ? domNum[d.DomainId] / domDen[d.DomainId] : d.OpenCircuitVoltageV;
+                domV[d.DomainId] = v;
+                if (v > busVolts) busVolts = v;
+            }
 
+            double totalI = 0, totalTau = 0, totalPMech = 0;
+            for (var idx = 0; idx < count; idx++)
+            {
+                var act = plan.Actuators[idx];
+                if (act.Index < 0 || act.Index >= nu) continue;
+                if (act.Kind == "wheel")
+                {
+                    var p = prm[idx];
+                    double iArm = 0;
+                    double vb;
+                    if (act.PowerStatus == PowerConnectionStatus.Closed && domV.TryGetValue(act.PowerDomainId, out vb))
+                    {
+                        iArm = (duties[idx] * vb - p.KeEff * omegas[idx]) / p.Ra;
+                        totalI += Math.Abs(duties[idx] * iArm);
+                    }
+                    else if (act.PowerStatus == PowerConnectionStatus.ClosedBrake)
+                    {
+                        // Shorted / resistive braking loop: back-EMF drives current that opposes motion. No supply power.
+                        var branch = topo.GetBranch(act.ElectricalBlockId ?? act.BlockId);
+                        var rb = branch != null && Circuit.Finite(branch.BrakeLoopResistanceOhm) ? branch.BrakeLoopResistanceOhm : 0.0;
+                        iArm = -p.KeEff * omegas[idx] / (p.Ra + rb);
+                    }
+                    // Open / Conflict / Unsupported: no electromagnetic torque; inertia, gravity, friction remain.
+                    var emTorque = p.KtEff * iArm;
+                    var maxT = p.MaxTrq;
+                    var satEmTorque = Math.Max(-maxT, Math.Min(maxT, emTorque));
+                    var sign = Math.Abs(omegas[idx]) > 1e-3 ? Math.Sign(omegas[idx]) : Math.Sign(satEmTorque);
+                    var netTorque = satEmTorque - sign * p.LoadNm;
+                    if (Math.Abs(omegas[idx]) <= 1e-3 && Math.Sign(netTorque) != Math.Sign(satEmTorque))
+                        netTorque = 0.0;
+                    ctrlOut[act.Index] = Math.Max(-maxT, Math.Min(maxT, netTorque));
+                    if (act.PowerStatus == PowerConnectionStatus.Closed)
+                    {
+                        totalTau += Math.Abs(satEmTorque);
+                        totalPMech += Math.Max(0.0, satEmTorque * omegas[idx]);
+                    }
+                }
+                else if (act.Kind == "hinge" || act.Kind == "linear")
+                {
+                    if (act.PowerStatus == PowerConnectionStatus.Closed)
+                        ctrlOut[act.Index] = act.Demand(throttle, steer) * act.MaxCtrl * (act.PowerPolarity == 0 ? 1 : act.PowerPolarity);
+                }
+            }
+
+            totalCurrentAmps = totalI;
+            totalTorqueNm = totalTau;
+            electricalPowerWatts = busVolts * totalI;
+            mechanicalPowerWatts = totalPMech;
+            meanWheelRadPerSec = wheelCount > 0 ? omegaSum / wheelCount : 0.0;
+        }
+    }
+
+    internal static class LegacyCouplerTail
+    {
+        private static void Unused(CompiledMachinePlan plan, double[] ctrlOut, int nu, double[] duties, double busVolts, double[] kes,
+            double[] omegas, double[] ras, double[] kts, double[] maxTrqs, double[] loads, double throttle, double steer,
+            out double totalCurrentAmps, out double totalTorqueNm, out double electricalPowerWatts, out double mechanicalPowerWatts,
+            out double meanWheelRadPerSec, double omegaSum, int wheelCount)
+        {
+            double totalI = 0, totalTau = 0, totalPMech = 0;
+            var count = plan.Actuators.Count;
             for (var idx = 0; idx < count; idx++)
             {
                 var act = plan.Actuators[idx];

@@ -87,6 +87,54 @@ namespace ElectroForge.Core
             return sb.ToString();
         }
 
+        internal sealed class BlockWireNetMap
+        {
+            private readonly Dictionary<string, string> parent = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+            public string Find(string key)
+            {
+                string p;
+                if (!parent.TryGetValue(key, out p)) { parent[key] = key; return key; }
+                if (string.Equals(p, key, StringComparison.OrdinalIgnoreCase)) return p;
+                return parent[key] = Find(p);
+            }
+
+            public void Union(string a, string b)
+            {
+                var ra = Find(a);
+                var rb = Find(b);
+                if (!string.Equals(ra, rb, StringComparison.OrdinalIgnoreCase)) parent[ra] = rb;
+            }
+
+            public string FindTerminal(string blockId, string terminal)
+            {
+                return Find(TermKey(blockId, terminal));
+            }
+        }
+
+        internal static BlockWireNetMap BuildWireNetMap(BlockAssembly assembly)
+        {
+            var map = new BlockWireNetMap();
+            if (assembly == null) return map;
+            if (assembly.Instances != null)
+            {
+                foreach (var b in assembly.Instances)
+                {
+                    var d = BlockCatalog.Get(b.Type);
+                    if (d.Terminals == null) continue;
+                    foreach (var t in d.Terminals) map.Find(TermKey(b.Id, t));
+                }
+            }
+            if (assembly.Wires != null)
+            {
+                foreach (var w in assembly.Wires)
+                {
+                    map.Union(TermKey(w.FromBlockId, w.FromTerminal), TermKey(w.ToBlockId, w.ToTerminal));
+                }
+            }
+            return map;
+        }
+
         /// <summary>
         /// Compiles electrical/actuated blocks and 3D wires into targetProject.Parts with clean
         /// 2D schematic coordinates. Returns a map from block ID to generated Part designator.
@@ -97,32 +145,7 @@ namespace ElectroForge.Core
             if (targetProject == null) throw new ArgumentNullException("targetProject");
             assembly.Validate();
 
-            // Union-Find over (blockId|terminal) endpoints
-            var parent = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            Func<string, string> find = null;
-            find = key =>
-            {
-                if (!parent.ContainsKey(key)) { parent[key] = key; return key; }
-                if (parent[key] == key) return key;
-                return parent[key] = find(parent[key]);
-            };
-            Action<string, string> union = (a, b) =>
-            {
-                var ra = find(a);
-                var rb = find(b);
-                if (ra != rb) parent[ra] = rb;
-            };
-
-            foreach (var b in assembly.Instances)
-            {
-                var d = BlockCatalog.Get(b.Type);
-                if (d.Terminals == null) continue;
-                foreach (var t in d.Terminals) find(TermKey(b.Id, t));
-            }
-            foreach (var w in assembly.Wires ?? new List<BlockWire>())
-            {
-                union(TermKey(w.FromBlockId, w.FromTerminal), TermKey(w.ToBlockId, w.ToTerminal));
-            }
+            var wireNets = BuildWireNetMap(assembly);
 
             // Identify ground root(s): any battery "-" or "GND" terminal maps to SPICE node "0"
             var groundRoots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -135,7 +158,7 @@ namespace ElectroForge.Core
                     if (((b.Type.StartsWith("battery_", StringComparison.OrdinalIgnoreCase) ||
                           b.Type.Equals("bench_source", StringComparison.OrdinalIgnoreCase)) && t == "-") ||
                         string.Equals(t, "GND", StringComparison.OrdinalIgnoreCase))
-                        groundRoots.Add(find(TermKey(b.Id, t)));
+                        groundRoots.Add(wireNets.FindTerminal(b.Id, t));
                 }
             }
 
@@ -143,7 +166,7 @@ namespace ElectroForge.Core
             var nextNet = 1;
             Func<string, string, string> netFor = (blockId, term) =>
             {
-                var root = find(TermKey(blockId, term));
+                var root = wireNets.FindTerminal(blockId, term);
                 if (groundRoots.Contains(root)) return "0";
                 string name;
                 if (!rootToNet.TryGetValue(root, out name))
@@ -188,7 +211,8 @@ namespace ElectroForge.Core
                 }
                 else if (b.Type.Equals("switch_toggle", StringComparison.OrdinalIgnoreCase))
                 {
-                    var sw = targetProject.Add(Circuit.ManualSwitch, netFor(b.Id, "IN"), netFor(b.Id, "OUT"), 1);
+                    var closed = MechanicalPhysicsCalculator.GetParam(b, "closed", 1.0) > 0.5 ? 1 : 0;
+                    var sw = targetProject.Add(Circuit.ManualSwitch, netFor(b.Id, "IN"), netFor(b.Id, "OUT"), closed);
                     sw.X = 384; sw.Y = 88 + swRow * 112;
                     b.Designator = sw.Designator;
                     blockToDesignator[b.Id] = sw.Designator;
@@ -556,7 +580,7 @@ namespace ElectroForge.Core
             return report;
         }
 
-        private static string TermKey(string blockId, string terminal)
+        internal static string TermKey(string blockId, string terminal)
         {
             return blockId + "|" + (terminal ?? "").Trim().ToUpperInvariant();
         }

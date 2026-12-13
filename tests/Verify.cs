@@ -1299,8 +1299,100 @@ internal static class Verify
             }
         }
         VerifyForge3DPhase4M1(mjStatus);
+        VerifyPhaseAPowerCredibility(mjStatus);
         Console.WriteLine("Forge3D BlockAssembly + 3D->2D ngspice sync (" + elec.SuppliedWatts.ToString("0.00", CultureInfo.InvariantCulture) +
             " W, MuJoCo=" + (mjStatus.Available ? mjStatus.VersionString : "not-installed") + "): OK");
+    }
+
+    private static bool WireConnectsTerminals(BlockWire wire, string blockA, string termA, string blockB, string termB)
+    {
+        return (string.Equals(wire.FromBlockId, blockA, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(wire.FromTerminal, termA, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(wire.ToBlockId, blockB, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(wire.ToTerminal, termB, StringComparison.OrdinalIgnoreCase)) ||
+               (string.Equals(wire.FromBlockId, blockB, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(wire.FromTerminal, termB, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(wire.ToBlockId, blockA, StringComparison.OrdinalIgnoreCase) &&
+                string.Equals(wire.ToTerminal, termA, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static void VerifyPhaseAPowerCredibility(MuJoCoStatus mjStatus)
+    {
+        if (mjStatus == null || !mjStatus.Available)
+        {
+            Console.WriteLine("Phase A power credibility: BLOCKED (mujoco.dll not installed)");
+            return;
+        }
+
+        Func<string, BlockAssembly, bool, BlockSimulationReport> runAndLog = (label, asm, powerOn) =>
+        {
+            asm.Environment = BlockEnvironment.FromPreset(BlockEnvironment.PresetFlat);
+            double initX = 0, initY = 0, initZ = 0;
+            using (var probeSession = MuJoCoRuntime.CreateSession(asm.CompilePlan("phase_a_init_" + label)))
+            {
+                var f0 = probeSession.CaptureFrame();
+                if (f0.Poses != null && f0.Poses.Length > 0)
+                {
+                    initX = f0.Poses[0].X;
+                    initY = f0.Poses[0].Y;
+                    initZ = f0.Poses[0].Z;
+                }
+            }
+            var rep = MuJoCoSession.RunCoupledScenario(asm, 2.0, 0.75, 0.0, powerOn);
+            var inv = CultureInfo.InvariantCulture;
+            Console.WriteLine("PhaseA [" + label + "] init=(" +
+                initX.ToString("0.000000", inv) + "," + initY.ToString("0.000000", inv) + "," + initZ.ToString("0.000000", inv) +
+                ") final=(" +
+                rep.FinalX.ToString("0.000000", inv) + "," + rep.FinalY.ToString("0.000000", inv) + "," + rep.FinalZ.ToString("0.000000", inv) +
+                ") peakI=" + rep.PeakCurrentAmps.ToString("0.000000", inv) + "A peakTau=" +
+                rep.PeakTorqueNm.ToString("0.000000", inv) + "Nm diverged=" + rep.HasNaNOrDivergence);
+            return rep;
+        };
+
+        // 1. Complete 5-wire DemoCar (normal control)
+        var fullCar = BlockAssembly.DemoCar();
+        var fullRep = runAndLog("full_5wires", fullCar, true);
+
+        // 2. Zero-wire DemoCar (passive settling control)
+        var noWireCar = BlockAssembly.DemoCar();
+        noWireCar.Wires.Clear();
+        var noWireRep = runAndLog("no_wires", noWireCar, true);
+
+        // 3. Switch-off DemoCar (powerOn=false)
+        var swOffCar = BlockAssembly.DemoCar();
+        var swOffRep = runAndLog("switch_off", swOffCar, false);
+
+        // 4. Single-wire DemoCar: keep ONLY battery(+) <-> switch(IN) selected by terminal identity
+        var singleWireCar = BlockAssembly.DemoCar();
+        var bat = singleWireCar.Instances.Single(b => b.Type.StartsWith("battery_", StringComparison.OrdinalIgnoreCase));
+        var sw = singleWireCar.Instances.Single(b => string.Equals(b.Type, "switch_toggle", StringComparison.OrdinalIgnoreCase));
+        singleWireCar.Wires = singleWireCar.Wires
+            .Where(w => WireConnectsTerminals(w, bat.Id, "+", sw.Id, "IN"))
+            .ToList();
+        if (singleWireCar.Wires.Count != 1)
+            throw new Exception("Expected exactly 1 battery(+)->switch(IN) wire selected by terminal identity, found " + singleWireCar.Wires.Count);
+        var singleWireRep = runAndLog("single_wire_bat_pos_to_sw_in", singleWireCar, true);
+
+        if (!fullRep.Available || fullRep.HasNaNOrDivergence || fullRep.FinalX <= 0.50 ||
+            !Circuit.Finite(fullRep.PeakCurrentAmps) || fullRep.PeakCurrentAmps <= 0.1)
+            throw new Exception("Phase A full 5-wire baseline failed: X=" + fullRep.FinalX + ", peakI=" + fullRep.PeakCurrentAmps);
+
+        if (!noWireRep.Available || noWireRep.HasNaNOrDivergence ||
+            Math.Abs(noWireRep.PeakCurrentAmps) > 1e-6 || Math.Abs(noWireRep.PeakTorqueNm) > 1e-6)
+            throw new Exception("Phase A no-wire control must have <=1uA and <=1uNm: peakI=" + noWireRep.PeakCurrentAmps + ", peakTau=" + noWireRep.PeakTorqueNm);
+
+        if (!swOffRep.Available || swOffRep.HasNaNOrDivergence ||
+            Math.Abs(swOffRep.PeakCurrentAmps) > 1e-6 || Math.Abs(swOffRep.PeakTorqueNm) > 1e-6 ||
+            Math.Abs(swOffRep.FinalX - noWireRep.FinalX) > 0.005)
+            throw new Exception("Phase A switch-off failed: X=" + swOffRep.FinalX + " vs noWire=" + noWireRep.FinalX +
+                ", peakI=" + swOffRep.PeakCurrentAmps + ", peakTau=" + swOffRep.PeakTorqueNm);
+
+        if (!singleWireRep.Available || singleWireRep.HasNaNOrDivergence ||
+            Math.Abs(singleWireRep.PeakCurrentAmps) > 1e-6 || Math.Abs(singleWireRep.PeakTorqueNm) > 1e-6 ||
+            Math.Abs(singleWireRep.FinalX - noWireRep.FinalX) > 0.005)
+            throw new Exception("Phase A single-wire open circuit MUST NOT drive motors: X=" + singleWireRep.FinalX +
+                " vs noWire=" + noWireRep.FinalX + ", peakI=" + singleWireRep.PeakCurrentAmps +
+                ", peakTau=" + singleWireRep.PeakTorqueNm);
     }
 
     private static void VerifyForge3DPhase4M1(MuJoCoStatus mjStatus)

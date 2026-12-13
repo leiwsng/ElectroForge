@@ -1,5 +1,7 @@
 # ElectroForge
 
+[下一阶段开发计划与验收标准](docs/CREATIVE_SANDBOX_PLAN.zh-CN.md) · [长期路线图](ROADMAP.md)
+
 ElectroForge 是简体中文 Windows 电路工作台和机电创造沙盒，目前处于 v0.1 开发预览阶段。你可以在 3D 中搭机器、接线、设计场地并驾驶，也可以在 2D 中检查原理图和波形。桌面、命令行和 MCP 共用工程模型，使用本地 ngspice 47 做电路分析，使用 MuJoCo 4.1.0 和机电耦合器做物理试跑。
 
 ## 第一次造场与试跑

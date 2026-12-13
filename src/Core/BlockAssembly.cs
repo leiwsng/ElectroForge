@@ -399,12 +399,15 @@ namespace ElectroForge.Core
             if (clusters.Count > 1)
                 summary.Warnings.Add("检测到 " + clusters.Count + " 个未相连的结构刚体组，将在物理中各自自由下落。");
 
-            var hasBattery = Instances.Any(i => i.Type.StartsWith("battery_", StringComparison.OrdinalIgnoreCase));
-            var poweredBlocks = Instances.Where(i => BlockCatalog.Get(i.Type).Actuated).ToList();
-            if (poweredBlocks.Count > 0 && !hasBattery)
-                summary.Warnings.Add("存在电动执行器/驱动轮，但尚未安装电源电池包。");
-            if (poweredBlocks.Count > 0 && (Wires == null || Wires.Count == 0))
-                summary.Warnings.Add("尚未连接任何三维电气导线，电机回路未闭合。");
+            var topo = BlockPowerTopology.Analyze(this, true);
+            summary.PowerDomains = topo.Domains;
+            summary.PowerBranches = topo.Branches;
+            summary.PowerIssues = topo.Issues;
+            foreach (var issue in topo.Issues)
+            {
+                if (!string.IsNullOrWhiteSpace(issue.Message) && !summary.Warnings.Contains(issue.Message))
+                    summary.Warnings.Add(issue.Message);
+            }
 
             return summary;
         }
@@ -643,13 +646,20 @@ namespace ElectroForge.Core
             sb.AppendLine("</mujoco>");
             plan.MjcfXml = sb.ToString();
             foreach (var actuator in plan.Actuators)
-                actuator.Route = DriveController.RouteFor(this, actuator.BlockId);
+            {
+                var route = DriveController.RouteFor(this, actuator.BlockId);
+                if (route == DriveRoute.Automatic && !string.IsNullOrEmpty(actuator.ElectricalBlockId) &&
+                    !string.Equals(actuator.ElectricalBlockId, actuator.BlockId, StringComparison.OrdinalIgnoreCase))
+                    route = DriveController.RouteFor(this, actuator.ElectricalBlockId);
+                actuator.Route = route;
+            }
+            plan.GetOrUpdateTopology(this, true);
             return plan;
         }
 
         private BlockInstance FindCoupledDriveMotor(BlockInstance wheel, List<BlockInstance> cluster)
         {
-            // BFS through touching shaft/bearing/motor parts in the structural cluster to locate a driving dc_motor
+            // BFS through touching or explicitly constrained shaft/bearing/motor parts in the structural cluster to locate a driving dc_motor
             var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { wheel.Id };
             var queue = new Queue<BlockInstance>();
             queue.Enqueue(wheel);
@@ -661,7 +671,10 @@ namespace ElectroForge.Core
                     if (visited.Contains(cand.Id)) continue;
                     var dc = BlockCatalog.Get(cand.Type);
                     if (dc.Kind != "motor" && dc.Kind != "shaft" && dc.Kind != "bearing") continue;
-                    if (!Touches(cur, cand)) continue;
+                    var linkedByConstraint = Constraints != null && Constraints.Any(c =>
+                        (string.Equals(c.ParentBlockId, cur.Id, StringComparison.OrdinalIgnoreCase) && string.Equals(c.ChildBlockId, cand.Id, StringComparison.OrdinalIgnoreCase)) ||
+                        (string.Equals(c.ParentBlockId, cand.Id, StringComparison.OrdinalIgnoreCase) && string.Equals(c.ChildBlockId, cur.Id, StringComparison.OrdinalIgnoreCase)));
+                    if (!linkedByConstraint && !Touches(cur, cand)) continue;
                     if (dc.Kind == "motor") return cand;
                     visited.Add(cand.Id);
                     queue.Enqueue(cand);
@@ -710,7 +723,7 @@ namespace ElectroForge.Core
                     "\" range=\"" + f(lo) + " " + f(hi) + "\" damping=\"" + f(damp) + "\"/>");
                 if (d.Actuated)
                 {
-                    plan.Actuators.Add(new CompiledActuatorSpec { Index = actuators.Count, DofIndex = dofIdx, BlockId = a.Id, ElectricalBlockId = a.Id, BlockType = a.Type, Name = name + "_motor", Kind = "linear", Side = side, MaxCtrl = 1.0 });
+                    plan.Actuators.Add(new CompiledActuatorSpec { Index = actuators.Count, DofIndex = dofIdx, BlockId = a.Id, ElectricalBlockId = a.Id, BlockType = a.Type, Name = name + "_motor", Kind = "linear", Side = side, MaxCtrl = 1.0, ChassisBodyName = parentBody });
                     actuators.Add("<motor name=\"" + name + "_motor\" joint=\"" + jointName + "\" gear=\"50\" ctrlrange=\"-1 1\"/>");
                 }
             }
@@ -731,7 +744,7 @@ namespace ElectroForge.Core
                 var hi = explicitCst != null && explicitCst.HasLimits ? explicitCst.UpperLimit : 1.5708;
                 sb.AppendLine("        <joint name=\"" + jointName + "\" type=\"hinge\" axis=\"" + axStr +
                     "\" range=\"" + f(lo) + " " + f(hi) + "\"/>");
-                plan.Actuators.Add(new CompiledActuatorSpec { Index = actuators.Count, DofIndex = dofIdx, BlockId = a.Id, ElectricalBlockId = a.Id, BlockType = a.Type, Name = name + "_servo", Kind = "hinge", Side = side, MaxCtrl = 1.5708 });
+                plan.Actuators.Add(new CompiledActuatorSpec { Index = actuators.Count, DofIndex = dofIdx, BlockId = a.Id, ElectricalBlockId = a.Id, BlockType = a.Type, Name = name + "_servo", Kind = "hinge", Side = side, MaxCtrl = 1.5708, ChassisBodyName = parentBody });
                 actuators.Add("<position name=\"" + name + "_servo\" joint=\"" + jointName + "\" kp=\"12\" ctrlrange=\"-1.5708 1.5708\"/>");
             }
             else if (d.Kind == "caster")
@@ -753,7 +766,7 @@ namespace ElectroForge.Core
                     var elecId = coupledMotor != null ? coupledMotor.Id : a.Id;
                     var elecType = coupledMotor != null ? coupledMotor.Type : a.Type;
                     var maxNm = (elecType.Equals("wheel_90", StringComparison.OrdinalIgnoreCase) || elecType.Equals("dc_motor_775", StringComparison.OrdinalIgnoreCase)) ? 0.55 : 0.16;
-                    plan.Actuators.Add(new CompiledActuatorSpec { Index = actuators.Count, DofIndex = dofIdx, BlockId = a.Id, ElectricalBlockId = elecId, BlockType = elecType, Name = name + "_motor", Kind = "wheel", Side = side, MaxCtrl = maxNm });
+                    plan.Actuators.Add(new CompiledActuatorSpec { Index = actuators.Count, DofIndex = dofIdx, BlockId = a.Id, ElectricalBlockId = elecId, BlockType = elecType, Name = name + "_motor", Kind = "wheel", Side = side, MaxCtrl = maxNm, ChassisBodyName = parentBody });
                     actuators.Add("<motor name=\"" + name + "_motor\" joint=\"" + jointName + "\" gear=\"1\" ctrlrange=\"" +
                         f(-maxNm) + " " + f(maxNm) + "\"/>");
                 }
@@ -1353,6 +1366,9 @@ namespace ElectroForge.Core
         [DataMember(Name = "comY")] public double ComY { get; set; }
         [DataMember(Name = "comZ")] public double ComZ { get; set; }
         [DataMember(Name = "warnings")] public List<string> Warnings { get; set; }
+        [DataMember(Name = "powerDomains", EmitDefaultValue = false)] public List<PowerDomainInfo> PowerDomains { get; set; }
+        [DataMember(Name = "powerBranches", EmitDefaultValue = false)] public List<MotorBranchTopology> PowerBranches { get; set; }
+        [DataMember(Name = "powerIssues", EmitDefaultValue = false)] public List<PowerTopologyIssue> PowerIssues { get; set; }
     }
 
     [DataContract]
@@ -1660,13 +1676,129 @@ namespace ElectroForge.Core
         }
     }
 
+    internal sealed class CachedActuatorParams
+    {
+        public double Ra;
+        public double KeEff;
+        public double KtEff;
+        public double LoadNm;
+        public double MaxTrq;
+    }
+
     public sealed class CompiledMachinePlan
     {
+        private PowerTopologyReport cachedOnTopology;
+        private PowerTopologyReport cachedOffTopology;
+        private long cachedParamStamp;
+        private bool hasCachedParams;
+        private CachedActuatorParams[] cachedActuatorParams;
+
         public string MjcfXml { get; set; }
         public double LiftZ { get; set; }
         public bool HasRootFreeJoint { get; set; }
         public List<CompiledBodySpec> Bodies { get; set; }
         public List<CompiledActuatorSpec> Actuators { get; set; }
+        public PowerTopologyReport PowerTopology { get; internal set; }
+        public int TopologyRebuildCount { get; internal set; }
+
+        public PowerTopologyReport GetOrUpdateTopology(BlockAssembly assembly, bool powerOn)
+        {
+            var stamp = BlockPowerTopology.ComputeTopologyStamp(assembly, powerOn);
+            var cached = powerOn ? cachedOnTopology : cachedOffTopology;
+            if (cached != null && cached.TopologyStamp == stamp)
+            {
+                if (PowerTopology != cached)
+                {
+                    PowerTopology = cached;
+                    BindActuatorsToTopology(cached);
+                }
+                return cached;
+            }
+            var fresh = BlockPowerTopology.Analyze(assembly, powerOn);
+            if (powerOn) cachedOnTopology = fresh;
+            else cachedOffTopology = fresh;
+            PowerTopology = fresh;
+            TopologyRebuildCount++;
+            BindActuatorsToTopology(fresh);
+            RefreshActuatorParams(assembly, stamp);
+            return fresh;
+        }
+
+        internal CachedActuatorParams[] GetOrUpdateActuatorParams(BlockAssembly assembly, long stamp)
+        {
+            if (hasCachedParams && cachedParamStamp == stamp && cachedActuatorParams != null &&
+                Actuators != null && cachedActuatorParams.Length == Actuators.Count)
+                return cachedActuatorParams;
+            RefreshActuatorParams(assembly, stamp);
+            return cachedActuatorParams;
+        }
+
+        private void RefreshActuatorParams(BlockAssembly assembly, long stamp)
+        {
+            var count = Actuators != null ? Actuators.Count : 0;
+            var arr = new CachedActuatorParams[count];
+            var blockMap = assembly != null && assembly.Instances != null
+                ? assembly.Instances.Where(b => b != null).ToDictionary(b => b.Id, StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, BlockInstance>(StringComparer.OrdinalIgnoreCase);
+
+            for (var i = 0; i < count; i++)
+            {
+                var act = Actuators[i];
+                BlockInstance motorInst = null;
+                if (!string.IsNullOrEmpty(act.ElectricalBlockId))
+                    blockMap.TryGetValue(act.ElectricalBlockId, out motorInst);
+                if (motorInst == null && !string.IsNullOrEmpty(act.BlockId))
+                    blockMap.TryGetValue(act.BlockId, out motorInst);
+
+                double ra, keM, ktM, gear, eff, loadNm, maxNm;
+                MechanicalPhysicsCalculator.ResolveMotorParams(motorInst, out ra, out keM, out ktM, out gear, out eff, out loadNm, out maxNm);
+
+                BlockInstance wheelInst = null;
+                if (!string.IsNullOrEmpty(act.BlockId) && blockMap.TryGetValue(act.BlockId, out wheelInst) && wheelInst != motorInst)
+                    loadNm += Math.Max(0.0, MechanicalPhysicsCalculator.GetParam(wheelInst, "loadTorqueNm", 0.0));
+
+                arr[i] = new CachedActuatorParams
+                {
+                    Ra = ra,
+                    KeEff = keM * gear,
+                    KtEff = ktM * gear * eff,
+                    LoadNm = loadNm,
+                    MaxTrq = Math.Max(act.MaxCtrl, maxNm)
+                };
+            }
+            cachedActuatorParams = arr;
+            cachedParamStamp = stamp;
+            hasCachedParams = true;
+        }
+
+        private void BindActuatorsToTopology(PowerTopologyReport topology)
+        {
+            if (Actuators == null) return;
+            for (var i = 0; i < Actuators.Count; i++)
+            {
+                var act = Actuators[i];
+                var elecId = !string.IsNullOrEmpty(act.ElectricalBlockId) ? act.ElectricalBlockId : act.BlockId;
+                var branch = topology != null ? topology.GetBranch(elecId) : null;
+                if (branch != null)
+                {
+                    act.PowerStatus = branch.Status;
+                    act.PowerDomainId = branch.DomainId;
+                    act.PowerPolarity = branch.Polarity;
+                    act.PowerSourceBlockId = branch.SourceBlockId;
+                    act.PowerDriverBlockId = branch.DriverBlockId;
+                    act.PowerReason = branch.Reason;
+                }
+                else
+                {
+                    act.PowerStatus = PowerConnectionStatus.Open;
+                    act.PowerDomainId = -1;
+                    act.PowerPolarity = 0;
+                    act.PowerSourceBlockId = null;
+                    act.PowerDriverBlockId = null;
+                    act.PowerReason = "未绑定有效电气供电支路。";
+                }
+            }
+        }
     }
 
     public sealed class CompiledBodySpec
@@ -1687,7 +1819,14 @@ namespace ElectroForge.Core
         public string Kind { get; set; }
         public string Side { get; set; }
         public double MaxCtrl { get; set; }
+        public string ChassisBodyName { get; set; }
         public DriveRoute Route { get; internal set; }
+        public PowerConnectionStatus PowerStatus { get; internal set; }
+        public int PowerDomainId { get; internal set; }
+        public int PowerPolarity { get; internal set; }
+        public string PowerSourceBlockId { get; internal set; }
+        public string PowerDriverBlockId { get; internal set; }
+        public string PowerReason { get; internal set; }
 
         public double Demand(double throttle, double steer)
         {
