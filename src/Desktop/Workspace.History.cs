@@ -104,6 +104,7 @@ namespace ElectroForge.Desktop
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            if (currentStage == 1 && modelView != null && modelView.HandleDriveKey(keyData)) return true;
             if (keyData == (Keys.Control | Keys.F))
             {
                 FocusPartSearch();

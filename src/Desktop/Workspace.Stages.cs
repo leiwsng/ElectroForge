@@ -65,6 +65,11 @@ namespace ElectroForge.Desktop
         internal void SetStage(int stage)
         {
             stage = Math.Max(0, Math.Min(1, stage));
+            if (currentStage == 1 && modelView != null && modelView.IsForgeRunMode)
+            {
+                if (stage == 1) return;
+                modelView.ToggleForgeRunMode();
+            }
             if (benchShell == null) { currentStage = stage; return; }
             if (stage != 0) view.CancelPlacement();
             currentStage = stage;
@@ -106,7 +111,7 @@ namespace ElectroForge.Desktop
                 }
                 if (tabs.SelectedTab != modelTab) tabs.SelectedTab = modelTab;
                 else Refresh3D();
-                if (modelView != null) modelView.OpenForge3D(SafeSnapshot(), true);
+                if (modelView != null) modelView.OpenForge3D(SafeSnapshot(), project == null || project.Blocks == null);
             }
             else if (stage == 0)
             {
@@ -230,6 +235,15 @@ namespace ElectroForge.Desktop
 
         private void ShowStartHub()
         {
+            Action blankArena = delegate
+            {
+                if (!CanReplace()) return;
+                var blank = Project.Create("空白 3D 机电");
+                blank.Blocks = BlockAssembly.Create();
+                SetProject(blank, null);
+                SetStage(1);
+                ShowMessage("从下方选积木，在网格上放置。也可以先点「自由造场」设计环境。");
+            };
             var scenarios = new List<StartHubDialog.ScenarioItem>
             {
                 new StartHubDialog.ScenarioItem
@@ -242,9 +256,9 @@ namespace ElectroForge.Desktop
                 },
                 new StartHubDialog.ScenarioItem
                 {
-                    Badge = "积木 3D",
-                    Title = "3D 机电积木 (Forge3D)",
-                    Description = "围城式积木拼装、3D 接线、一键同步 2D 原理图，并用 MuJoCo 4.1.0 实时物理试跑。",
+                    Badge = "自由创造",
+                    Title = "3D 小车改装",
+                    Description = "改装双驱小车，摆坡道、搭台阶、调重力。按 F5 试跑，Esc 返回搭建。",
                     Icon = "cube",
                     Action = delegate
                     {
@@ -258,8 +272,16 @@ namespace ElectroForge.Desktop
                 },
                 new StartHubDialog.ScenarioItem
                 {
+                    Badge = "从零搭建",
+                    Title = "空白机电沙盒",
+                    Description = "自由组合结构件、电机和传感器，接好电路，让自己设计的机器动起来。",
+                    Icon = "plus",
+                    Action = blankArena
+                },
+                new StartHubDialog.ScenarioItem
+                {
                     Badge = "课程实验",
-                    Title = "《电路》10 大验收案例",
+                    Title = "电路实验 10 例",
                     Description = "覆盖 KCL/KVL、戴维南、RC/RL、RLC 谐振与三相电路，自动对照理论值并生成实验报告。",
                     Icon = "compass",
                     Action = delegate { SetStage(0); OpenCourseCases(); }
@@ -317,15 +339,7 @@ namespace ElectroForge.Desktop
                     SetStage(1);
                     RefreshWorkflowGuide();
                 }},
-                new StartHubDialog.QuickTemplateItem { Title = "3D 空白积木场地", Action = delegate
-                {
-                    if (!CanReplace()) return;
-                    var blank = Project.Create("空白 3D 机电");
-                    SetProject(blank, null);
-                    SetStage(1);
-                    if (modelView != null) modelView.OpenForge3DBlank(SafeSnapshot());
-                    RefreshWorkflowGuide();
-                }}
+                new StartHubDialog.QuickTemplateItem { Title = "3D 空白积木场地", Action = blankArena }
             };
 
             var recents = RecentProjects.Load(true);

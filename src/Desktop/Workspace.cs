@@ -236,6 +236,8 @@ namespace ElectroForge.Desktop
             KeyDown += async delegate(object _, KeyEventArgs e)
             {
                 if (running) return;
+                if (currentStage == 1 && modelView != null && modelView.HandleDriveKey(e.KeyData))
+                { e.SuppressKeyPress = true; return; }
                 if (e.KeyCode == Keys.F5 && e.Shift) { e.SuppressKeyPress = true; await Run(true, "tran"); }
                 else if (e.KeyCode == Keys.F5) { e.SuppressKeyPress = true; await RunPrimaryAction(); }
                 else if (e.Control && e.Shift && e.KeyCode == Keys.H) { e.SuppressKeyPress = true; ShowStartHub(); }

@@ -1343,6 +1343,37 @@ internal static class Verify
         if (mjStatus != null && mjStatus.Available)
         {
             // 4a. 12-deg continuous uphill climb without tipping, penetration, or divergence
+            var sandboxProject = Project.Create("自由试验场");
+            sandboxProject.Blocks = BlockAssembly.DemoCar();
+            var draftCar = sandboxProject.Blocks.Copy();
+            var sandbox = draftCar.Environment = BlockEnvironment.Default();
+            sandbox.Preset = "custom";
+            sandbox.GravityMps2 = 3.71;
+            sandbox.GroundFriction = 0.5;
+            sandbox.Obstacles.Add(new TerrainObstacle { Id = "corner", Kind = "box", X = 0.28, Y = 0.04,
+                LengthX = 0.03, WidthY = 0.8, HeightZ = 0.3, YawDegrees = 5 });
+            if (sandboxProject.Blocks.Environment != null && sandboxProject.Blocks.Environment.GravityMps2 == 3.71)
+                throw new Exception("Arena draft changed the original assembly.");
+            sandboxProject.Blocks = draftCar;
+            var arenaPath = Path.Combine(Path.GetTempPath(), "ef_arena_" + Guid.NewGuid().ToString("N") + ".efproj");
+            try
+            {
+                ProjectStore.Save(arenaPath, sandboxProject);
+                var savedCar = ProjectStore.Load(arenaPath).Blocks;
+                var field = savedCar.Environment;
+                if (field.Preset != "custom" || field.GravityMps2 != 3.71 || field.GroundFriction != 0.5 ||
+                    field.Obstacles.Single().YawDegrees != 5 || field.Obstacles.Single().HeightZ != 0.3)
+                    throw new Exception("Custom arena lost settings after save/reopen.");
+                var blocked = MuJoCoSession.RunCoupledScenario(savedCar, 2, 0.75);
+                field.Obstacles.Clear();
+                var clear = MuJoCoSession.RunCoupledScenario(savedCar, 2, 0.75);
+                if (!blocked.Available || !clear.Available || blocked.HasNaNOrDivergence || clear.HasNaNOrDivergence ||
+                    blocked.FinalX >= 0.28 || clear.FinalX < 0.35)
+                    throw new Exception("Arena collision test failed: wall=" + blocked.FinalX + " clear=" + clear.FinalX);
+                Console.WriteLine("Sandbox save/reopen + real collision X (m): wall={0:F3}, clear={1:F3}", blocked.FinalX, clear.FinalX);
+            }
+            finally { if (File.Exists(arenaPath)) File.Delete(arenaPath); }
+
             var climbCar = BlockAssembly.DemoCar();
             climbCar.Environment = BlockEnvironment.FromPreset(BlockEnvironment.PresetClimb12);
             var climbRun = MuJoCoSession.RunCoupledScenario(climbCar, 1.5, 1.0, 0.0, true, null);
@@ -1617,7 +1648,17 @@ internal static class Verify
                     throw new Exception("Single-channel measurement must set IsInsufficientData=true.");
 
                 // Traceable Markdown report verification
+                var outsideWindow = false;
+                try
+                {
+                    ElectromechanicalDiagnosis.Evaluate(confirmedAsm, loadedSamples, durationSeconds: 0.3);
+                }
+                catch (InvalidDataException ex) { outsideWindow = ex.Message.Contains("仿真时长"); }
+                if (!outsideWindow) throw new Exception("Late measurements silently compared against the final frame.");
+
                 var mdReport = ElectromechanicalDiagnosis.FormatMarkdownReport(bearingDiag, photoDraft, confirmedAsm);
+                if (mdReport.Contains("σ") || !mdReport.Contains("容差倍数") || !mdReport.Contains("基线值"))
+                    throw new Exception("Residual evidence must include baseline values and tolerance multiples.");
                 if (!mdReport.Contains(photoDraft.PhotoSha256.Substring(0, 12)) ||
                     !mdReport.Contains("轴承 / 传动轴卡滞") ||
                     !mdReport.Contains("建议现场人工复核步骤"))

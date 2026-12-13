@@ -42,8 +42,8 @@ namespace ElectroForge.Desktop
             MaximizeBox = false;
             MinimizeBox = false;
             ShowInTaskbar = false;
-            Width = 860;
-            Height = 610;
+            Width = 1100;
+            Height = 770;
             Font = Theme.Body;
             BackColor = Theme.AppBg;
             ForeColor = Theme.Ink;
@@ -59,17 +59,17 @@ namespace ElectroForge.Desktop
                 Padding = new Padding(18, 16, 18, 14),
                 BackColor = Theme.AppBg
             };
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 58));
-            root.RowStyles.Add(new RowStyle(SizeType.Percent, 58));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 78));
-            root.RowStyles.Add(new RowStyle(SizeType.Percent, 42));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 74));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 72));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 132));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 28));
             Controls.Add(root);
 
             // Header banner
             var head = new Panel { Dock = DockStyle.Fill, BackColor = Theme.AppBg, Margin = Padding.Empty };
             var title = new Label
             {
-                Text = "选择工程工作流",
+                Text = "开始创作",
                 Font = Theme.Title,
                 ForeColor = Theme.Ink,
                 AutoSize = true,
@@ -77,11 +77,11 @@ namespace ElectroForge.Desktop
             };
             var sub = new Label
             {
-                Text = "2D 电路仿真（ngspice 47） · 3D 机电积木（MuJoCo 4.1.0） · 课程验收 · 实测诊断 · AI 工程副驾",
+                Text = "电路仿真  /  机电沙盒  /  课程实验与诊断",
                 Font = Theme.Small,
                 ForeColor = Theme.Muted,
                 AutoSize = true,
-                Location = new Point(0, 30)
+                Location = new Point(0, 40)
             };
             var openBtn = Workspace.Button("打开工程…", "open", delegate
             {
@@ -95,7 +95,7 @@ namespace ElectroForge.Desktop
             head.Controls.AddRange(new Control[] { title, sub, openBtn });
             root.Controls.Add(head, 0, 0);
 
-            // Scenario cards grid (5 cards in a clean wrapping flow)
+            // Reserve room for two rows of scenarios at the default size.
             var cards = new FlowLayoutPanel
             {
                 Dock = DockStyle.Fill,
@@ -118,7 +118,7 @@ namespace ElectroForge.Desktop
                 Theme.StrokeRounded(e.Graphics, new Rectangle(0, 0, templateBox.Width - 1, templateBox.Height - 1), 8, Theme.Border);
             };
             var tTitle = new Label { Text = "一键载入典型模板", Font = Theme.SmallBold, ForeColor = Theme.Muted, Dock = DockStyle.Top, Height = 20 };
-            var tFlow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, AutoScroll = true, BackColor = Theme.Surface, Padding = new Padding(0, 4, 0, 0) };
+            var tFlow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true, AutoScroll = true, BackColor = Theme.Surface, Padding = new Padding(0, 4, 0, 0) };
             foreach (var tpl in templates)
             {
                 var captured = tpl;
@@ -207,8 +207,11 @@ namespace ElectroForge.Desktop
         {
             var card = new Panel
             {
-                Width = 258,
-                Height = 112,
+                Width = 330,
+                Height = 142,
+                AccessibleName = item.Title,
+                AccessibleDescription = item.Description,
+                AccessibleRole = AccessibleRole.PushButton,
                 Margin = new Padding(0, 0, 12, 12),
                 BackColor = Theme.Surface,
                 Cursor = Cursors.Hand

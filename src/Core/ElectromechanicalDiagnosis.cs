@@ -204,9 +204,14 @@ namespace ElectroForge.Core
             baselineAssembly.Validate();
 
             var maxTime = measurements.Where(m => m.TimeSeconds.HasValue).Select(m => m.TimeSeconds.Value).DefaultIfEmpty(1.2).Max();
-            var simDuration = durationSeconds.HasValue && durationSeconds.Value > 0.1
-                ? durationSeconds.Value
-                : Math.Max(1.0, Math.Min(10.0, maxTime + 0.1));
+            var simDuration = durationSeconds ?? Math.Max(1.0, Math.Min(10.0, maxTime + 0.1));
+            // RecordedFrames stores at most 3600 frames of eight 2 ms steps.
+            if (!Circuit.Finite(simDuration) || simDuration <= 0 || simDuration > 57.6)
+                throw new InvalidDataException("仿真时长须大于 0 且不超过 57.6 s。");
+            if (measurements.Any(m => m.TimeSeconds.HasValue && (!Circuit.Finite(m.TimeSeconds.Value) ||
+                m.TimeSeconds.Value < 0 || m.TimeSeconds.Value > simDuration + 1e-9)))
+                throw new InvalidDataException("测量时间须在 0 至仿真时长 " + simDuration.ToString("G", CultureInfo.InvariantCulture) + " s 内，请裁剪数据或调整仿真时长。");
+            simDuration = Math.Max(1, Math.Ceiling(simDuration / 0.002 - 1e-9)) * 0.002;
 
             var mj = MuJoCoRuntime.Probe();
             if (!mj.Available)
@@ -422,10 +427,9 @@ namespace ElectroForge.Core
             using (var session = MuJoCoRuntime.CreateSession(plan))
             {
                 const int substeps = 8;
-                var totalSteps = Math.Max(substeps, (int)Math.Round(durationSeconds / 0.002));
-                var frameCount = Math.Max(1, totalSteps / substeps);
-                for (var k = 0; k < frameCount; k++)
-                    session.StepCoupled(assembly, throttle, steer, powerOn, substeps, true);
+                var totalSteps = Math.Max(1, (int)Math.Round(durationSeconds / 0.002));
+                for (var k = 0; k < totalSteps; k += substeps)
+                    session.StepCoupled(assembly, throttle, steer, powerOn, Math.Min(substeps, totalSteps - k), true);
                 frames = session.RecordedFrames.ToList();
             }
 
@@ -554,16 +558,20 @@ namespace ElectroForge.Core
             {
                 sb.AppendLine("## 3. 最优候选逐信号误差明细（" + top.Label + "）");
                 sb.AppendLine();
-                sb.AppendLine("| 信号 | 时间 (s) | 实测值 | 仿真值 | 容差 | 归一化误差 |");
-                sb.AppendLine("| --- | ---: | ---: | ---: | ---: | ---: |");
-                foreach (var r in top.Residuals)
+                sb.AppendLine("误差以容差倍数表示，计算方式为（仿真值 − 实测值）÷ 容差。绝对值大于 1 表示超差。");
+                sb.AppendLine();
+                sb.AppendLine("| 信号 | 时间 (s) | 实测值 | 基线值 | 仿真值 | 容差 | 容差倍数 |");
+                sb.AppendLine("| --- | ---: | ---: | ---: | ---: | ---: | ---: |");
+                for (var i = 0; i < top.Residuals.Count; i++)
                 {
+                    var r = top.Residuals[i];
                     sb.AppendLine("| `" + r.Signal + "` | " +
-                        (r.TimeSeconds.HasValue ? r.TimeSeconds.Value.ToString("0.00", inv) : "稳态") + " | " +
-                        r.Measured.ToString("0.000", inv) + " " + r.Unit + " | " +
-                        r.Simulated.ToString("0.000", inv) + " " + r.Unit + " | ±" +
-                        r.Tolerance.ToString("0.000", inv) + " | " +
-                        r.NormalizedError.ToString("+0.00;-0.00;0.00", inv) + "σ |");
+                        (r.TimeSeconds.HasValue ? r.TimeSeconds.Value.ToString("G6", inv) : "末帧") + " | " +
+                        r.Measured.ToString("G6", inv) + " " + r.Unit + " | " +
+                        report.Baseline.Residuals[i].Simulated.ToString("G6", inv) + " " + r.Unit + " | " +
+                        r.Simulated.ToString("G6", inv) + " " + r.Unit + " | ±" +
+                        r.Tolerance.ToString("G6", inv) + " | " +
+                        r.NormalizedError.ToString("+0.00;-0.00;0.00", inv) + "× |");
                 }
                 sb.AppendLine();
                 if (top.FieldCheckSteps != null && top.FieldCheckSteps.Count > 0)

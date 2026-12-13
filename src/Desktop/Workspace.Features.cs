@@ -127,7 +127,7 @@ namespace ElectroForge.Desktop
             catch (Exception error) { ShowMessage(error.Message, true); RefreshConnections(); }
         }
 
-        private void ApplySchematic(Project next)
+        private void ApplySchematic(Project next, bool fromForge = false)
         {
             Circuit.Validate(next, false);
             var previous = schematicHistoryChange ? null : Snapshot();
@@ -145,7 +145,9 @@ namespace ElectroForge.Desktop
             schematicHistoryChange = true;
             try { Changed(); }
             finally { schematicHistoryChange = false; }
-            if (tabs.SelectedTab == modelTab) Refresh3D();
+            // A synchronous echo of a Forge edit would reset its camera and undo stacks.
+            if (fromForge) modelStale = false;
+            else if (tabs.SelectedTab == modelTab) Refresh3D();
         }
 
         private void MoveOnSchematic(Dictionary<string, PointF> positions)
@@ -411,9 +413,18 @@ namespace ElectroForge.Desktop
                         project.Mechanical = world;
                         Changed();
                     };
-                    modelView.BlocksChanged += blocks =>
+                    modelView.BlocksChanged += (blocks, terrainOnly) =>
                     {
                         project.Blocks = blocks;
+                        if (terrainOnly)
+                        {
+                            dirty = true;
+                            revision++;
+                            UpdateAgentActions();
+                            Text = "ElectroForge · " + name.Text.Trim() + " *";
+                            RefreshChrome();
+                            return;
+                        }
                         if (blocks != null && blocks.Instances != null && blocks.Wires != null && blocks.Wires.Count > 0)
                         {
                             try
@@ -424,7 +435,7 @@ namespace ElectroForge.Desktop
                                 BlockCircuitSync.SyncToProject(blocks, next, out nets);
                                 if (next.Parts.Count > 0)
                                 {
-                                    ApplySchematic(next);
+                                    ApplySchematic(next, true);
                                     return;
                                 }
                             }
@@ -438,7 +449,7 @@ namespace ElectroForge.Desktop
                         var next = Snapshot(false);
                         next.Blocks = blocks;
                         BlockCircuitSync.SyncToProject(blocks, next, out nets);
-                        ApplySchematic(next);
+                        ApplySchematic(next, true);
                         view.FitAll();
                         ShowMessage("已将 3D 接线同步到 2D 原理图（" + next.Parts.Count + " 元件 / " + nets + " 网络）· 按 Ctrl+1 查看原理图");
                     };
