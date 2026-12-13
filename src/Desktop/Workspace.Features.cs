@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
@@ -413,10 +413,10 @@ namespace ElectroForge.Desktop
                         project.Mechanical = world;
                         Changed();
                     };
-                    modelView.BlocksChanged += (blocks, terrainOnly) =>
+                    modelView.BlocksChanged += (blocks, preserveCircuit) =>
                     {
                         project.Blocks = blocks;
-                        if (terrainOnly)
+                        if (preserveCircuit)
                         {
                             dirty = true;
                             revision++;

@@ -1150,6 +1150,55 @@ internal static class Verify
         ExpectInvalid(() => car.Place("cube_alu", 10, 10, 10), "Floating block placement");
         ExpectInvalid(() => car.Place("cube_alu", 0, 0, 1), "Overlapping block placement");
 
+        var free = car.Copy();
+        free.PlaceOnGrid("cube_alu", 15, 0, 6);
+        ExpectInvalid(() => free.PlaceOnGrid("cube_alu", 15, 0, 6), "Free grid still rejects overlaps");
+        if (free.Summarize().RigidBodyCount != summary.RigidBodyCount + 1 ||
+            !free.ToMjcf("free_grid").Contains("chassis_1"))
+            throw new Exception("Free placement must create its own rigid body.");
+
+        var originalCar = Json.ToString(car);
+        var cloneAll = new BlockTransform(car, car.Instances.Select(b => b.Id), true);
+        ExpectInvalid(() => cloneAll.Commit(), "Overlapping selection copy");
+        cloneAll.MoveTo(20, 0, 0);
+        cloneAll.Rotate(false);
+        var doubled = cloneAll.Commit();
+        var copyIds = new System.Collections.Generic.HashSet<string>(cloneAll.Parts.Select(b => b.Id));
+        if (doubled.Instances.Count != 20 || doubled.Wires.Count != 10 || doubled.Inputs.Count != 2 ||
+            doubled.Wires.Count(wire => copyIds.Contains(wire.FromBlockId) && copyIds.Contains(wire.ToBlockId)) != 5)
+            throw new Exception("Copy must preserve internal wires and controls without crossing the selection boundary.");
+        var firstWire = car.Wires[0];
+        var moved = new BlockTransform(car, new[] { firstWire.FromBlockId }, false);
+        moved.MoveTo(-12, 0, 2);
+        if (Json.ToString(moved.Commit().Wires) != Json.ToString(car.Wires))
+            throw new Exception("Moving a wired block discarded attached wires.");
+        var copyOne = new BlockTransform(car, new[] { firstWire.FromBlockId }, true);
+        copyOne.MoveTo(-12, 0, 2);
+        if (copyOne.Commit().Wires.Count != car.Wires.Count || Json.ToString(car) != originalCar)
+            throw new Exception("Duplicate inherited external wires or changed the original.");
+        var modularRig = BlockAssembly.DemoModularCar();
+        var rotateAll = new BlockTransform(modularRig, modularRig.Instances.Select(b => b.Id), false);
+        for (int turn = 0; turn < 8; turn++) rotateAll.Rotate(turn >= 4);
+        if (Json.ToString(rotateAll.Commit()) != Json.ToString(modularRig))
+            throw new Exception("Four group rotations must restore original geometry and joint axes.");
+        Console.WriteLine("Free grid + selection moves, copies, yaw/pitch and wire isolation: OK");
+
+        var routed = car.Copy();
+        var drives = routed.CompilePlan("axes").Actuators;
+        routed.Inputs.Add(new BlockInput { BlockId = drives[0].BlockId, Source = "axis:throttle", Action = "drive" });
+        routed.Inputs.Add(new BlockInput { BlockId = drives[1].BlockId, Source = "axis:steer", Action = "drive_reverse" });
+        var routedPlan = routed.CompilePlan("axes");
+        var outputAxes = new double[2];
+        double testBus, testCurrent, testTorque, testElectric, testMechanical, testRpm;
+        new LumpedBusCoupler().StepCoupling(routed, routedPlan, .6, 0, true, new double[64], outputAxes,
+            out testBus, out testCurrent, out testTorque, out testElectric, out testMechanical, out testRpm);
+        if (outputAxes[0] <= 0 || Math.Abs(outputAxes[1]) > 1e-12)
+            throw new Exception("An actuator bound only to steering must stay idle when throttle changes.");
+        new LumpedBusCoupler().StepCoupling(routed, routedPlan, 0, .5, true, new double[64], outputAxes,
+            out testBus, out testCurrent, out testTorque, out testElectric, out testMechanical, out testRpm);
+        if (Math.Abs(outputAxes[0]) > 1e-12 || outputAxes[1] >= 0)
+            throw new Exception("Reverse steering routing must only drive its own actuator in reverse.");
+
         // MJCF output: exact 65mm wheel radius (0.0325 m), contact exclusions, actuators
         var mjcf = car.ToMjcf("demo_car");
         if (!mjcf.Contains("<mujoco model=\"demo_car\">") || !mjcf.Contains("size=\"0.0325 0.01\"") ||
@@ -1345,6 +1394,19 @@ internal static class Verify
             // 4a. 12-deg continuous uphill climb without tipping, penetration, or divergence
             var sandboxProject = Project.Create("自由试验场");
             sandboxProject.Blocks = BlockAssembly.DemoCar();
+            var robotKeys = new[] { "I", "K", "J", "L", "X", "Space", "P", "R" };
+            DriveController.Bind(sandboxProject.Blocks, robotKeys);
+            var duplicate = (string[])robotKeys.Clone();
+            duplicate[2] = "I";
+            bool rejectedDuplicate = false;
+            try { DriveController.Bind(sandboxProject.Blocks, duplicate); }
+            catch (InvalidDataException) { rejectedDuplicate = true; }
+            if (!rejectedDuplicate || !DriveController.Read(sandboxProject.Blocks).SequenceEqual(robotKeys))
+                throw new Exception("Conflicting keys must not mutate the drive controller.");
+            var robotDraft = RobotWorkshop.Create(RobotWorkshop.Match("给我做一辆四驱越野机器人"), sandboxProject.Blocks);
+            if (robotDraft.Summarize().ActuatorCount != 4 || !DriveController.Read(robotDraft).SequenceEqual(robotKeys) ||
+                sandboxProject.Blocks.Instances.Count != 10)
+                throw new Exception("Robot draft changed the source or lost controller bindings.");
             var draftCar = sandboxProject.Blocks.Copy();
             var sandbox = draftCar.Environment = BlockEnvironment.Default();
             sandbox.Preset = "custom";
@@ -1360,6 +1422,8 @@ internal static class Verify
             {
                 ProjectStore.Save(arenaPath, sandboxProject);
                 var savedCar = ProjectStore.Load(arenaPath).Blocks;
+                if (!DriveController.Read(savedCar).SequenceEqual(robotKeys) || !savedCar.Inputs.Any(b => b.Action == "toggle"))
+                    throw new Exception("Drive bindings or part inputs missing on reopen.");
                 var field = savedCar.Environment;
                 if (field.Preset != "custom" || field.GravityMps2 != 3.71 || field.GroundFriction != 0.5 ||
                     field.Obstacles.Single().YawDegrees != 5 || field.Obstacles.Single().HeightZ != 0.3)

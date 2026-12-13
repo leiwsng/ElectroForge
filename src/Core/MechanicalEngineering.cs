@@ -532,9 +532,7 @@ namespace ElectroForge.Core
             {
                 var act = plan.Actuators[idx];
                 if (act.Kind != "wheel" || act.Index < 0 || act.Index >= nu) continue;
-                var u = act.Side == "left" ? throttle - steer * 0.7
-                    : (act.Side == "right" ? throttle + steer * 0.7 : throttle);
-                u = Math.Max(-1.0, Math.Min(1.0, u));
+                var u = act.Demand(throttle, steer);
                 var omega = (act.DofIndex >= 0 && act.DofIndex < nv) ? qvel[act.DofIndex] : 0.0;
 
                 BlockInstance motorInst = null;
@@ -590,13 +588,9 @@ namespace ElectroForge.Core
                     totalTau += Math.Abs(satEmTorque);
                     totalPMech += Math.Max(0.0, satEmTorque * omegas[idx]);
                 }
-                else if (act.Kind == "hinge")
+                else if (act.Kind == "hinge" || act.Kind == "linear")
                 {
-                    ctrlOut[act.Index] = steer * act.MaxCtrl;
-                }
-                else if (act.Kind == "linear")
-                {
-                    ctrlOut[act.Index] = throttle * act.MaxCtrl;
+                    ctrlOut[act.Index] = act.Demand(throttle, steer) * act.MaxCtrl;
                 }
             }
 

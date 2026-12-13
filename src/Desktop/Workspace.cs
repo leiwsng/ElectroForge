@@ -75,6 +75,10 @@ namespace ElectroForge.Desktop
             ForeColor = Theme.Ink;
             Font = Theme.Body;
             KeyPreview = true;
+            KeyUp += delegate(object sender, KeyEventArgs args)
+            {
+                if (modelView != null) modelView.ReleaseDriveKey(args.KeyCode);
+            };
             Theme.ApplyDarkTitleBar(this);
 
             var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, BackColor = Theme.AppBg };

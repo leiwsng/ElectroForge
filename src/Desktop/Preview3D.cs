@@ -71,6 +71,7 @@ namespace ElectroForge.Desktop
 
         internal void ToggleForgeRunMode() { if (forgeView != null) forgeView.ToggleRunModePublic(); }
         internal bool HandleDriveKey(Keys key) { return IsForgeRunMode && forgeView.HandleForgeShortcut(key); }
+        internal void ReleaseDriveKey(Keys key) { if (IsForgeRunMode) forgeView.ReleaseDriveKey(key); }
         internal void ToggleForgeWireMode() { if (forgeView != null) forgeView.ToggleWireModePublic(); }
         internal void TriggerForgeSync() { if (forgeView != null) forgeView.TriggerSyncElectrical(); }
         internal void TriggerForgeExportBom() { if (forgeView != null) forgeView.TriggerExportBom(); }
@@ -239,10 +240,10 @@ namespace ElectroForge.Desktop
                 if (forgeView == null)
                 {
                     forgeView = new Forge3DView();
-                    forgeView.BlocksChanged += (blocks, terrainOnly) =>
+                    forgeView.BlocksChanged += (blocks, preserveCircuit) =>
                     {
                         if (currentProject != null) currentProject.Blocks = blocks;
-                        if (BlocksChanged != null) BlocksChanged(blocks, terrainOnly);
+                        if (BlocksChanged != null) BlocksChanged(blocks, preserveCircuit);
                     };
                     forgeView.SyncSchematicRequested += blocks =>
                     {
