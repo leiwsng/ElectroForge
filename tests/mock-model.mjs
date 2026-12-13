@@ -97,6 +97,7 @@ for (const provider of ["openai", "gemini", "claude"]) {
   let step = 0
   let batId = ""
   let wheelId = ""
+  let robotMode = false
   const aiServer = createServer(async (req, res) => {
     try {
       let raw = ""
@@ -116,7 +117,10 @@ for (const provider of ["openai", "gemini", "claude"]) {
         wheelId = idMatches[2]
       }
 
-      const plan = [
+      const plan = robotMode ? [
+        { name: "load_robot_template", args: { kind: "differential" } },
+        { name: "compile_and_check", args: {} },
+      ] : [
         { name: "clear_blocks", args: {} },
         { name: "place_block", args: { type: "beam_2020", x: 0, y: 0, z: 1, orient: 0 } },
         { name: "place_block", args: { type: "battery_3s", x: 1, y: 0, z: 2, orient: 0 } },
@@ -165,6 +169,18 @@ for (const provider of ["openai", "gemini", "claude"]) {
     assert.equal(runResult.summary.blockCount, 3)
     assert.equal(runResult.summary.wireCount, 1)
     assert.equal(runResult.summary.actuatorCount, 1)
+    robotMode = true
+    step = 0
+    const { stdout: robotOut } = await run(cliExe, [
+      "ai-build-blocks", seedProj, join(tmpDir, `robot-${provider}.efproj`), provider,
+      `http://127.0.0.1:${aiServer.address().port}/mock`, `mock-${provider}-model`,
+      "请设计一辆已接线的双驱差速机器人",
+    ], { env: { ...process.env, ELECTROFORGE_NGSPICE: solver }, encoding: "utf8", timeout: 20000, windowsHide: true })
+    const robot = JSON.parse(robotOut)
+    assert.equal(robot.finished, true)
+    assert.equal(robot.summary.blockCount, 10)
+    assert.equal(robot.summary.wireCount, 5)
+    assert.equal(robot.summary.actuatorCount, 2)
   } finally {
     aiServer.close()
   }

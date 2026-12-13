@@ -75,6 +75,10 @@ namespace ElectroForge.Desktop
             ForeColor = Theme.Ink;
             Font = Theme.Body;
             KeyPreview = true;
+            KeyUp += delegate(object sender, KeyEventArgs args)
+            {
+                if (modelView != null) modelView.ReleaseDriveKey(args.KeyCode);
+            };
             Theme.ApplyDarkTitleBar(this);
 
             var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, BackColor = Theme.AppBg };
@@ -236,6 +240,8 @@ namespace ElectroForge.Desktop
             KeyDown += async delegate(object _, KeyEventArgs e)
             {
                 if (running) return;
+                if (currentStage == 1 && modelView != null && modelView.HandleDriveKey(e.KeyData))
+                { e.SuppressKeyPress = true; return; }
                 if (e.KeyCode == Keys.F5 && e.Shift) { e.SuppressKeyPress = true; await Run(true, "tran"); }
                 else if (e.KeyCode == Keys.F5) { e.SuppressKeyPress = true; await RunPrimaryAction(); }
                 else if (e.Control && e.Shift && e.KeyCode == Keys.H) { e.SuppressKeyPress = true; ShowStartHub(); }

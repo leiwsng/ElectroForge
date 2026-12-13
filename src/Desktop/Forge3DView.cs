@@ -27,7 +27,7 @@ namespace ElectroForge.Desktop
     /// - Direct 2-Click 3D Terminal Sphere Wiring with live rubber-band wire preview (no forced popup menus).
     /// - Live 60fps MuJoCo 4.1.0 physics, multi-trace telemetry chart, and UTF-8 CSV export.
     /// </summary>
-    internal sealed class Forge3DView : UserControl
+    internal sealed partial class Forge3DView : UserControl
     {
         private static readonly string[][] ArenaPresetItems =
         {
@@ -162,6 +162,13 @@ namespace ElectroForge.Desktop
         private PhotoIntakeDraft lastPhotoDraft;
         private bool simPaused = false;
         private UiButton pauseRunBtn;
+        private Control[] driveTools;
+        private string[] driveKeys = DriveController.Defaults();
+        private readonly HashSet<Keys> heldDriveKeys = new HashSet<Keys>();
+        private readonly List<Point3D> liveLocalCenters = new List<Point3D>();
+        private readonly List<Transform3DGroup> liveBodyTransforms = new List<Transform3DGroup>();
+        private UiButton resetDrive;
+        private readonly TranslateTransform3D floorOffset = new TranslateTransform3D();
         private readonly UiPicker arenaPicker;
         private bool suppressArenaEvent;
 
@@ -237,8 +244,13 @@ namespace ElectroForge.Desktop
         private readonly Dictionary<Visual3D, BlockInstance> visualToBlock = new Dictionary<Visual3D, BlockInstance>();
         private readonly Dictionary<Visual3D, TerminalPinTag> visualToPin = new Dictionary<Visual3D, TerminalPinTag>();
         private readonly List<TerminalPinTag> activePins = new List<TerminalPinTag>();
-        private readonly Stack<BlockAssembly> undoStack = new Stack<BlockAssembly>();
-        private readonly Stack<BlockAssembly> redoStack = new Stack<BlockAssembly>();
+        private sealed class EditSnapshot
+        {
+            public BlockAssembly Model;
+            public bool PreserveCircuit;
+        }
+        private readonly Stack<EditSnapshot> undoStack = new Stack<EditSnapshot>();
+        private readonly Stack<EditSnapshot> redoStack = new Stack<EditSnapshot>();
         private readonly Dictionary<string, UiButton> paletteButtons = new Dictionary<string, UiButton>(StringComparer.OrdinalIgnoreCase);
 
         // Deterministic Z-up Turntable Camera state (eliminates crooked roll & ant-sized ZoomExtents)
@@ -269,7 +281,7 @@ namespace ElectroForge.Desktop
         private string ghostReason = "";
         private string activeCategory = "全部";
 
-        internal event Action<BlockAssembly> BlocksChanged;
+        internal event Action<BlockAssembly, bool> BlocksChanged;
         internal event Action<BlockAssembly> SyncSchematicRequested;
         internal event Action SwitchToLegacyRequested;
         internal event Action StateChanged;
@@ -293,7 +305,7 @@ namespace ElectroForge.Desktop
         {
             if (runMode) ToggleRunMode();
             PushUndo();
-            assembly = new BlockAssembly();
+            assembly = BlockAssembly.Create();
             electricalSynced = false;
             lastRecordedFrames = 0;
             SyncArenaPickerFromEnvironment();
@@ -321,6 +333,8 @@ namespace ElectroForge.Desktop
             // Disable HelixViewport3D's quirky trackball/WASD bindings and drive our own deterministic Z-up turntable camera
             viewport.ShowCoordinateSystem = true;
             viewport.ShowViewCube = false;
+            viewport.Focusable = true;
+            InputMethod.SetIsInputMethodEnabled(viewport, false);
             viewport.IsRotationEnabled = false;
             viewport.IsPanEnabled = false;
             viewport.IsZoomEnabled = false;
@@ -333,6 +347,8 @@ namespace ElectroForge.Desktop
             viewport.PreviewMouseUp += OnViewportPreviewMouseUp;
             viewport.PreviewMouseWheel += OnViewportPreviewMouseWheel;
             viewport.PreviewKeyDown += OnViewportPreviewKeyDown;
+            viewport.PreviewKeyUp += (s, e) => ReleaseDriveKey((Keys)KeyInterop.VirtualKeyFromKey(e.Key));
+            viewport.LostKeyboardFocus += delegate { ReleaseDriveKeys(); };
             viewport.MouseLeave += delegate
             {
                 if (!pointerDown) ClearGhost();
@@ -346,7 +362,7 @@ namespace ElectroForge.Desktop
             topBar.BackColor = Theme.SurfaceAlt;
 
             var templateBtn = Workspace.Button("预制机构 ▾", "cube", (sender, args) => ShowTemplateMenu((Control)sender), true);
-            var clearBtn = Workspace.Button("清空", "trash", delegate { ClearAssembly(); });
+            BuildEditTools();
             var yawBtn = Workspace.Button("水平转 (R)", "rotate", delegate { RotateYaw(); });
             var pitchBtn = Workspace.Button("俯仰转 (F)", "rotate", delegate { RotatePitch(); });
             mirrorBtn = Workspace.Button("镜像: 关 (M)", "cube", delegate { ToggleMirror(); });
@@ -356,15 +372,20 @@ namespace ElectroForge.Desktop
             undoBtn = Workspace.Button("撤销", "undo", delegate { Undo(); });
             redoBtn = Workspace.Button("重做", "redo", delegate { Redo(); });
             syncBtn = Workspace.Button("同步原理图 & 测电流", "bolt", delegate { SyncAndSolveElectrical(); });
-            var bomBtn = Workspace.Button("导出 BOM…", "export", delegate { ExportBom(); });
-            var exportBtn = Workspace.Button("导出 MJCF…", "export", delegate { ExportMjcf(); });
             var photoBtn = Workspace.Button("照片匹配装配…", "cube", delegate { RunPhotoIntakeDialog(); });
             var diagBtn = Workspace.Button("CSV 故障诊断…", "check", delegate { RunEmDiagnosisFromCsv(); });
-            mujocoBtn = Workspace.Button("运行物理 (MuJoCo)", "play", delegate { ToggleRunMode(); }, true);
-            var legacyBtn = Workspace.Button("传统刚体视图", "tools", delegate
-            {
-                if (SwitchToLegacyRequested != null) SwitchToLegacyRequested();
-            });
+            var arenaBtn = Workspace.Button("自由造场", "compass", delegate { EditArena(); }, false, ButtonKind.Tinted);
+            var designBtn = Workspace.Button("设计机器人", "ai", delegate { DesignRobot(); }, false, ButtonKind.Tinted);
+            var keysBtn = Workspace.Button("控制器", "settings", delegate { EditController(); });
+            mujocoBtn = Workspace.Button("试跑 (F5)", "play", delegate { ToggleRunMode(); }, true);
+            var more = Theme.Menu();
+            more.Items.Add("全选积木    Ctrl+A", null, delegate { ExitToSelectMode(); SelectionShortcut(Keys.Control | Keys.A); });
+            more.Items.Add("导出 BOM…", null, delegate { ExportBom(); });
+            more.Items.Add("导出 MJCF…", null, delegate { ExportMjcf(); });
+            more.Items.Add("传统刚体视图", null, delegate { if (SwitchToLegacyRequested != null) SwitchToLegacyRequested(); });
+            more.Items.Add("清空积木（可撤销）", null, delegate { ClearAssembly(); });
+            var moreBtn = Workspace.Button("更多 ▾", (s, e) => more.Show((Control)s, new System.Drawing.Point(0, ((Control)s).Height)));
+            moreBtn.Disposed += delegate { more.Dispose(); };
 
             aiRunBtn = Workspace.Button("AI 生成草稿", "ai", delegate { RunAiBuild(); }, true);
             aiApplyBtn = Workspace.Button("应用草稿", "check", delegate { ApplyAiDraft(); });
@@ -377,9 +398,10 @@ namespace ElectroForge.Desktop
             undoBtn.Enabled = redoBtn.Enabled = false;
             topBar.Controls.AddRange(new Control[]
             {
-                templateBtn, photoBtn, diagBtn, clearBtn, yawBtn, pitchBtn, mirrorBtn, modeBtn, wireBtn, autoWireBtn,
-                undoBtn, redoBtn, syncBtn, bomBtn, exportBtn, mujocoBtn, legacyBtn
+                templateBtn, designBtn, keysBtn, arenaBtn, mujocoBtn, undoBtn, redoBtn, freeGrid, moveSelection, copySelection,
+                yawBtn, pitchBtn, mirrorBtn, modeBtn, wireBtn, autoWireBtn, syncBtn, photoBtn, diagBtn, moreBtn
             });
+            topBar.Controls.AddRange(transformTools);
 
             cameraBar = Workspace.Toolbar();
             cameraBar.Dock = DockStyle.Top;
@@ -396,11 +418,10 @@ namespace ElectroForge.Desktop
                 Workspace.Button("俯视 (+Z)", null, delegate { SetCameraPreset(-90, 84); }),
                 Workspace.Button("仰视底盘", null, delegate { SetCameraPreset(-52, -48); }),
                 Workspace.Button("偏移 - (Q)", null, delegate { NudgeSnapOffset(-1); }),
-                Workspace.Button("偏移 + (E)", null, delegate { NudgeSnapOffset(1); }),
-                statusLabel
+                Workspace.Button("偏移 + (E)", null, delegate { NudgeSnapOffset(1); })
             });
 
-            statusLabel.Text = "左/右键拖拽旋转 · 中键或Shift+拖拽平移 · Ctrl+滚轮旋转积木 · 左键放置 · 右键积木菜单";
+            statusLabel.Text = "Ctrl+单击多选 · G 移动 · Ctrl+D 复制 · 拖动旋转视角 · 中键平移";
 
             BuildRunControlBar();
             BuildSidePanel();
@@ -408,12 +429,18 @@ namespace ElectroForge.Desktop
             ApplyViewportTheme();
             Theme.Changed += OnThemeChanged;
 
-            host = new ElementHost { Dock = DockStyle.Fill, Child = viewport, AccessibleName = "Forge3D 积木构建视口" };
+            host = new ElementHost { Dock = DockStyle.Fill, Child = viewport, ImeMode = ImeMode.Disable, AccessibleName = "Forge3D 积木构建视口" };
+            topBar.ImeMode = cameraBar.ImeMode = runControlBar.ImeMode = palette.ImeMode = ImeMode.Disable;
             Controls.Add(host);
             Controls.Add(sidePanel);
             Controls.Add(telemetryChart);
             Controls.Add(palette);
             Controls.Add(runControlBar);
+            statusLabel.AutoSize = false;
+            statusLabel.AutoEllipsis = true;
+            statusLabel.Height = 32;
+            statusLabel.Dock = DockStyle.Top;
+            Controls.Add(statusLabel);
             Controls.Add(cameraBar);
             Controls.Add(topBar);
 
@@ -490,8 +517,12 @@ namespace ElectroForge.Desktop
             }
 
             camTarget = new Point3D((minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5);
-            var span = Math.Max(maxX - minX, Math.Max(maxY - minY, maxZ - minZ));
-            camDistance = Math.Max(0.24, Math.Min(2.5, span * 2.35));
+            var dx = maxX - minX; var dy = maxY - minY; var dz = maxZ - minZ;
+            var radius = Math.Sqrt(dx * dx + dy * dy + dz * dz) * .5;
+            // WPF uses a horizontal field of view. A wide viewport needs more distance vertically.
+            var aspect = host != null && host.Height > 0 ? Math.Max(1, (double)host.Width / host.Height) : 1.6;
+            var halfAngle = Math.Atan(Math.Tan(turntableCamera.FieldOfView * Math.PI / 360) / aspect);
+            camDistance = Math.Max(.24, radius * 1.08 / Math.Sin(halfAngle));
             if (!preserveAngles)
             {
                 camYawDeg = -52.0;
@@ -591,10 +622,8 @@ namespace ElectroForge.Desktop
 
         internal void ApplyArenaPreset(string presetKey)
         {
-            PushUndo();
-            assembly.Environment = BlockEnvironment.FromPreset(presetKey);
-            SyncArenaPickerFromEnvironment();
-            CommitAndRefresh(false);
+            if (runMode) { SyncArenaPickerFromEnvironment(); return; }
+            CommitTerrain(BlockEnvironment.FromPreset(presetKey));
             var env = assembly.Environment;
             statusLabel.Text = "已切换测试场地：" + GetArenaDisplayName(env.Preset) +
                 "（坡度 " + env.SlopeDegrees.ToString("0.#", CultureInfo.InvariantCulture) + "°，摩擦 μ=" +
@@ -604,19 +633,27 @@ namespace ElectroForge.Desktop
 
         private void BuildRunControlBar()
         {
-            var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, AutoSize = false, BackColor = Theme.Surface };
+            var flow = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, BackColor = Theme.Surface };
             flow.Controls.Add(throttleCaption);
             flow.Controls.Add(throttleSlider);
             flow.Controls.Add(steerCaption);
             flow.Controls.Add(steerSlider);
             powerSwitch.Margin = new Padding(10, 4, 8, 0);
             flow.Controls.Add(powerSwitch);
-            pauseRunBtn = Workspace.Button("暂停", "play", delegate { ToggleRunPause(); });
+            pauseRunBtn = Workspace.Button("暂停 (P)", "play", delegate { ToggleRunPause(); });
             flow.Controls.Add(pauseRunBtn);
-            flow.Controls.Add(Workspace.Button("重置位姿", "undo", delegate { ResetRunPose(); }));
-            flow.Controls.Add(Workspace.Button("回放录制", "play", delegate { StartReplay(); }));
-            flow.Controls.Add(Workspace.Button("导出 CSV…", "export", delegate { ExportTelemetryCsv(); }));
-            flow.Controls.Add(Workspace.Button("ngspice 校核", "check", delegate { CrossCheckWithNgspice(); }));
+            resetDrive = Workspace.Button("重置 (R)", "undo", delegate { ResetRunPose(); });
+            flow.Controls.Add(resetDrive);
+            var slow = new UiCheck { Text = "慢放 ×¼", AutoSize = true, Margin = new Padding(6, 5, 4, 0) };
+            slow.CheckedChanged += delegate { liveTimer.Interval = slow.Checked ? 64 : 16; };
+            flow.Controls.Add(slow);
+            driveTools = new Control[] {
+                Workspace.Button("回放录制", "play", delegate { StartReplay(); }),
+                Workspace.Button("导出 CSV…", "export", delegate { ExportTelemetryCsv(); }),
+                Workspace.Button("ngspice 校核", "check", delegate { CrossCheckWithNgspice(); })
+            };
+            foreach (var tool in driveTools) tool.Visible = false;
+            topBar.Controls.AddRange(driveTools);
             runControlBar.Controls.Add(flow);
             Theme.Changed += delegate { flow.BackColor = Theme.Surface; };
         }
@@ -652,7 +689,21 @@ namespace ElectroForge.Desktop
         private void OnViewportPreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
         {
             if (IsTextInputFocused()) return;
+            if (e.Key == Key.F5 && Keyboard.Modifiers == System.Windows.Input.ModifierKeys.None)
+            {
+                if (!e.IsRepeat) ToggleRunMode();
+                e.Handled = true;
+                return;
+            }
+            if (runMode)
+            {
+                if (Keyboard.Modifiers == System.Windows.Input.ModifierKeys.None)
+                    e.Handled = HandleForgeShortcut((Keys)KeyInterop.VirtualKeyFromKey(e.Key));
+                return;
+            }
             var ctrl = (Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Control) != 0;
+            var selectionKey = (Keys)KeyInterop.VirtualKeyFromKey(e.Key);
+            if (SelectionShortcut(ctrl ? Keys.Control | selectionKey : selectionKey)) { e.Handled = true; return; }
             Keys k = Keys.None;
             switch (e.Key)
             {
@@ -669,6 +720,7 @@ namespace ElectroForge.Desktop
                 case Key.X:
                 case Key.Delete: k = Keys.Delete; break;
                 case Key.Space: k = Keys.Space; break;
+                case Key.P: k = Keys.P; break;
                 case Key.Escape: k = Keys.Escape; break;
                 case Key.Up: k = Keys.Up; break;
                 case Key.Down: k = Keys.Down; break;
@@ -692,20 +744,60 @@ namespace ElectroForge.Desktop
             }
         }
 
-        private bool HandleForgeShortcut(Keys keyData)
+        private int DriveAction(Keys key)
+        {
+            if (key == Keys.Up) return 0;
+            if (key == Keys.Down) return 1;
+            if (key == Keys.Left) return 2;
+            if (key == Keys.Right) return 3;
+            return Array.IndexOf(driveKeys, key.ToString());
+        }
+
+        private void ReadHeldControls()
+        {
+            var axes = heldDriveKeys.Select(DriveAction).ToArray();
+            throttleSlider.Value = (axes.Contains(0) ? 100 : 0) - (axes.Contains(1) ? 100 : 0);
+            steerSlider.Value = (axes.Contains(3) ? 100 : 0) - (axes.Contains(2) ? 100 : 0);
+        }
+
+        internal void ReleaseDriveKey(Keys key)
+        {
+            if (heldDriveKeys.Remove(key)) ReadHeldControls();
+        }
+
+        private void ReleaseDriveKeys()
+        {
+            if (heldDriveKeys.Count == 0) return;
+            heldDriveKeys.Clear();
+            ReadHeldControls();
+        }
+
+        internal bool HandleForgeShortcut(Keys keyData)
         {
             if (runMode)
             {
-                if (keyData == Keys.W || keyData == Keys.Up) { throttleSlider.Value = Math.Min(100, throttleSlider.Value + 20); return true; }
-                if (keyData == Keys.S || keyData == Keys.Down) { throttleSlider.Value = Math.Max(-100, throttleSlider.Value - 20); return true; }
-                if (keyData == Keys.A || keyData == Keys.Left) { steerSlider.Value = Math.Max(-100, steerSlider.Value - 25); return true; }
-                if (keyData == Keys.D || keyData == Keys.Right) { steerSlider.Value = Math.Min(100, steerSlider.Value + 25); return true; }
-                if (keyData == Keys.Space) { powerSwitch.Checked = !powerSwitch.Checked; return true; }
+                var action = DriveAction(keyData);
+                if (action >= 0 && action <= 3 && assembly.MomentaryDrive)
+                {
+                    heldDriveKeys.Add(keyData);
+                    ReadHeldControls();
+                    return true;
+                }
+                if (action == 0) { throttleSlider.Value = Math.Min(100, throttleSlider.Value + 20); return true; }
+                if (action == 1) { throttleSlider.Value = Math.Max(-100, throttleSlider.Value - 20); return true; }
+                if (action == 2) { steerSlider.Value = Math.Max(-100, steerSlider.Value - 25); return true; }
+                if (action == 3) { steerSlider.Value = Math.Min(100, steerSlider.Value + 25); return true; }
+                if (action == 4) { ReleaseDriveKeys(); throttleSlider.Value = steerSlider.Value = 0; return true; }
+                if (action == 5) { powerSwitch.Checked = !powerSwitch.Checked; return true; }
+                if (action == 6) { ToggleRunPause(); return true; }
+                if (action == 7) { ResetRunPose(); return true; }
                 if (keyData == Keys.H) { FocusCameraOnAssembly(true); return true; }
                 if (keyData == Keys.Escape) { ToggleRunMode(); return true; }
                 return false;
             }
 
+            if (SelectionShortcut(keyData)) return true;
+            if (keyData == Keys.Space && host.ContainsFocus) { ToggleRunMode(); return true; }
             if (keyData == Keys.R) { RotateYaw(); return true; }
             if (keyData == Keys.F) { RotatePitch(); return true; }
             if (keyData == Keys.Q) { NudgeSnapOffset(-1); return true; }
@@ -745,10 +837,11 @@ namespace ElectroForge.Desktop
 
         private void NudgeSnapOffset(int delta)
         {
-            snapOffsetNudge = Math.Max(-4, Math.Min(4, snapOffsetNudge + delta));
+            if (transformDraft != null) { ShiftTransform(0, 0, delta); return; }
+            snapOffsetNudge = Math.Max(-100, Math.Min(100, snapOffsetNudge + delta));
             RefreshHoverPreviewAtCurrentMouse();
             statusLabel.Text = "吸附对齐偏移：" + (snapOffsetNudge >= 0 ? "+" : "") + snapOffsetNudge +
-                " 格（" + (snapOffsetNudge * 20) + " mm）· Shift+滚轮 或 Q/E 可继续微调";
+                " 格（" + (snapOffsetNudge * assembly.GridMeters * 1000).ToString("0.##") + " mm）· Shift+滚轮 或 Q/E 可继续微调";
         }
 
         private void SelectPartByQuickIndex(int index)
@@ -776,6 +869,11 @@ namespace ElectroForge.Desktop
             var shift = (Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Shift) != 0;
             pointerPanMode = (e.ChangedButton == MouseButton.Middle) ||
                              (shift && (e.ChangedButton == MouseButton.Left || e.ChangedButton == MouseButton.Right));
+            BlockInstance hit;
+            Point3D at;
+            grabSelection = !runMode && !placeMode && !wireMode && !deleteMode && transformDraft == null &&
+                pointerButton == MouseButton.Left && Keyboard.Modifiers == System.Windows.Input.ModifierKeys.None &&
+                selectedBlocks.Count > 0 && TryHitBlock(pointerDownPos, out hit, out at) && selectedBlocks.Contains(hit.Id);
 
             viewport.Viewport.CaptureMouse();
             e.Handled = true;
@@ -793,13 +891,15 @@ namespace ElectroForge.Desktop
                 {
                     pointerDragged = true;
                     ClearGhost();
+                    if (grabSelection) BeginGrab();
                 }
 
                 if (pointerDragged)
                 {
                     var dx = pos.X - pointerLastPos.X;
                     var dy = pos.Y - pointerLastPos.Y;
-                    if (pointerPanMode)
+                    if (grabSelection) PositionTransform(pos);
+                    else if (pointerPanMode)
                     {
                         PanCameraByPixels(dx, dy);
                     }
@@ -816,6 +916,7 @@ namespace ElectroForge.Desktop
             }
 
             if (runMode) return;
+            if (transformDraft != null) { PositionTransform(pos); return; }
 
             if (wireMode)
             {
@@ -859,12 +960,27 @@ namespace ElectroForge.Desktop
 
             if (wasDragged)
             {
+                if (grabSelection && transformDraft != null)
+                {
+                    grabSelection = false;
+                    FinishTransform(true);
+                    return;
+                }
+                if (transformDraft != null) return;
                 if (!runMode && !wireMode && !deleteMode)
                     RefreshHoverPreviewAtPoint(pos);
                 return;
             }
 
             if (runMode) return;
+            grabSelection = false;
+
+            if (transformDraft != null)
+            {
+                if (btn == MouseButton.Left) FinishTransform(true);
+                else if (btn == MouseButton.Right) FinishTransform(false);
+                return;
+            }
 
             if (btn == MouseButton.Middle)
             {
@@ -991,12 +1107,8 @@ namespace ElectroForge.Desktop
                 // Select / Inspect mode: clicking a block selects it in the Part Tree & Property Inspector
                 BlockInstance selHit;
                 Point3D selPt;
-                if (TryHitBlock(pos, out selHit, out selPt))
-                {
-                    SelectBlockInInspector(selHit);
-                    statusLabel.Text = "已选中零件：" + (string.IsNullOrWhiteSpace(selHit.Label) ? BlockCatalog.Get(selHit.Type).Name : selHit.Label) +
-                        " · 可在右侧属性面板改参数，或点击底部零件栏进入放置模式";
-                }
+                TryHitBlock(pos, out selHit, out selPt);
+                SelectBlocks(selHit, (Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Control) != 0);
                 return;
             }
 
@@ -1004,20 +1116,20 @@ namespace ElectroForge.Desktop
             SnapFaceHighlight snapFace;
             if (!TryComputeSnapCell(pos, out tx, out ty, out tz, out snapFace)) return;
             string reason;
-            if (!assembly.CanPlace(selectedType, tx, ty, tz, currentOrient, out reason))
+            if (!CanPlaceHere(tx, ty, tz, out reason))
             {
                 statusLabel.Text = "无法放置：" + reason;
                 return;
             }
 
             PushUndo();
-            assembly.Place(selectedType, tx, ty, tz, currentOrient);
+            PlaceHere(tx, ty, tz);
             if (mirrorY)
             {
                 var my = ComputeMirroredY(ty, selectedType, currentOrient);
                 string mirrorReason;
-                if (my != ty && assembly.CanPlace(selectedType, tx, my, tz, currentOrient, out mirrorReason))
-                    assembly.Place(selectedType, tx, my, tz, currentOrient);
+                if (my != ty && CanPlaceHere(tx, my, tz, out mirrorReason))
+                    PlaceHere(tx, my, tz);
             }
             CommitAndRefresh(false);
             RefreshHoverPreviewAtPoint(pos);
@@ -1028,6 +1140,10 @@ namespace ElectroForge.Desktop
         {
             var def = BlockCatalog.Get(target.Type);
             var menu = Theme.Menu();
+            if (!selectedBlocks.Contains(target.Id)) SelectBlocks(target, false);
+            menu.Items.Add("移动所选积木    G", null, delegate { StartTransform(false); });
+            menu.Items.Add("复制所选积木    Ctrl+D", null, delegate { StartTransform(true); });
+            menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("拾取同款零件与朝向（吸管）", null, delegate
             {
                 currentOrient = target.Orient;
@@ -1531,7 +1647,8 @@ namespace ElectroForge.Desktop
         {
             if (!runMode || liveSession == null) return;
             simPaused = !simPaused;
-            if (pauseRunBtn != null) pauseRunBtn.Text = simPaused ? "继续" : "暂停";
+            UpdateDriveLabels();
+            if (!simPaused && !liveTimer.Enabled) liveTimer.Start();
             statusLabel.Text = simPaused ? "物理仿真已暂停 · 点击「继续」或「重置位姿」" : "物理仿真已继续运行";
         }
 
@@ -1596,6 +1713,12 @@ namespace ElectroForge.Desktop
             var b = node != null ? node.Tag as BlockInstance : null;
             if (b == null) return;
             selectedInspectorBlockId = b.Id;
+            if (!selectingFromViewport)
+            {
+                selectedBlocks.Clear();
+                selectedBlocks.Add(b.Id);
+                DrawSelection();
+            }
             var def = BlockCatalog.Get(b.Type);
             var props = MechanicalPhysicsCalculator.ComputeProperties(b, assembly.GridMeters);
             var inv = CultureInfo.InvariantCulture;
@@ -1681,6 +1804,7 @@ namespace ElectroForge.Desktop
             if (runMode) ToggleRunMode();
             PushUndo();
             var prevEnv = assembly != null ? assembly.Environment : null;
+            DriveController.Inherit(assembly, next);
             assembly = next;
             if (prevEnv != null) assembly.Environment = prevEnv;
             placeMode = false;
@@ -1840,6 +1964,81 @@ namespace ElectroForge.Desktop
             }
         }
 
+        private void DesignRobot()
+        {
+            if (runMode) return;
+            var robot = RobotDesigner.Design(this, assembly.Copy(), ConfiguredProvider, ModelDescription());
+            if (robot == null) return;
+            DiscardAiDraft();
+            LoadTemplateAssembly(robot, "机器人草稿");
+            lastPhotoDraft = null;
+            host.Focus();
+            viewport.Focus();
+        }
+
+        private string ModelDescription()
+        {
+            var endpoint = aiEndpointBox.Text.Trim();
+            Uri uri;
+            return aiProviderPicker.Text + " / " + aiModelBox.Text.Trim() +
+                (Uri.TryCreate(endpoint, UriKind.Absolute, out uri) ? " (" + uri.Host + ")" : " (默认端点)");
+        }
+
+        private IModelProvider ConfiguredProvider()
+        {
+            return ModelProviderFactory.Create(aiProviderPicker.Text, aiEndpointBox.Text.Trim(),
+                aiModelBox.Text.Trim(), aiKeyBox.Text, 2048);
+        }
+
+        private void EditController()
+        {
+            if (runMode) return;
+            var draft = assembly.Copy();
+            if (!RobotDesigner.EditKeys(this, draft) || Json.ToString(assembly) == Json.ToString(draft)) return;
+            draft.Validate();
+            PushUndo(true);
+            assembly = draft;
+            if (assembly.MomentaryDrive) throttleSlider.Value = steerSlider.Value = 0;
+            CommitAndRefresh(false, true);
+            statusLabel.Text = "控制器已更新 · " + string.Join(" / ", DriveController.Read(assembly)) + " · Ctrl+S 随工程保存";
+            host.Focus();
+            viewport.Focus();
+        }
+
+        private void UpdateDriveLabels()
+        {
+            driveKeys = DriveController.Read(assembly);
+            throttleCaption.Text = "油门 (" + driveKeys[0] + "/" + driveKeys[1] + ")";
+            steerCaption.Text = "转向 (" + driveKeys[2] + "/" + driveKeys[3] + ")";
+            powerSwitch.Text = "主电源 (" + driveKeys[5] + ")";
+            pauseRunBtn.Text = (simPaused ? "继续" : "暂停") + " (" + driveKeys[6] + ")";
+            resetDrive.Text = "重置 (" + driveKeys[7] + ")";
+        }
+
+        private void EditArena()
+        {
+            if (runMode) return;
+            var draft = assembly.Copy();
+            var result = ArenaEditor.Edit(this, draft, throttleSlider.Value, steerSlider.Value, powerSwitch.Checked);
+            if (result == DialogResult.Cancel) return;
+            if (Json.ToString(draft.Environment) != Json.ToString(assembly.Environment ?? BlockEnvironment.Default()))
+            {
+                CommitTerrain(draft.Environment);
+            }
+            statusLabel.Text = "场地已应用 · F5 试跑 · Esc 返回改装";
+            if (result == DialogResult.Yes) ToggleRunMode();
+            else viewport.Focus();
+        }
+
+        private void CommitTerrain(BlockEnvironment terrain)
+        {
+            terrain.Validate();
+            PushUndo(true);
+            assembly.Environment = terrain;
+            SyncArenaPickerFromEnvironment();
+            CommitAndRefresh(false, true);
+        }
+
         private void OnArenaPresetSelected()
         {
             if (suppressArenaEvent) return;
@@ -1856,7 +2055,7 @@ namespace ElectroForge.Desktop
                 var preset = assembly.Environment != null && !string.IsNullOrWhiteSpace(assembly.Environment.Preset)
                     ? assembly.Environment.Preset
                     : BlockEnvironment.PresetFlat;
-                var found = 0;
+                var found = -1;
                 for (var i = 0; i < ArenaPresetItems.Length; i++)
                 {
                     if (string.Equals(ArenaPresetItems[i][0], preset, StringComparison.OrdinalIgnoreCase))
@@ -1866,6 +2065,12 @@ namespace ElectroForge.Desktop
                     }
                 }
                 arenaPicker.SelectedIndex = found;
+                if (found < 0)
+                {
+                    if (arenaPicker.Items.Count == ArenaPresetItems.Length) arenaPicker.Items.Add("场地：自由造场");
+                    arenaPicker.SelectedIndex = ArenaPresetItems.Length;
+                }
+                else if (arenaPicker.Items.Count > ArenaPresetItems.Length) arenaPicker.Items.RemoveAt(ArenaPresetItems.Length);
             }
             finally { suppressArenaEvent = false; }
         }
@@ -1881,15 +2086,16 @@ namespace ElectroForge.Desktop
         private void AddQuickObstacle(string kind)
         {
             if (runMode) return;
-            PushUndo();
-            if (assembly.Environment == null) assembly.Environment = BlockEnvironment.Default();
-            if (assembly.Environment.Obstacles == null) assembly.Environment.Obstacles = new List<TerrainObstacle>();
-            var count = assembly.Environment.Obstacles.Count;
+            if (assembly.Environment != null && assembly.Environment.Obstacles != null && assembly.Environment.Obstacles.Count >= 256)
+            { statusLabel.Text = "场地最多支持 256 个障碍物"; return; }
+            var terrain = assembly.Copy().Environment ?? BlockEnvironment.Default();
+            if (terrain.Obstacles == null) terrain.Obstacles = new List<TerrainObstacle>();
+            var count = terrain.Obstacles.Count;
             var nextX = 0.16 + count * 0.09;
-            assembly.Environment.Preset = "custom";
-            assembly.Environment.Obstacles.Add(new TerrainObstacle
+            terrain.Preset = "custom";
+            terrain.Obstacles.Add(new TerrainObstacle
             {
-                Id = "obs_" + kind + "_" + (count + 1),
+                Id = "obs_" + Guid.NewGuid().ToString("N"),
                 Kind = kind,
                 X = nextX,
                 Y = 0.04,
@@ -1898,16 +2104,17 @@ namespace ElectroForge.Desktop
                 HeightZ = kind == "step" ? 0.006 : 0.005,
                 Rgba = kind == "step" ? "0.52 0.56 0.62 1" : "0.86 0.62 0.16 1"
             });
-            CommitAndRefresh(false);
-            statusLabel.Text = "已在 X=" + nextX.ToString("0.00", CultureInfo.InvariantCulture) + " m 添加三维静态碰撞体（" + kind + "）";
+            CommitTerrain(terrain);
+            statusLabel.Text = "已在 X=" + nextX.ToString("0.00", CultureInfo.InvariantCulture) + " m 添加障碍 · 点击「自由造场」调整位置和尺寸";
         }
 
         private void ClearObstacles()
         {
             if (runMode || assembly.Environment == null || assembly.Environment.Obstacles == null || assembly.Environment.Obstacles.Count == 0) return;
-            PushUndo();
-            assembly.Environment.Obstacles.Clear();
-            CommitAndRefresh(false);
+            var terrain = assembly.Copy().Environment;
+            terrain.Obstacles.Clear();
+            terrain.Preset = "custom";
+            CommitTerrain(terrain);
             statusLabel.Text = "已清除全部地形障碍物";
         }
 
@@ -1947,6 +2154,9 @@ namespace ElectroForge.Desktop
 
         private void SelectBlockType(string type)
         {
+            if (transformDraft != null) return;
+            selectedBlocks.Clear();
+            DrawSelection();
             if (placeMode && string.Equals(selectedType, type, StringComparison.OrdinalIgnoreCase))
             {
                 ExitToSelectMode();
@@ -1961,7 +2171,7 @@ namespace ElectroForge.Desktop
             BuildPalette();
             UpdatePartInfo();
             RefreshHoverPreviewAtCurrentMouse();
-            statusLabel.Text = "放置模式：" + BlockCatalog.Get(type).Name + " · 悬停在已有积木面上左键放置，按 Esc 或右键空白处放下";
+            statusLabel.Text = "放置 " + BlockCatalog.Get(type).Name + (freeGrid.Checked ? " · 空地或积木表面" : " · 贴面") + " · Q/E 微调 · Esc 放下";
         }
 
         private void ExitToSelectMode()
@@ -2036,6 +2246,9 @@ namespace ElectroForge.Desktop
 
         public void Render(Project project)
         {
+            if (transformDraft != null) FinishTransform(false);
+            selectedBlocks.Clear();
+            if (runMode) ToggleRunMode();
             projectName = project == null || string.IsNullOrWhiteSpace(project.Name) ? "electroforge_machine" : project.Name;
             assembly = project != null && project.Blocks != null ? project.Blocks.Copy() : BlockAssembly.Create();
             SyncArenaPickerFromEnvironment();
@@ -2045,31 +2258,26 @@ namespace ElectroForge.Desktop
             RebuildScene(true);
         }
 
-        private void PushUndo()
+        private void PushUndo(bool preserveCircuit = false)
         {
-            undoStack.Push(assembly.Copy());
+            undoStack.Push(new EditSnapshot { Model = assembly.Copy(), PreserveCircuit = preserveCircuit });
             redoStack.Clear();
             UpdateUndoButtons();
         }
 
-        private void Undo()
-        {
-            if (undoStack.Count == 0) return;
-            redoStack.Push(assembly.Copy());
-            assembly = undoStack.Pop();
-            SyncArenaPickerFromEnvironment();
-            UpdateUndoButtons();
-            CommitAndRefresh(false);
-        }
+        private void Undo() { RestoreEdit(undoStack, redoStack); }
+        private void Redo() { RestoreEdit(redoStack, undoStack); }
 
-        private void Redo()
+        private void RestoreEdit(Stack<EditSnapshot> source, Stack<EditSnapshot> destination)
         {
-            if (redoStack.Count == 0) return;
-            undoStack.Push(assembly.Copy());
-            assembly = redoStack.Pop();
+            if (runMode || source.Count == 0) return;
+            var edit = source.Pop();
+            destination.Push(new EditSnapshot { Model = assembly.Copy(), PreserveCircuit = edit.PreserveCircuit });
+            assembly = edit.Model;
             SyncArenaPickerFromEnvironment();
             UpdateUndoButtons();
-            CommitAndRefresh(false);
+            CommitAndRefresh(false, edit.PreserveCircuit);
+            statusLabel.Text = (source == undoStack ? "已撤销" : "已重做") + (edit.PreserveCircuit ? "沙盒设置" : "装配编辑");
         }
 
         private void UpdateUndoButtons()
@@ -2102,6 +2310,7 @@ namespace ElectroForge.Desktop
 
         private void RotateYaw()
         {
+            if (SelectionShortcut(Keys.R)) return;
             currentOrient = BlockOrientation.RotateYaw(currentOrient);
             UpdatePartInfo();
             RefreshHoverPreviewAtCurrentMouse();
@@ -2109,6 +2318,7 @@ namespace ElectroForge.Desktop
 
         private void RotatePitch()
         {
+            if (SelectionShortcut(Keys.F)) return;
             currentOrient = BlockOrientation.RotatePitch(currentOrient);
             UpdatePartInfo();
             RefreshHoverPreviewAtCurrentMouse();
@@ -2243,20 +2453,25 @@ namespace ElectroForge.Desktop
 
         private void ToggleRunMode()
         {
+            if (transformDraft != null) { statusLabel.Text = "请按 Enter 确认变换，或 Esc 取消预览后试跑。"; return; }
             if (runMode)
             {
                 liveTimer.Stop();
+                ReleaseDriveKeys();
                 if (liveSession != null && liveSession.RecordedFrames != null)
                     lastRecordedFrames = liveSession.RecordedFrames.Count;
                 runMode = false;
                 replayMode = false;
+                SetBuildToolsEnabled(true);
                 if (liveSession != null) { liveSession.Dispose(); liveSession = null; }
                 runControlBar.Visible = false;
                 telemetryChart.Visible = false;
                 palette.Visible = true;
-                mujocoBtn.Text = "运行物理 (MuJoCo)";
+                mujocoBtn.Text = "试跑 (F5)";
                 RebuildScene(true);
-                statusLabel.Text = "已返回构建模式 · 左/右键拖拽旋转视角，左键单击放置积木";
+                host.Focus();
+                viewport.Focus();
+                statusLabel.Text = "已返回构建 · 空格试跑 · 从下方选积木继续搭建";
                 NotifyStateChanged();
                 return;
             }
@@ -2273,26 +2488,48 @@ namespace ElectroForge.Desktop
                 BuildLiveScene(plan);
                 runMode = true;
                 replayMode = false;
+                if (assembly.MomentaryDrive) throttleSlider.Value = steerSlider.Value = 0;
+                SetBuildToolsEnabled(false);
+                simPaused = false;
+                UpdateDriveLabels();
                 palette.Visible = false;
                 telemetryChart.Bind(liveSession.RecordedFrames, -1);
                 telemetryChart.Visible = true;
                 runControlBar.Visible = true;
-                mujocoBtn.Text = "返回构建 (Esc)";
-                camDistance = Math.Max(0.45, camDistance);
+                mujocoBtn.Text = "返回 (Esc)";
+                mujocoBtn.Width = mujocoBtn.PreferredSize.Width;
+                FocusCameraOnAssembly(true);
+                camDistance = Math.Max(0.72, camDistance);
                 ApplyCameraTransform();
                 liveSession.SetControls(throttleSlider.Value / 100.0, steerSlider.Value / 100.0, powerSwitch.Checked);
                 ApplyLiveFrame(liveSession.CaptureFrame());
                 liveTimer.Start();
                 host.Focus();
                 viewport.Focus();
-                statusLabel.Text = "MuJoCo " + liveSession.VersionString + " 实时运行中 · W/S 油门 · A/D 转向 · Space 电源 · 拖拽跟随视角 · Esc 返回";
+                statusLabel.Text = "MuJoCo " + liveSession.VersionString + " 实时运行中 · " + driveKeys[4] + " 归零 · Esc 返回";
                 NotifyStateChanged();
             }
             catch (Exception ex)
             {
                 if (liveSession != null) { liveSession.Dispose(); liveSession = null; }
+                liveTimer.Stop();
+                runMode = false;
+                SetBuildToolsEnabled(true);
+                palette.Visible = true;
+                runControlBar.Visible = telemetryChart.Visible = false;
+                mujocoBtn.Text = "试跑 (F5)";
+                RebuildScene(true);
                 System.Windows.Forms.MessageBox.Show(this, ex.Message, "MuJoCo 实时运行失败");
             }
+        }
+
+        private void SetBuildToolsEnabled(bool enabled)
+        {
+            foreach (Control tool in topBar.Controls)
+                if (tool != mujocoBtn) tool.Visible = driveTools.Contains(tool) ? !enabled : enabled;
+            foreach (var tool in transformTools) tool.Visible = false;
+            sidePanel.Visible = enabled;
+            if (enabled) UpdateUndoButtons();
         }
 
         private void BuildLiveScene(CompiledMachinePlan plan)
@@ -2303,6 +2540,8 @@ namespace ElectroForge.Desktop
             activePins.Clear();
             bodyQuats.Clear();
             bodyTranslates.Clear();
+            liveLocalCenters.Clear();
+            liveBodyTransforms.Clear();
             ghostVisual = null;
             snapFaceVisual = null;
             rubberWireVisual = null;
@@ -2335,6 +2574,10 @@ namespace ElectroForge.Desktop
 
                 bodyQuats.Add(qRot);
                 bodyTranslates.Add(trans);
+                liveBodyTransforms.Add(xform);
+                var centers = bodySpec.Blocks.Select(BlockCenter).ToList();
+                liveLocalCenters.Add(bodySpec.IsCenteredLocal || centers.Count == 0 ? new Point3D() :
+                    new Point3D(centers.Average(p => p.X), centers.Average(p => p.Y), centers.Average(p => p.Z)));
                 viewport.Children.Add(group);
             }
         }
@@ -2342,6 +2585,7 @@ namespace ElectroForge.Desktop
         private void OnLiveTick()
         {
             if (!runMode || liveSession == null) { liveTimer.Stop(); return; }
+            if (heldDriveKeys.Count > 0 && (!ContainsFocus || Form.ActiveForm != FindForm())) ReleaseDriveKeys();
             if (simPaused) return;
             try
             {
@@ -2376,7 +2620,7 @@ namespace ElectroForge.Desktop
                     "m/s · Vbus=" + frame.BusVolts.ToString("0.00", inv) +
                     "V · I=" + frame.TotalCurrentAmps.ToString("0.00", inv) +
                     "A · 俯仰 " + frame.PitchDeg.ToString("+0.0;-0.0;0.0", inv) +
-                    "° · 接触 " + frame.ContactCount;
+                    "° · 接触 " + frame.ContactCount + " · " + driveKeys[4] + " 归零";
             }
             catch (Exception ex)
             {
@@ -2388,18 +2632,26 @@ namespace ElectroForge.Desktop
         private void FollowChassisCamera(SimFrame frame)
         {
             if (pointerDown || frame == null || frame.Poses == null || frame.Poses.Length == 0) return;
-            var p0 = frame.Poses[0];
-            // Smooth camera target tracking so the driving car never drives off-screen!
+            var center = LiveCenter();
             camTarget = new Point3D(
-                camTarget.X + (p0.X + 0.05 - camTarget.X) * 0.18,
-                camTarget.Y + (p0.Y + 0.04 - camTarget.Y) * 0.18,
-                camTarget.Z + (Math.Max(0.02, p0.Z) - camTarget.Z) * 0.18);
+                camTarget.X + (center.X - camTarget.X) * 0.32,
+                camTarget.Y + (center.Y - camTarget.Y) * 0.32,
+                camTarget.Z + (Math.Max(0.02, center.Z) - camTarget.Z) * 0.32);
             ApplyCameraTransform();
+        }
+
+        private Point3D LiveCenter()
+        {
+            var total = new Vector3D();
+            for (int i = 0; i < liveLocalCenters.Count; i++)
+                total += (Vector3D)liveBodyTransforms[i].Transform(liveLocalCenters[i]);
+            return (Point3D)(total / Math.Max(1, liveLocalCenters.Count));
         }
 
         private void ApplyLiveFrame(SimFrame frame)
         {
             if (frame == null || frame.Poses == null) return;
+            // The physical ground is infinite. Shift only the visual tile by whole grid periods.
             var count = Math.Min(frame.Poses.Length, bodyQuats.Count);
             for (var i = 0; i < count; i++)
             {
@@ -2409,11 +2661,16 @@ namespace ElectroForge.Desktop
                 bodyTranslates[i].OffsetY = p.Y;
                 bodyTranslates[i].OffsetZ = p.Z;
             }
+            var center = LiveCenter();
+            floorOffset.OffsetX = Math.Round(center.X);
+            floorOffset.OffsetY = Math.Round(center.Y);
         }
 
         private void ResetRunPose()
         {
             if (liveSession == null) return;
+            simPaused = false;
+            UpdateDriveLabels();
             replayMode = false;
             liveSession.Reset();
             camTarget = new Point3D(0.05, 0.04, 0.03);
@@ -2427,6 +2684,8 @@ namespace ElectroForge.Desktop
         {
             if (liveSession == null || liveSession.RecordedFrames.Count == 0) return;
             replayMode = true;
+            simPaused = false;
+            UpdateDriveLabels();
             replayIndex = 0;
             if (!liveTimer.Enabled) liveTimer.Start();
         }
@@ -2588,9 +2847,10 @@ namespace ElectroForge.Desktop
 
         // ==================== Scene Rendering ====================
 
-        private void CommitAndRefresh(bool focusCamera)
+        private void CommitAndRefresh(bool focusCamera, bool preserveCircuit = false)
         {
-            if (BlocksChanged != null) BlocksChanged(assembly.Copy());
+            lastRecordedFrames = 0;
+            if (BlocksChanged != null) BlocksChanged(assembly.Copy(), preserveCircuit);
             RebuildScene(focusCamera);
         }
 
@@ -2699,6 +2959,7 @@ namespace ElectroForge.Desktop
             UpdateSummary();
             RefreshAssemblyTree();
             RefreshWiringInspector();
+            DrawSelection();
             if (focusCamera)
             {
                 FocusCameraOnAssembly(true);
@@ -2755,6 +3016,7 @@ namespace ElectroForge.Desktop
                 viewport.Children.Add(new BoxVisual3D
                 {
                     Center = new Point3D(0, 0, -0.01),
+                    Transform = floorOffset,
                     Length = 6.0,
                     Width = 6.0,
                     Height = 0.02,
@@ -2768,6 +3030,7 @@ namespace ElectroForge.Desktop
             viewport.Children.Add(new GridLinesVisual3D
             {
                 Center = new Point3D(0.05, 0.04, isLiveRun ? 0.0005 : groundZ),
+                Transform = isLiveRun ? floorOffset : Transform3D.Identity,
                 Length = isLiveRun ? 6.0 : 0.80,
                 Width = isLiveRun ? 6.0 : 0.80,
                 MinorDistance = isLiveRun ? 0.1 : g,
@@ -3144,7 +3407,7 @@ namespace ElectroForge.Desktop
 
         private void UpdateGhost(int x, int y, int z, SnapFaceHighlight snapFace)
         {
-            ghostValid = assembly.CanPlace(selectedType, x, y, z, currentOrient, out ghostReason);
+            ghostValid = CanPlaceHere(x, y, z, out ghostReason);
 
             if (ghostVisual != null) viewport.Children.Remove(ghostVisual);
             if (snapFaceVisual != null) { viewport.Children.Remove(snapFaceVisual); snapFaceVisual = null; }
@@ -3179,7 +3442,7 @@ namespace ElectroForge.Desktop
                 string mReason;
                 if (my != y)
                 {
-                    var mValid = assembly.CanPlace(selectedType, x, my, z, currentOrient, out mReason);
+                    var mValid = CanPlaceHere(x, my, z, out mReason);
                     var mProbe = new BlockInstance { Id = "ghost_m", Type = selectedType, X = x, Y = my, Z = z, Orient = currentOrient };
                     ghostVisual.Children.Add(CreateGhostBlockVisual(mProbe, mValid));
                 }
@@ -3271,17 +3534,16 @@ namespace ElectroForge.Desktop
                 return true;
             }
 
-            // Only project onto empty ground plane when the scene has no blocks yet (avoids a floating red ghost chasing the cursor!)
-            if (assembly.Instances.Count > 0) return false;
+            if (!freeGrid.Checked && assembly.Instances.Count > 0) return false;
 
             var ray = Viewport3DHelper.Point2DtoRay3D(viewport.Viewport, mousePos);
             if (ray != null && Math.Abs(ray.Direction.Z) > 1e-5)
             {
-                var t = (0.0 - ray.Origin.Z) / ray.Direction.Z;
+                var t = (snapOffsetNudge * g - ray.Origin.Z) / ray.Direction.Z;
                 if (t > 0 && t < 15.0)
                 {
                     var p = ray.Origin + ray.Direction * t;
-                    if (Math.Abs(p.X) <= 1.2 && Math.Abs(p.Y) <= 1.2)
+                    if (Math.Abs(p.X) <= 50 && Math.Abs(p.Y) <= 50)
                     {
                         tx = (int)Math.Floor(p.X / g) - newSz[0] / 2;
                         ty = (int)Math.Floor(p.Y / g) - newSz[1] / 2;

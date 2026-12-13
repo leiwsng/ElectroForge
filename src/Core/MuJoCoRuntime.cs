@@ -615,20 +615,9 @@ namespace ElectroForge.Core
                 foreach (var act in plan.Actuators)
                 {
                     if (act.Index < 0 || act.Index >= nu) continue;
-                    if (act.Kind == "wheel")
+                    if (act.Kind == "wheel" || act.Kind == "hinge" || act.Kind == "linear")
                     {
-                        var cmd = act.Side == "left" ? Throttle - Steer * 0.7
-                            : (act.Side == "right" ? Throttle + Steer * 0.7 : Throttle);
-                        cmd = Math.Max(-1.0, Math.Min(1.0, cmd));
-                        ctrlBuf[act.Index] = cmd * act.MaxCtrl;
-                    }
-                    else if (act.Kind == "hinge")
-                    {
-                        ctrlBuf[act.Index] = Steer * act.MaxCtrl;
-                    }
-                    else if (act.Kind == "linear")
-                    {
-                        ctrlBuf[act.Index] = Throttle * act.MaxCtrl;
+                        ctrlBuf[act.Index] = act.Demand(Throttle, Steer) * act.MaxCtrl;
                     }
                 }
             }

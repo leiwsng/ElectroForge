@@ -243,6 +243,8 @@ namespace ElectroForge.Desktop
 
         private void PersistInstrumentSettings(SchematicInstrument instrument)
         {
+            var liveModel = project == null ? null : FindInstrument(project, instrument.Id);
+            if (liveModel != null && !ReferenceEquals(liveModel, instrument)) liveModel.CopySettingsFrom(instrument);
             dirty = true;
             revision++;
             Text = "ElectroForge · " + name.Text.Trim() + " *";

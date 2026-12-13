@@ -99,9 +99,10 @@ namespace ElectroForge.Desktop
         /// <summary>Rebound whenever the project list is deep-copied by an edit.</summary>
         internal SchematicInstrument Instrument { get { return instrument; } set { instrument = value; } }
 
-        internal ScopePanel(SchematicInstrument instrument, Action<SchematicInstrument> changed, Action run, Action configure)
+        internal ScopePanel(SchematicInstrument initial, Action<SchematicInstrument> changed, Action run, Action configure)
         {
-            this.instrument = instrument;
+            // Event handlers must use the current model after the workspace rebinds this panel.
+            instrument = initial;
             this.changed = changed;
             Dock = DockStyle.Fill;
             BackColor = Theme.Surface;
@@ -394,9 +395,9 @@ namespace ElectroForge.Desktop
         internal SchematicInstrument Instrument { get { return instrument; } set { instrument = value; } }
         internal bool AcMode { get { return instrument.AcMode; } }
 
-        internal MeterPanel(SchematicInstrument instrument, Action<SchematicInstrument> changed, Action run, Action configure)
+        internal MeterPanel(SchematicInstrument initial, Action<SchematicInstrument> changed, Action run, Action configure)
         {
-            this.instrument = instrument;
+            instrument = initial;
             this.changed = changed;
             rerun = run;
             Dock = DockStyle.Fill;

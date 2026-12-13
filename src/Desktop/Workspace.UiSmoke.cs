@@ -168,10 +168,10 @@ namespace ElectroForge.Desktop
                 check(voltWindow.Meter.TargetText.Contains("V(out) − V(0)"), "电压表目标与正方向", voltWindow.Meter.TargetText);
 
                 // --- Ammeter in series -------------------------------------------------------
-                var project = Snapshot();
-                var source = project.Parts[0];
-                var upper = project.Parts[1];
-                var bridge = project.Wires.FirstOrDefault(wire =>
+                var meterProject = Snapshot();
+                var source = meterProject.Parts[0];
+                var upper = meterProject.Parts[1];
+                var bridge = meterProject.Wires.FirstOrDefault(wire =>
                     (wire.From.Id == source.Id && wire.To.Id == upper.Id) || (wire.From.Id == upper.Id && wire.To.Id == source.Id));
                 if (bridge != null) ChangeSchematic(() => SchematicConnections.RemoveWire(Snapshot(), bridge.Id));
                 Pump(200);
@@ -193,9 +193,11 @@ namespace ElectroForge.Desktop
                 var ampWindow = instrumentWindows[ammeter.Id];
                 PumpTask(RunInstrument(ammeter.Id));
                 Pump(300);
-                check(ampWindow.Meter.ReadingText.StartsWith("2.49987", StringComparison.Ordinal) &&
-                    ampWindow.Meter.ReadingText.EndsWith("mA", StringComparison.Ordinal),
-                    "电流表串联读 2.499875 mA", ampWindow.Meter.ReadingText);
+                // The 10 MΩ voltmeter is still across R2 when the 0.1 Ω ammeter is inserted.
+                var loadedR2 = 1.0 / (1.0 / 1000 + 1.0 / 1e7);
+                var expectedMa = 5000.0 / (1000 + 0.1 + loadedR2);
+                check(ampWindow.Meter.ReadingText == expectedMa.ToString("G8", CultureInfo.InvariantCulture) + " mA",
+                    "双表同时接入时的串联电流", ampWindow.Meter.ReadingText);
                 var screen = Screen.FromControl(this).WorkingArea;
                 voltWindow.Form.Location = new Point(screen.Left + 12, screen.Top + 12);
                 ampWindow.Form.Location = new Point(Math.Max(screen.Left + 12, screen.Right - ampWindow.Form.Width - 12), screen.Top + 12);
@@ -254,6 +256,38 @@ namespace ElectroForge.Desktop
                 check(view.Width > 200 && explorer.Width > 150, "窄窗保留画布与浏览器", view.Width + "px / " + explorer.Width + "px");
                 Size = restore;
                 Pump(400);
+
+                note("STEP 带接线的机电沙盒场地撤销、重做和存储");
+                CloseAllInstrumentPanels();
+                var sandbox = Project.Create("造场验收");
+                sandbox.Blocks = BlockAssembly.DemoCar();
+                sandbox.Blocks.Environment = BlockEnvironment.Default();
+                int netCount;
+                BlockCircuitSync.SyncToProject(sandbox.Blocks, sandbox, out netCount);
+                SetProject(sandbox, null);
+                SetStage(1);
+                Pump(400);
+                var forge = modelView.Controls.OfType<Forge3DView>().Single();
+                var beforeWires = Json.ToString(project.Blocks.Wires);
+                var beforeParts = Json.ToString(project.Parts);
+                forge.ApplyArenaPreset(BlockEnvironment.PresetBumpsSteps);
+                check(project.Blocks.Environment.Obstacles.Count > 0, "应用障碍场地", null);
+                forge.HandleForgeShortcut(Keys.Control | Keys.Z);
+                check(project.Blocks.Environment.Obstacles.Count == 0, "带接线装配撤销场地", null);
+                forge.HandleForgeShortcut(Keys.Control | Keys.Y);
+                check(project.Blocks.Environment.Obstacles.Count > 0, "带接线装配重做场地", null);
+                check(project.Parts.Count > 0 && project.Blocks.Wires.Count > 0 &&
+                    Json.ToString(project.Blocks.Wires) == beforeWires && Json.ToString(project.Parts) == beforeParts,
+                    "场地修改保留接线和原理图", null);
+                var arenaFile = Path.ChangeExtension(file, ".arena.efproj");
+                try
+                {
+                    ProjectStore.Save(arenaFile, Snapshot(false));
+                    var restored = ProjectStore.Load(arenaFile);
+                    check(restored.Blocks.Environment.Preset == BlockEnvironment.PresetBumpsSteps &&
+                        Json.ToString(restored.Blocks.Wires) == beforeWires, "场地及导线随工程保存重开", null);
+                }
+                finally { if (File.Exists(arenaFile)) File.Delete(arenaFile); }
             }
             catch (Exception error)
             {

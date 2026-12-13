@@ -26,6 +26,8 @@ namespace ElectroForge.Core
         [DataMember(Name = "environment", EmitDefaultValue = false, Order = 6)] public BlockEnvironment Environment { get; set; }
         [DataMember(Name = "constraints", EmitDefaultValue = false, Order = 7)] public List<BlockConstraint> Constraints { get; set; }
         [DataMember(Name = "lastSimulation", EmitDefaultValue = false, Order = 8)] public BlockSimulationReport LastSimulation { get; set; }
+        [DataMember(Name = "driveKeys", EmitDefaultValue = false, Order = 9)] public string[] DriveKeys { get; set; }
+        [DataMember(Name = "momentaryDrive", EmitDefaultValue = false, Order = 10)] public bool MomentaryDrive { get; set; }
 
         public static BlockAssembly Create()
         {
@@ -47,6 +49,16 @@ namespace ElectroForge.Core
 
         public bool CanPlace(string type, int x, int y, int z, int orient, out string reason)
         {
+            return CheckPlacement(type, x, y, z, orient, true, out reason);
+        }
+
+        public bool CanPlaceOnGrid(string type, int x, int y, int z, int orient, out string reason)
+        {
+            return CheckPlacement(type, x, y, z, orient, false, out reason);
+        }
+
+        private bool CheckPlacement(string type, int x, int y, int z, int orient, bool requireContact, out string reason)
+        {
             reason = null;
             BlockDefinition def;
             if (!BlockCatalog.TryGet(type, out def)) { reason = "未知积木类型：" + type; return false; }
@@ -64,7 +76,7 @@ namespace ElectroForge.Core
                     return false;
                 }
             }
-            if (Instances.Count > 0 && !Instances.Any(i => Touches(i, candidate)))
+            if (requireContact && Instances.Count > 0 && !Instances.Any(i => Touches(i, candidate)))
             {
                 reason = "新积木必须贴附在已有积木的某个面上。";
                 return false;
@@ -72,10 +84,20 @@ namespace ElectroForge.Core
             return true;
         }
 
+        public BlockInstance PlaceOnGrid(string type, int x, int y, int z, int orient = 0)
+        {
+            return InsertBlock(type, x, y, z, orient, false);
+        }
+
         public BlockInstance Place(string type, int x, int y, int z, int orient = 0)
         {
+            return InsertBlock(type, x, y, z, orient, true);
+        }
+
+        private BlockInstance InsertBlock(string type, int x, int y, int z, int orient, bool requireContact)
+        {
             string reason;
-            if (!CanPlace(type, x, y, z, orient, out reason))
+            if (!CheckPlacement(type, x, y, z, orient, requireContact, out reason))
                 throw new InvalidDataException(reason);
             var block = new BlockInstance
             {
@@ -278,6 +300,8 @@ namespace ElectroForge.Core
                         throw new InvalidDataException("操作输入绑定引用了无效积木或输入源。");
                 }
             }
+            if (DriveKeys != null && !DriveController.Valid(DriveKeys))
+                throw new InvalidDataException("驾驶控制器键位无效或重复。");
             if (Environment != null)
             {
                 Environment.Validate();
@@ -454,11 +478,9 @@ namespace ElectroForge.Core
 
             // Compute vertical clearance so lowest geometry sits slightly above z = 0
             double minZ = 0;
-            double midY = 0;
             if (Instances.Count > 0)
             {
                 minZ = double.MaxValue;
-                midY = Instances.Average(b => (b.Y + EffectiveSize(b)[1] * 0.5) * g);
                 foreach (var b in Instances)
                 {
                     var d = BlockCatalog.Get(b.Type);
@@ -527,6 +549,8 @@ namespace ElectroForge.Core
             for (var cIdx = 0; cIdx < clusters.Count; cIdx++)
             {
                 var cluster = clusters[cIdx];
+                // Each disconnected chassis has its own steering centreline.
+                var midY = cluster.Average(b => (b.Y + EffectiveSize(b)[1] * 0.5) * g);
                 var bodyName = "chassis_" + cIdx;
                 plan.Bodies.Add(new CompiledBodySpec { BodyName = bodyName, IsCenteredLocal = false, Blocks = cluster.ToList() });
                 sb.AppendLine("    <body name=\"" + bodyName + "\" pos=\"0 0 " + f(liftZ) + "\">");
@@ -618,6 +642,8 @@ namespace ElectroForge.Core
             }
             sb.AppendLine("</mujoco>");
             plan.MjcfXml = sb.ToString();
+            foreach (var actuator in plan.Actuators)
+                actuator.Route = DriveController.RouteFor(this, actuator.BlockId);
             return plan;
         }
 
@@ -1661,6 +1687,24 @@ namespace ElectroForge.Core
         public string Kind { get; set; }
         public string Side { get; set; }
         public double MaxCtrl { get; set; }
+        public DriveRoute Route { get; internal set; }
+
+        public double Demand(double throttle, double steer)
+        {
+            var value = Kind == "hinge" ? steer : throttle;
+            if (Kind == "wheel")
+                value += Side == "left" ? -steer * .7 : Side == "right" ? steer * .7 : 0;
+            switch (Route)
+            {
+                case DriveRoute.Throttle: value = throttle; break;
+                case DriveRoute.ThrottleReverse: value = -throttle; break;
+                case DriveRoute.Steer: value = steer; break;
+                case DriveRoute.SteerReverse: value = -steer; break;
+                case DriveRoute.Reverse: value = -value; break;
+                case DriveRoute.Neutral: return 0;
+            }
+            return Math.Max(-1, Math.Min(1, value));
+        }
     }
 
     public sealed class BlockDefinition

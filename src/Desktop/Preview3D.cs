@@ -42,6 +42,8 @@ namespace ElectroForge.Desktop
         private readonly Panel inspector = new Panel { Dock = DockStyle.Right, Width = 296, BackColor = Theme.SurfaceAlt, AutoScroll = true, Padding = new Padding(10) };
         private readonly Timer playback = new Timer { Interval = 30 };
         private Forge3DView forgeView;
+        private readonly FlowLayoutPanel legacyTools;
+        private readonly ElementHost legacyHost;
         private bool forgeMode;
 
         private ModelVisual3D attached;
@@ -56,7 +58,7 @@ namespace ElectroForge.Desktop
         private string selectedBodyId;
 
         internal event Action<MechanicalWorld> MechanicalChanged;
-        internal event Action<BlockAssembly> BlocksChanged;
+        internal event Action<BlockAssembly, bool> BlocksChanged;
         internal event Action<BlockAssembly> SyncSchematicRequested;
         internal event Action LoadCarRequested;
         internal event Action ForgeStateChanged;
@@ -68,6 +70,8 @@ namespace ElectroForge.Desktop
         internal BlockAssembly CurrentForgeBlocks { get { return forgeView != null ? forgeView.CurrentBlocks : (currentProject != null ? currentProject.Blocks : null); } }
 
         internal void ToggleForgeRunMode() { if (forgeView != null) forgeView.ToggleRunModePublic(); }
+        internal bool HandleDriveKey(Keys key) { return IsForgeRunMode && forgeView.HandleForgeShortcut(key); }
+        internal void ReleaseDriveKey(Keys key) { if (IsForgeRunMode) forgeView.ReleaseDriveKey(key); }
         internal void ToggleForgeWireMode() { if (forgeView != null) forgeView.ToggleWireModePublic(); }
         internal void TriggerForgeSync() { if (forgeView != null) forgeView.TriggerSyncElectrical(); }
         internal void TriggerForgeExportBom() { if (forgeView != null) forgeView.TriggerExportBom(); }
@@ -91,7 +95,7 @@ namespace ElectroForge.Desktop
             viewport.Camera = new PerspectiveCamera(new Point3D(0.7, -0.9, 0.65), new Vector3D(-0.7, 0.9, -0.5),
                 new Vector3D(0, 0, 1), 42);
 
-            var topBar = Workspace.Toolbar();
+            var topBar = legacyTools = Workspace.Toolbar();
             topBar.Dock = DockStyle.Top;
             topBar.AutoSize = true;
             topBar.WrapContents = true;
@@ -109,7 +113,7 @@ namespace ElectroForge.Desktop
             topBar.Controls.AddRange(new Control[] { forgeBtn, carBtn, enableBtn, runBtn, playBtn, resetBtn, telemetry });
 
             BuildInspector();
-            var host = new ElementHost { Dock = DockStyle.Fill, Child = viewport, AccessibleName = "三维装配与运行视口" };
+            var host = legacyHost = new ElementHost { Dock = DockStyle.Fill, Child = viewport, AccessibleName = "三维装配与运行视口" };
             Controls.Add(host);
             Controls.Add(inspector);
             Controls.Add(topBar);
@@ -229,15 +233,17 @@ namespace ElectroForge.Desktop
         private void ShowForge3D(bool enable)
         {
             forgeMode = enable;
+            legacyTools.Visible = inspector.Visible = legacyHost.Visible = !enable;
+            if (enable) playback.Stop();
             if (enable)
             {
                 if (forgeView == null)
                 {
                     forgeView = new Forge3DView();
-                    forgeView.BlocksChanged += blocks =>
+                    forgeView.BlocksChanged += (blocks, preserveCircuit) =>
                     {
                         if (currentProject != null) currentProject.Blocks = blocks;
-                        if (BlocksChanged != null) BlocksChanged(blocks);
+                        if (BlocksChanged != null) BlocksChanged(blocks, preserveCircuit);
                     };
                     forgeView.SyncSchematicRequested += blocks =>
                     {
