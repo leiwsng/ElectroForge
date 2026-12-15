@@ -269,6 +269,7 @@ namespace ElectroForge.Core
                 Guid g;
                 if (i == null || !Guid.TryParse(i.Id, out g) || !ids.Add(i.Id))
                     throw new InvalidDataException("积木实例 ID 无效或重复。");
+                if (i.VisualMesh != null) i.VisualMesh.Validate();
                 if (i.Orient < 0 || i.Orient >= 24)
                     throw new InvalidDataException("积木 " + i.Id + " 的朝向无效。");
                 BlockCatalog.Get(i.Type);
@@ -1323,6 +1324,7 @@ namespace ElectroForge.Core
     [DataContract]
     public sealed class BlockInstance
     {
+        [DataMember(Name = "visualMesh", EmitDefaultValue = false, Order = 11)] public BlenderMesh VisualMesh { get; set; }
         [DataMember(Name = "id", Order = 1)] public string Id { get; set; }
         [DataMember(Name = "type", Order = 2)] public string Type { get; set; }
         [DataMember(Name = "x", Order = 3)] public int X { get; set; }

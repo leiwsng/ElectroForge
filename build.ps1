@@ -46,7 +46,7 @@ function Invoke-Compiler([string[]] $CompilerArguments) {
     if ($LASTEXITCODE -ne 0) { throw 'Windows 编译失败。' }
 }
 $core = Join-Path $stage 'ElectroForge.Core.dll'
-Invoke-Compiler ($common + @('/target:library', "/out:$core") + $coreSources)
+Invoke-Compiler ($common + @('/target:library', "/out:$core", "/resource:$PSScriptRoot\src\Core\blender.py,ElectroForge.blender.py") + $coreSources)
 $wpfRoot = Join-Path (Split-Path -Parent $compiler) 'WPF'
 $wpf = 'PresentationFramework.dll', 'PresentationCore.dll', 'WindowsBase.dll', 'WindowsFormsIntegration.dll' |
     ForEach-Object { '/r:' + (Join-Path $wpfRoot $_) }

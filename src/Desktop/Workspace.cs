@@ -57,6 +57,7 @@ namespace ElectroForge.Desktop
 
         internal Workspace()
         {
+            if (BlenderPlugin.Find() != null) plugins.Register(new BlenderPlugin());
             Text = "ElectroForge";
             AccessibleName = "ElectroForge 中文电路工作台";
             StartPosition = FormStartPosition.CenterScreen;

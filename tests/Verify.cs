@@ -150,6 +150,8 @@ internal static class Verify
         Console.WriteLine("Validation, missing solver, atomic save/reopen: OK");
         VerifyFirstVersion(solver, args[0]);
         VerifyTopology(solver);
+        VerifyBlenderBackend();
+        VerifyPhaseB1ReusableComponents();
         return 0;
     }
 
@@ -1299,7 +1301,7 @@ internal static class Verify
             }
         }
         VerifyForge3DPhase4M1(mjStatus);
-        VerifyPhaseAPowerCredibility(mjStatus);
+        VerifyPhaseAPowerCredibility(mjStatus, new SpiceSolver(SpiceSolver.Find()));
         Console.WriteLine("Forge3D BlockAssembly + 3D->2D ngspice sync (" + elec.SuppliedWatts.ToString("0.00", CultureInfo.InvariantCulture) +
             " W, MuJoCo=" + (mjStatus.Available ? mjStatus.VersionString : "not-installed") + "): OK");
     }
@@ -1316,7 +1318,7 @@ internal static class Verify
                 string.Equals(wire.ToTerminal, termA, StringComparison.OrdinalIgnoreCase));
     }
 
-    private static void VerifyPhaseAPowerCredibility(MuJoCoStatus mjStatus)
+    private static void VerifyPhaseAPowerCredibility(MuJoCoStatus mjStatus, ISolver solver)
     {
         if (mjStatus == null || !mjStatus.Available)
         {
@@ -1324,24 +1326,14 @@ internal static class Verify
             return;
         }
 
+        var inv = CultureInfo.InvariantCulture;
         Func<string, BlockAssembly, bool, BlockSimulationReport> runAndLog = (label, asm, powerOn) =>
         {
-            asm.Environment = BlockEnvironment.FromPreset(BlockEnvironment.PresetFlat);
-            double initX = 0, initY = 0, initZ = 0;
-            using (var probeSession = MuJoCoRuntime.CreateSession(asm.CompilePlan("phase_a_init_" + label)))
-            {
-                var f0 = probeSession.CaptureFrame();
-                if (f0.Poses != null && f0.Poses.Length > 0)
-                {
-                    initX = f0.Poses[0].X;
-                    initY = f0.Poses[0].Y;
-                    initZ = f0.Poses[0].Z;
-                }
-            }
+            if (asm.Environment == null)
+                asm.Environment = BlockEnvironment.FromPreset(BlockEnvironment.PresetFlat);
             var rep = MuJoCoSession.RunCoupledScenario(asm, 2.0, 0.75, 0.0, powerOn);
-            var inv = CultureInfo.InvariantCulture;
             Console.WriteLine("PhaseA [" + label + "] init=(" +
-                initX.ToString("0.000000", inv) + "," + initY.ToString("0.000000", inv) + "," + initZ.ToString("0.000000", inv) +
+                rep.InitialX.ToString("0.000000", inv) + "," + rep.InitialY.ToString("0.000000", inv) + "," + rep.InitialZ.ToString("0.000000", inv) +
                 ") final=(" +
                 rep.FinalX.ToString("0.000000", inv) + "," + rep.FinalY.ToString("0.000000", inv) + "," + rep.FinalZ.ToString("0.000000", inv) +
                 ") peakI=" + rep.PeakCurrentAmps.ToString("0.000000", inv) + "A peakTau=" +
@@ -1349,18 +1341,41 @@ internal static class Verify
             return rep;
         };
 
-        // 1. Complete 5-wire DemoCar (normal control)
+        // 1. Complete 5-wire DemoCar (normal control) + topology caching check across 1000 physics steps
         var fullCar = BlockAssembly.DemoCar();
         var fullRep = runAndLog("full_5wires", fullCar, true);
+        if (!fullRep.Available || fullRep.HasNaNOrDivergence || fullRep.FinalX <= 0.50 ||
+            !Circuit.Finite(fullRep.PeakCurrentAmps) || fullRep.PeakCurrentAmps <= 0.1 ||
+            fullRep.Branches == null || fullRep.Branches.Count != 2 ||
+            fullRep.Branches.Any(b => b.Status != "closed" || b.PeakSupplyCurrentAmps <= 0.5 || b.PeakAbsActiveTorqueNm <= 0.02))
+            throw new Exception("Phase A full 5-wire baseline failed: X=" + fullRep.FinalX + ", peakI=" + fullRep.PeakCurrentAmps);
+
+        var cachePlan = fullCar.CompilePlan("cache_check");
+        using (var cacheSession = MuJoCoRuntime.CreateSession(cachePlan))
+        {
+            for (var step = 0; step < 125; step++)
+                cacheSession.StepCoupled(fullCar, 0.75, 0.0, true, 8, false);
+        }
+        if (cachePlan.TopologyRebuildCount != 1)
+            throw new Exception("Topology must be cached and NOT rebuilt per 2ms step: rebuildCount=" + cachePlan.TopologyRebuildCount);
 
         // 2. Zero-wire DemoCar (passive settling control)
         var noWireCar = BlockAssembly.DemoCar();
         noWireCar.Wires.Clear();
         var noWireRep = runAndLog("no_wires", noWireCar, true);
+        if (!noWireRep.Available || noWireRep.HasNaNOrDivergence ||
+            Math.Abs(noWireRep.PeakCurrentAmps) > 1e-6 || Math.Abs(noWireRep.PeakTorqueNm) > 1e-6 ||
+            noWireRep.Branches.Any(b => b.PeakSupplyCurrentAmps > 1e-6 || b.PeakAbsActiveTorqueNm > 1e-6))
+            throw new Exception("Phase A no-wire control must have <=1uA and <=1uNm: peakI=" + noWireRep.PeakCurrentAmps + ", peakTau=" + noWireRep.PeakTorqueNm);
 
         // 3. Switch-off DemoCar (powerOn=false)
         var swOffCar = BlockAssembly.DemoCar();
         var swOffRep = runAndLog("switch_off", swOffCar, false);
+        if (!swOffRep.Available || swOffRep.HasNaNOrDivergence ||
+            Math.Abs(swOffRep.PeakCurrentAmps) > 1e-6 || Math.Abs(swOffRep.PeakTorqueNm) > 1e-6 ||
+            Math.Abs(swOffRep.FinalX - noWireRep.FinalX) > 0.005)
+            throw new Exception("Phase A switch-off failed: X=" + swOffRep.FinalX + " vs noWire=" + noWireRep.FinalX +
+                ", peakI=" + swOffRep.PeakCurrentAmps + ", peakTau=" + swOffRep.PeakTorqueNm);
 
         // 4. Single-wire DemoCar: keep ONLY battery(+) <-> switch(IN) selected by terminal identity
         var singleWireCar = BlockAssembly.DemoCar();
@@ -1372,27 +1387,233 @@ internal static class Verify
         if (singleWireCar.Wires.Count != 1)
             throw new Exception("Expected exactly 1 battery(+)->switch(IN) wire selected by terminal identity, found " + singleWireCar.Wires.Count);
         var singleWireRep = runAndLog("single_wire_bat_pos_to_sw_in", singleWireCar, true);
-
-        if (!fullRep.Available || fullRep.HasNaNOrDivergence || fullRep.FinalX <= 0.50 ||
-            !Circuit.Finite(fullRep.PeakCurrentAmps) || fullRep.PeakCurrentAmps <= 0.1)
-            throw new Exception("Phase A full 5-wire baseline failed: X=" + fullRep.FinalX + ", peakI=" + fullRep.PeakCurrentAmps);
-
-        if (!noWireRep.Available || noWireRep.HasNaNOrDivergence ||
-            Math.Abs(noWireRep.PeakCurrentAmps) > 1e-6 || Math.Abs(noWireRep.PeakTorqueNm) > 1e-6)
-            throw new Exception("Phase A no-wire control must have <=1uA and <=1uNm: peakI=" + noWireRep.PeakCurrentAmps + ", peakTau=" + noWireRep.PeakTorqueNm);
-
-        if (!swOffRep.Available || swOffRep.HasNaNOrDivergence ||
-            Math.Abs(swOffRep.PeakCurrentAmps) > 1e-6 || Math.Abs(swOffRep.PeakTorqueNm) > 1e-6 ||
-            Math.Abs(swOffRep.FinalX - noWireRep.FinalX) > 0.005)
-            throw new Exception("Phase A switch-off failed: X=" + swOffRep.FinalX + " vs noWire=" + noWireRep.FinalX +
-                ", peakI=" + swOffRep.PeakCurrentAmps + ", peakTau=" + swOffRep.PeakTorqueNm);
-
         if (!singleWireRep.Available || singleWireRep.HasNaNOrDivergence ||
             Math.Abs(singleWireRep.PeakCurrentAmps) > 1e-6 || Math.Abs(singleWireRep.PeakTorqueNm) > 1e-6 ||
+            singleWireRep.Branches.Any(b => b.PeakSupplyCurrentAmps > 1e-6 || b.PeakAbsActiveTorqueNm > 1e-6) ||
             Math.Abs(singleWireRep.FinalX - noWireRep.FinalX) > 0.005)
             throw new Exception("Phase A single-wire open circuit MUST NOT drive motors: X=" + singleWireRep.FinalX +
                 " vs noWire=" + noWireRep.FinalX + ", peakI=" + singleWireRep.PeakCurrentAmps +
                 ", peakTau=" + singleWireRep.PeakTorqueNm);
+
+        // 5. Only left motor disconnected (remove ONLY sw[OUT] <-> wL[M+] by terminal identity)
+        var leftCutCar = BlockAssembly.DemoCar();
+        var lcSw = leftCutCar.Instances.Single(b => string.Equals(b.Type, "switch_toggle", StringComparison.OrdinalIgnoreCase));
+        var lcWheels = leftCutCar.Instances.Where(b => b.Type == "wheel_65").OrderBy(b => b.Y).ToList();
+        var lcLeftWheel = lcWheels[0];
+        var lcRightWheel = lcWheels[1];
+        var removedLeft = leftCutCar.Wires.RemoveAll(w => WireConnectsTerminals(w, lcSw.Id, "OUT", lcLeftWheel.Id, "M+"));
+        if (removedLeft != 1)
+            throw new Exception("Expected to remove exactly 1 sw[OUT]<->wL[M+] wire, removed " + removedLeft);
+        var leftCutRep = runAndLog("left_motor_disconnected", leftCutCar, true);
+        var lcLeftBr = leftCutRep.Branches.Single(b => string.Equals(b.ElectricalBlockId, lcLeftWheel.Id, StringComparison.OrdinalIgnoreCase));
+        var lcRightBr = leftCutRep.Branches.Single(b => string.Equals(b.ElectricalBlockId, lcRightWheel.Id, StringComparison.OrdinalIgnoreCase));
+        if (lcLeftBr.Status != "open" || lcLeftBr.PeakSupplyCurrentAmps > 1e-6 || lcLeftBr.PeakAbsActiveTorqueNm > 1e-6)
+            throw new Exception("Disconnected left motor branch must be open with <=1uA and <=1uNm: status=" + lcLeftBr.Status +
+                ", I=" + lcLeftBr.PeakSupplyCurrentAmps + ", tau=" + lcLeftBr.PeakAbsActiveTorqueNm);
+        if (lcRightBr.Status != "closed" || lcRightBr.PeakSupplyCurrentAmps <= 0.5 || lcRightBr.PeakAbsActiveTorqueNm <= 0.02)
+            throw new Exception("Connected right motor branch must retain drive: status=" + lcRightBr.Status +
+                ", I=" + lcRightBr.PeakSupplyCurrentAmps + ", tau=" + lcRightBr.PeakAbsActiveTorqueNm);
+
+        // 6. Swap single motor polarity (reverse ONLY left motor M+/M- wires)
+        var polCar = BlockAssembly.DemoCar();
+        var pBat = polCar.Instances.Single(b => b.Type.StartsWith("battery_", StringComparison.OrdinalIgnoreCase));
+        var pSw = polCar.Instances.Single(b => string.Equals(b.Type, "switch_toggle", StringComparison.OrdinalIgnoreCase));
+        var pWheels = polCar.Instances.Where(b => b.Type == "wheel_65").OrderBy(b => b.Y).ToList();
+        var pLeft = pWheels[0];
+        var pRight = pWheels[1];
+        polCar.Wires.RemoveAll(w => w.FromBlockId == pLeft.Id || w.ToBlockId == pLeft.Id);
+        polCar.Wire(pSw.Id, "OUT", pLeft.Id, "M-");
+        polCar.Wire(pLeft.Id, "M+", pBat.Id, "-");
+        var polRep = runAndLog("left_polarity_swapped", polCar, true);
+        var pLeftBr = polRep.Branches.Single(b => string.Equals(b.ElectricalBlockId, pLeft.Id, StringComparison.OrdinalIgnoreCase));
+        var pRightBr = polRep.Branches.Single(b => string.Equals(b.ElectricalBlockId, pRight.Id, StringComparison.OrdinalIgnoreCase));
+        if (pLeftBr.Polarity != -1 || pLeftBr.InitialActiveTorqueNm >= -0.02 ||
+            pRightBr.Polarity != 1 || pRightBr.InitialActiveTorqueNm <= 0.02)
+            throw new Exception("Swapping left motor polarity must invert its active torque only: leftPol=" + pLeftBr.Polarity +
+                " tau=" + pLeftBr.InitialActiveTorqueNm + ", rightPol=" + pRightBr.Polarity + " tau=" + pRightBr.InitialActiveTorqueNm);
+
+        // 7. Two independent cars + list-order invariance
+        var twoCarsBase = BlockAssembly.DemoCar();
+        var carAIds = new System.Collections.Generic.HashSet<string>(twoCarsBase.Instances.Select(b => b.Id), StringComparer.OrdinalIgnoreCase);
+        var cloneB = new BlockTransform(twoCarsBase, carAIds, true);
+        cloneB.MoveTo(0, 15, 0);
+        var twoCars = cloneB.Commit();
+        var carBIds = new System.Collections.Generic.HashSet<string>(cloneB.Parts.Select(b => b.Id), StringComparer.OrdinalIgnoreCase);
+        var batA = twoCars.Instances.Single(b => carAIds.Contains(b.Id) && b.Type.StartsWith("battery_", StringComparison.OrdinalIgnoreCase));
+        var beamAId = twoCars.Instances.First(b => carAIds.Contains(b.Id) && b.Type == "beam_2020").Id;
+        var beamBId = twoCars.Instances.First(b => carBIds.Contains(b.Id) && b.Type == "beam_2020").Id;
+        var twoRepBefore = runAndLog("two_cars_both_powered", twoCars, true);
+        var posABefore = twoRepBefore.BodyFinalPositions.Single(bp => bp.BlockIds.Contains(beamAId));
+        var posBBefore = twoRepBefore.BodyFinalPositions.Single(bp => bp.BlockIds.Contains(beamBId));
+        if ((posABefore.FinalX - posABefore.InitialX) <= 0.50 || (posBBefore.FinalX - posBBefore.InitialX) <= 0.50)
+            throw new Exception("Both independent cars must drive forward: dXA=" + (posABefore.FinalX - posABefore.InitialX) +
+                ", dXB=" + (posBBefore.FinalX - posBBefore.InitialX));
+
+        var twoCarsCutA = twoCars.Copy();
+        twoCarsCutA.Wires.RemoveAll(w => w.FromBlockId == batA.Id || w.ToBlockId == batA.Id);
+        var twoRepCutA = runAndLog("two_cars_carA_disconnected", twoCarsCutA, true);
+        var posACut = twoRepCutA.BodyFinalPositions.Single(bp => bp.BlockIds.Contains(beamAId));
+        var posBCut = twoRepCutA.BodyFinalPositions.Single(bp => bp.BlockIds.Contains(beamBId));
+        var branchesA = twoRepCutA.Branches.Where(b => carAIds.Contains(b.ElectricalBlockId)).ToList();
+        var branchesB = twoRepCutA.Branches.Where(b => carBIds.Contains(b.ElectricalBlockId)).ToList();
+        if (branchesA.Any(b => b.PeakSupplyCurrentAmps > 1e-6 || b.PeakAbsActiveTorqueNm > 1e-6) ||
+            Math.Abs(posACut.FinalX - posACut.InitialX) > 0.01)
+            throw new Exception("Disconnecting Car A battery must stop Car A completely.");
+        if (branchesB.Any(b => b.Status != "closed" || b.PeakSupplyCurrentAmps <= 0.5) ||
+            Math.Abs((posBCut.FinalX - posBCut.InitialX) - (posBBefore.FinalX - posBBefore.InitialX)) > 1e-3)
+            throw new Exception("Disconnecting Car A must not affect Car B: dXB_cut=" + (posBCut.FinalX - posBCut.InitialX) +
+                " vs dXB_before=" + (posBBefore.FinalX - posBBefore.InitialX));
+
+        // Reverse Instances and Wires order (putting disconnected Car A battery first!)
+        var reversedTwoCars = twoCarsCutA.Copy();
+        reversedTwoCars.Instances.Reverse();
+        reversedTwoCars.Wires.Reverse();
+        var twoRepRev = runAndLog("two_cars_reversed_order", reversedTwoCars, true);
+        var posBRev = twoRepRev.BodyFinalPositions.Single(bp => bp.BlockIds.Contains(beamBId));
+        if (Math.Abs((posBRev.FinalX - posBRev.InitialX) - (posBCut.FinalX - posBCut.InitialX)) > 1e-9)
+            throw new Exception("Swapping battery/part list order must yield identical results for Car B: " +
+                (posBRev.FinalX - posBRev.InitialX) + " vs " + (posBCut.FinalX - posBCut.InitialX));
+
+        // 8. Ideal short circuit & unsupported parallel supplies must halt solve and reject without borrowing battery 1
+        var shortCar = BlockAssembly.DemoCar();
+        var sBat = shortCar.Instances.Single(b => b.Type.StartsWith("battery_", StringComparison.OrdinalIgnoreCase));
+        shortCar.Wire(sBat.Id, "+", sBat.Id, "-");
+        var shortRep = runAndLog("ideal_short_circuit", shortCar, true);
+        if (!shortRep.HasPowerConflict || !shortRep.PowerIssues.Any(i => i.Code == "short_circuit") ||
+            shortRep.PeakCurrentAmps > 1e-6 || shortRep.PeakTorqueNm > 1e-6 ||
+            Math.Abs(shortRep.FinalX - noWireRep.FinalX) > 0.005)
+            throw new Exception("Ideal short circuit must halt drive and report short_circuit conflict: conflict=" +
+                shortRep.HasPowerConflict + ", I=" + shortRep.PeakCurrentAmps + ", X=" + shortRep.FinalX);
+        var shortNg = MuJoCoSession.VerifyWithNgspice(shortCar, solver);
+        if (shortNg.NgspiceSolved || !shortNg.HasPowerConflict)
+            throw new Exception("VerifyWithNgspice must reject short circuit.");
+
+        var parallelCar = BlockAssembly.DemoCar();
+        var pBat1 = parallelCar.Instances.Single(b => b.Type.StartsWith("battery_", StringComparison.OrdinalIgnoreCase));
+        var pBat2 = parallelCar.PlaceOnGrid("battery_2s", 1, 2, 3);
+        parallelCar.Wire(pBat2.Id, "+", pBat1.Id, "+");
+        parallelCar.Wire(pBat2.Id, "-", pBat1.Id, "-");
+        var parRep = runAndLog("unsupported_parallel_supplies", parallelCar, true);
+        if (!parRep.HasPowerConflict || !parRep.PowerIssues.Any(i => i.Code == "unsupported_parallel_supply") ||
+            parRep.PeakCurrentAmps > 1e-6 || parRep.PeakTorqueNm > 1e-6 ||
+            Math.Abs(parRep.FinalX - noWireRep.FinalX) > 0.005)
+            throw new Exception("Unsupported parallel supply must stop drive without borrowing battery 1: conflict=" +
+                parRep.HasPowerConflict + ", I=" + parRep.PeakCurrentAmps + ", X=" + parRep.FinalX);
+        var parNg = MuJoCoSession.VerifyWithNgspice(parallelCar, solver);
+        if (parNg.NgspiceSolved || !parNg.HasPowerConflict)
+            throw new Exception("VerifyWithNgspice must reject unsupported parallel supplies.");
+
+        // 9. Free-coasting vs closed braking path + downhill gravity preservation
+        var coastAsm = BlockAssembly.DemoCar();
+        var brakeAsm = BlockAssembly.DemoCar();
+        double coastCutX, coastEndX, coastEndV, brakeEndX, brakeEndV;
+        double maxCoastBrakeTau = 0, maxClosedBrakeTau = 0;
+        using (var sCoast = MuJoCoRuntime.CreateSession(coastAsm.CompilePlan("coast")))
+        using (var sBrake = MuJoCoRuntime.CreateSession(brakeAsm.CompilePlan("brake")))
+        {
+            SimFrame fCut = null;
+            for (var k = 0; k < 38; k++)
+            {
+                fCut = sCoast.StepCoupled(coastAsm, 1.0, 0.0, true, 8, false);
+                sBrake.StepCoupled(brakeAsm, 1.0, 0.0, true, 8, false);
+            }
+            coastCutX = fCut.Poses[0].X;
+
+            // Open circuit: cut all wires -> free coasting (velocity NOT zeroed!)
+            coastAsm.Wires.Clear();
+            // Closed braking loop: short M+ to M- on each motor directly
+            brakeAsm.Wires.Clear();
+            foreach (var w in brakeAsm.Instances.Where(b => b.Type == "wheel_65"))
+                brakeAsm.Wire(w.Id, "M+", w.Id, "M-");
+
+            SimFrame fEndA = null, fEndB = null;
+            for (var k = 0; k < 50; k++)
+            {
+                fEndA = sCoast.StepCoupled(coastAsm, 1.0, 0.0, true, 8, false);
+                fEndB = sBrake.StepCoupled(brakeAsm, 1.0, 0.0, true, 8, false);
+                if (fEndA.Branches != null)
+                    foreach (var br in fEndA.Branches)
+                        if (Math.Abs(br.BrakingTorqueNm) > maxCoastBrakeTau) maxCoastBrakeTau = Math.Abs(br.BrakingTorqueNm);
+                if (fEndB.Branches != null)
+                    foreach (var br in fEndB.Branches)
+                        if (Math.Abs(br.BrakingTorqueNm) > maxClosedBrakeTau) maxClosedBrakeTau = Math.Abs(br.BrakingTorqueNm);
+            }
+            coastEndX = fEndA.Poses[0].X;
+            coastEndV = fEndA.SpeedMps;
+            brakeEndX = fEndB.Poses[0].X;
+            brakeEndV = fEndB.SpeedMps;
+            if (fEndB.Branches == null || fEndB.Branches.Any(b => b.Status != "closed_brake" || b.SupplyCurrentAmps > 1e-6))
+                throw new Exception("Shorted motor braking path must report closed_brake with zero supply current.");
+        }
+        if (coastEndX <= coastCutX + 0.05 || maxCoastBrakeTau > 1e-9 ||
+            maxClosedBrakeTau <= 0.005 || brakeEndX >= coastEndX - 0.02 || brakeEndV >= coastEndV)
+            throw new Exception("Open coasting vs closed braking distinction failed: cutX=" + coastCutX +
+                ", coastEndX=" + coastEndX + " (v=" + coastEndV + ", brakeTau=" + maxCoastBrakeTau +
+                "), brakeEndX=" + brakeEndX + " (v=" + brakeEndV + ", brakeTau=" + maxClosedBrakeTau + ")");
+
+        var downhillCar = BlockAssembly.DemoCar();
+        downhillCar.Wires.Clear();
+        downhillCar.Environment = new BlockEnvironment { Preset = "custom", SlopeDegrees = -12.0, GroundFriction = 0.8, GravityMps2 = 9.81 };
+        var downhillRep = runAndLog("unpowered_downhill_gravity", downhillCar, true);
+        if (downhillRep.FinalX <= 0.05 || downhillRep.PeakCurrentAmps > 1e-6 || downhillRep.PeakTorqueNm > 1e-6)
+            throw new Exception("Unpowered vehicle on -12 deg slope must roll forward under gravity: X=" + downhillRep.FinalX);
+
+        // 10. Save/reopen .efproj + fixed-step deterministic replay logging solver version & delta
+        var savePath = Path.Combine(Path.GetTempPath(), "ef_phase_a_" + Guid.NewGuid().ToString("N") + ".efproj");
+        try
+        {
+            var saveProj = Project.Create("Phase A Save Reopen");
+            saveProj.Blocks = polCar;
+            ProjectStore.Save(savePath, saveProj);
+            var reopened = ProjectStore.Load(savePath);
+            if (reopened.Blocks.Wires.Count != polCar.Wires.Count)
+                throw new Exception("Reopened .efproj lost wires.");
+            System.Collections.Generic.List<SimFrame> recFrames;
+            using (var recSess = MuJoCoRuntime.CreateSession(reopened.Blocks.CompilePlan("phase_a_replay")))
+            {
+                for (var i = 0; i < 25; i++) recSess.StepCoupled(reopened.Blocks, 0.75, 0.0, true, 8, true);
+                for (var i = 0; i < 15; i++) recSess.StepCoupled(reopened.Blocks, 0.75, 0.0, false, 8, true);
+                recFrames = recSess.RecordedFrames.ToList();
+            }
+            var repDelta = MuJoCoSession.VerifyDeterministicReplayMaxDelta(reopened.Blocks, recFrames, 8);
+            if (repDelta > 1e-12)
+                throw new Exception("Phase A save/reopen deterministic replay delta too high: " + repDelta);
+            Console.WriteLine("PhaseA [save_reopen_replay] solver=MuJoCo-" + mjStatus.VersionString +
+                " coupler=" + MechanicalPluginRegistry.DefaultCoupler.Name +
+                " maxDelta=" + repDelta.ToString("E2", inv));
+        }
+        finally { if (File.Exists(savePath)) File.Delete(savePath); }
+
+        // 11. Fixed-parameter real ngspice_con DC stall cross-check (complete, left-cut, polarity-swapped, 4WD)
+        var ngFull = MuJoCoSession.VerifyWithNgspice(BlockAssembly.DemoCar(), solver);
+        if (!ngFull.NgspiceSolved || ngFull.BranchComparisons.Count != 2 || ngFull.MaxBranchRelativeDiff >= 0.005 ||
+            ngFull.BranchComparisons.Any(c => Math.Abs(c.NgspiceCurrentAmps - 1.91379) > 0.02))
+            throw new Exception("ngspice stall cross-check failed for full DemoCar: diff=" + ngFull.MaxBranchRelativeDiff + ", err=" + ngFull.Error);
+
+        var ngLeftCut = MuJoCoSession.VerifyWithNgspice(leftCutCar, solver);
+        var ngLcLeft = ngLeftCut.BranchComparisons.Single(c => string.Equals(c.ElectricalBlockId, lcLeftWheel.Id, StringComparison.OrdinalIgnoreCase));
+        var ngLcRight = ngLeftCut.BranchComparisons.Single(c => string.Equals(c.ElectricalBlockId, lcRightWheel.Id, StringComparison.OrdinalIgnoreCase));
+        if (!ngLeftCut.NgspiceSolved || ngLeftCut.MaxBranchRelativeDiff >= 0.005 ||
+            Math.Abs(ngLcLeft.NgspiceCurrentAmps) > 1e-6 || Math.Abs(ngLcLeft.RealtimeCurrentAmps) > 1e-6 ||
+            Math.Abs(ngLcRight.NgspiceCurrentAmps - 2.01818) > 0.02)
+            throw new Exception("ngspice stall cross-check failed for left-cut DemoCar: left=" + ngLcLeft.NgspiceCurrentAmps + ", right=" + ngLcRight.NgspiceCurrentAmps);
+
+        var ngPol = MuJoCoSession.VerifyWithNgspice(polCar, solver);
+        var ngPolLeft = ngPol.BranchComparisons.Single(c => string.Equals(c.ElectricalBlockId, pLeft.Id, StringComparison.OrdinalIgnoreCase));
+        var ngPolRight = ngPol.BranchComparisons.Single(c => string.Equals(c.ElectricalBlockId, pRight.Id, StringComparison.OrdinalIgnoreCase));
+        if (!ngPol.NgspiceSolved || ngPol.MaxBranchRelativeDiff >= 0.005 ||
+            ngPolLeft.NgspiceCurrentAmps >= -1.8 || ngPolLeft.RealtimeCurrentAmps >= -1.8 ||
+            ngPolRight.NgspiceCurrentAmps <= 1.8 || ngPolRight.RealtimeCurrentAmps <= 1.8)
+            throw new Exception("ngspice stall cross-check failed for polarity-swapped DemoCar: left=" + ngPolLeft.NgspiceCurrentAmps + ", right=" + ngPolRight.NgspiceCurrentAmps);
+
+        var ng4wd = MuJoCoSession.VerifyWithNgspice(BlockAssembly.Demo4wdOffroad(), solver);
+        if (!ng4wd.NgspiceSolved || ng4wd.BranchComparisons.Count != 4 || ng4wd.MaxBranchRelativeDiff >= 0.005)
+            throw new Exception("ngspice stall cross-check failed for Demo4wdOffroad: diff=" + ng4wd.MaxBranchRelativeDiff + ", err=" + ng4wd.Error);
+
+        Console.WriteLine("PhaseA [ngspice_stall_parity] fullMaxRelDiff=" + ngFull.MaxBranchRelativeDiff.ToString("E2", inv) +
+            " leftCutRelDiff=" + ngLeftCut.MaxBranchRelativeDiff.ToString("E2", inv) +
+            " polSwapRelDiff=" + ngPol.MaxBranchRelativeDiff.ToString("E2", inv) +
+            " 4wdRelDiff=" + ng4wd.MaxBranchRelativeDiff.ToString("E2", inv) + ": OK");
     }
 
     private static void VerifyForge3DPhase4M1(MuJoCoStatus mjStatus)
@@ -2074,5 +2295,211 @@ internal static class Verify
             label + " after project round-trip (V)");
         if (!result.ModelNotes.Any(note => note.Contains("等效电阻负载")))
             throw new Exception("The modular fan must report its electrical model scope.");
+    }
+
+    private static void VerifyBlenderBackend()
+    {
+        var validBox = new Solid { Shape = "box", Size = new[] { 0.04, 0.02, 0.02 }, Center = new[] { 0.0, 0.0, 0.0 } };
+        var tempRoot = Path.Combine(Path.GetTempPath(), "ef-blender-verify-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        var savedEnv = Environment.GetEnvironmentVariable("ELECTROFORGE_BLENDER");
+        try
+        {
+            // 1. Declarative Solid & BlenderMesh validation (no Blender process needed)
+            ExpectInvalid(() => BlenderPlugin.Render(null, tempRoot, System.Threading.CancellationToken.None), "Null solids");
+            ExpectInvalid(() => BlenderPlugin.Render(new Solid[0], tempRoot, System.Threading.CancellationToken.None), "Empty solids");
+            ExpectInvalid(() => BlenderPlugin.Render(new[] { new Solid { Shape = "cone", Size = new[] { 0.1, 0.1, 0.1 }, Center = new[] { 0.0, 0.0, 0.0 } } },
+                tempRoot, System.Threading.CancellationToken.None), "Unsupported shape");
+            ExpectInvalid(() => BlenderPlugin.Render(new[] { new Solid { Shape = "box", Size = new[] { -0.1, 0.1, 0.1 }, Center = new[] { 0.0, 0.0, 0.0 } } },
+                tempRoot, System.Threading.CancellationToken.None), "Negative solid size");
+
+            var asmCheck = BlockAssembly.DemoCar();
+            asmCheck.Instances[0].VisualMesh = new BlenderMesh
+            {
+                Parts = new[] { validBox },
+                Vertices = new[] { 0.0, 0.0, 0.0, 0.02, 0.0, 0.0, 0.0, 0.02, 0.0 },
+                Indices = new[] { 0, 1, 5 }
+            };
+            ExpectInvalid(() => asmCheck.Validate(), "Out-of-range triangle index");
+            asmCheck.Instances[0].VisualMesh = new BlenderMesh
+            {
+                Parts = new[] { validBox },
+                Vertices = new[] { 0.0, 0.0, 0.0, 0.02, 0.0 },
+                Indices = new[] { 0, 1, 2 }
+            };
+            ExpectInvalid(() => asmCheck.Validate(), "Unaligned vertex array");
+
+            // 2. PluginRegistry integration
+            var reg = new PluginRegistry();
+            if (reg.Register(new BlenderPlugin()) != "electroforge.blender")
+                throw new Exception("BlenderPlugin must register with id electroforge.blender.");
+            var statusTool = reg.Resolve<Func<Project, string, string>>("agent", "electroforge.blender:status");
+            var parsedStatus = Json.FromString<BlenderStatus>(statusTool(Project.Create("probe"), "{}"));
+            if (string.IsNullOrEmpty(parsedStatus.Source))
+                throw new Exception("BlenderPlugin status tool must report detection source.");
+            var renderTool = reg.Resolve<Func<Project, string, string>>("agent", "electroforge.blender:render");
+            ExpectInvalid(() => renderTool(Project.Create("probe"), "{}"), "BlenderPlugin render tool non-array input");
+            if (!reg.Remove("electroforge.blender") || reg.Installed().Length != 0)
+                throw new Exception("BlenderPlugin removal failed.");
+
+            // 3. Graceful degradation when Blender is unavailable
+            Environment.SetEnvironmentVariable("ELECTROFORGE_BLENDER", Path.Combine(tempRoot, "missing-blender.exe"));
+            if (BlenderPlugin.Find() != null || BlenderPlugin.GetStatus().Available || BlenderPlugin.GetStatus().Source != "none")
+                throw new Exception("Missing ELECTROFORGE_BLENDER must report unavailable without falling back.");
+            var missingThrown = false;
+            try { BlenderPlugin.Render(new[] { validBox }, tempRoot, System.Threading.CancellationToken.None); }
+            catch (FileNotFoundException) { missingThrown = true; }
+            if (!missingThrown) throw new Exception("Render without Blender must throw FileNotFoundException.");
+            var cleanCar = BlockAssembly.DemoCar();
+            cleanCar.Validate();
+            if (cleanCar.ToMjcf("no_blender_car").Length == 0)
+                throw new Exception("Existing assembly and MJCF export must work without Blender.");
+
+            // 4. Real Blender end-to-end modeling, preview, persistence, and MuJoCo compatibility (when available)
+            Environment.SetEnvironmentVariable("ELECTROFORGE_BLENDER", savedEnv);
+            var status = BlenderPlugin.GetStatus();
+            if (status.Available)
+            {
+                // Directory-level ELECTROFORGE_BLENDER resolution
+                Environment.SetEnvironmentVariable("ELECTROFORGE_BLENDER", Path.GetDirectoryName(status.Path));
+                if (!string.Equals(BlenderPlugin.Find(), status.Path, StringComparison.OrdinalIgnoreCase))
+                    throw new Exception("Directory ELECTROFORGE_BLENDER must resolve to blender.exe.");
+                Environment.SetEnvironmentVariable("ELECTROFORGE_BLENDER", savedEnv);
+
+                var modeledCar = BlockAssembly.DemoCar();
+                var bat = modeledCar.Instances.First(b => b.Type == "battery_3s");
+                var outDir = BlenderPlugin.Model(modeledCar, bat.Id, new[]
+                {
+                    validBox,
+                    new Solid { Shape = "cylinder", Size = new[] { 0.008, 0.008, 0.012 }, Center = new[] { 0.01, 0.0, 0.016 } }
+                }, tempRoot, System.Threading.CancellationToken.None);
+
+                foreach (var reqFile in new[] { "model.blend", "model.obj", "mesh.json", "preview.png" })
+                {
+                    var full = Path.Combine(outDir, reqFile);
+                    if (!File.Exists(full) || new FileInfo(full).Length == 0)
+                        throw new Exception("Missing Blender output artifact: " + reqFile);
+                }
+                var pngBytes = File.ReadAllBytes(Path.Combine(outDir, "preview.png"));
+                if (pngBytes.Length < 8 || pngBytes[0] != 0x89 || pngBytes[1] != 0x50 || pngBytes[2] != 0x4E || pngBytes[3] != 0x47)
+                    throw new Exception("Blender preview.png must be a valid PNG.");
+
+                var proj = Project.Create("Blender RoundTrip");
+                proj.Blocks = modeledCar;
+                var projFile = Path.Combine(tempRoot, "blender-car.efproj");
+                ProjectStore.Save(projFile, proj);
+                var reloaded = ProjectStore.Load(projFile);
+                var reloadedBat = reloaded.Blocks.Instances.First(b => b.Id == bat.Id);
+                if (reloadedBat.VisualMesh == null || reloadedBat.VisualMesh.Parts == null ||
+                    reloadedBat.VisualMesh.Parts.Length != 2 || reloadedBat.VisualMesh.Vertices.Length < 9)
+                    throw new Exception("VisualMesh must survive ProjectStore Save/Load round-trip.");
+                var copied = reloaded.Blocks.Copy();
+                if (copied.Instances.First(b => b.Id == bat.Id).VisualMesh.Indices.Length != reloadedBat.VisualMesh.Indices.Length)
+                    throw new Exception("VisualMesh must survive BlockAssembly.Copy().");
+                var mjcf = reloaded.Blocks.ToMjcf("blender_reimported");
+                if (MuJoCoRuntime.Probe().Available)
+                {
+                    var stepRes = MuJoCoRuntime.StepMjcf(mjcf, 0.1);
+                    if (!stepRes.ModelLoaded || stepRes.StepsExecuted < 1) throw new Exception("MuJoCo simulation on Blender-modeled assembly failed.");
+                }
+                Console.WriteLine("Blender backend (real Cycles render, VisualMesh round-trip, MuJoCo parity): OK");
+            }
+            else
+            {
+                Console.WriteLine("Blender backend (validation, plugin registry, graceful degradation): OK (Blender not configured)");
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable("ELECTROFORGE_BLENDER", savedEnv);
+            try { if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    private static void VerifyPhaseB1ReusableComponents()
+    {
+        var car = BlockAssembly.DemoCar();
+        var beam = car.Instances.First(b => b.Type == "beam_2020");
+        var bat = car.Instances.First(b => b.Type == "battery_3s");
+        var sw = car.Instances.First(b => b.Type == "switch_toggle");
+        var extWheel = car.Instances.First(b => b.Type == "wheel_65");
+
+        var internalJoint = car.AddConstraint(BlockConstraint.Revolute, beam.Id, bat.Id, 0, 1, 0, "bat_hinge");
+        var externalJoint = car.AddConstraint(BlockConstraint.Fixed, beam.Id, extWheel.Id, 0, 0, 1, "wheel_mount");
+        var subsetIds = new[] { beam.Id, bat.Id, sw.Id };
+        var origInstanceCount = car.Instances.Count;
+        var origWireCount = car.Wires.Count;
+        var origConstraintCount = car.Constraints.Count;
+
+        // B1.3: Copy with internal/external wires & constraints + 4x yaw & 4x pitch round-trip
+        var tx = new BlockTransform(car, subsetIds, true);
+        tx.MoveTo(10, 0, 0);
+        var beforeParts = tx.Parts.Select(p => new { p.Id, p.X, p.Y, p.Z, p.Orient }).ToList();
+        for (int i = 0; i < 4; i++) tx.Rotate(false);
+        var afterYaw = tx.Parts.Select(p => new { p.Id, p.X, p.Y, p.Z, p.Orient }).ToList();
+        if (!beforeParts.SequenceEqual(afterYaw))
+            throw new Exception("4x yaw rotation must restore exact block positions and orientations.");
+        for (int i = 0; i < 4; i++) tx.Rotate(true);
+        var afterPitch = tx.Parts.Select(p => new { p.Id, p.X, p.Y, p.Z, p.Orient }).ToList();
+        if (!beforeParts.SequenceEqual(afterPitch))
+            throw new Exception("4x pitch rotation must restore exact block positions and orientations.");
+
+        var duplicated = tx.Commit();
+        if (car.Instances.Count != origInstanceCount || car.Constraints.Count != origConstraintCount)
+            throw new Exception("BlockTransform must not mutate original assembly.");
+        if (duplicated.Instances.Count != origInstanceCount + 3)
+            throw new Exception("Duplicate must add 3 cloned blocks.");
+        if (duplicated.Wires.Count != origWireCount + 1)
+            throw new Exception("Duplicate must clone only the 1 internal wire (bat -> sw), leaving external wires on original.");
+        if (duplicated.Constraints.Count != origConstraintCount + 1)
+            throw new Exception("Duplicate must clone only the 1 internal constraint, leaving external constraint on original.");
+        var clonedJoint = duplicated.Constraints.Last();
+        if (clonedJoint.Id == internalJoint.Id || clonedJoint.ParentBlockId == beam.Id || clonedJoint.ChildBlockId == bat.Id)
+            throw new Exception("Cloned internal constraint must use fresh IDs.");
+        if (Math.Abs(clonedJoint.AxisX - 0) > 1e-9 || Math.Abs(clonedJoint.AxisY - 1) > 1e-9 || Math.Abs(clonedJoint.AxisZ - 0) > 1e-9)
+            throw new Exception("4x yaw + 4x pitch must restore internal constraint axis exactly.");
+        if (duplicated.Constraints.Count(c => c.Id == externalJoint.Id && c.ParentBlockId == beam.Id && c.ChildBlockId == extWheel.Id) != 1)
+            throw new Exception("External constraint must remain exclusively on original blocks.");
+
+        // B1.4: Export selection as reusable component, inspect preview, detect missing deps, import safely
+        var compProj = BlockTransform.ExportSelection(car, subsetIds, "PowerModule");
+        var tempFile = Path.Combine(Path.GetTempPath(), "ef-b1-comp-" + Guid.NewGuid().ToString("N") + ".efproj");
+        try
+        {
+            ProjectStore.Save(tempFile, compProj);
+            var loadedComp = ProjectStore.Load(tempFile);
+            if (loadedComp.Blocks.Instances.Min(b => b.X) != 0 || loadedComp.Blocks.Instances.Min(b => b.Y) != 0 || loadedComp.Blocks.Instances.Min(b => b.Z) != 0)
+                throw new Exception("Exported component must normalize minimum corner to (0,0,0).");
+
+            var info = BlockTransform.InspectImport(car, loadedComp);
+            if (!info.Compatible || info.Unit != "m" || Math.Abs(info.GridMeters - 0.02) > 1e-9 ||
+                info.BlockCount != 3 || info.WireCount != 1 || info.ConstraintCount != 1)
+                throw new Exception("InspectImport must report accurate unit, grid, and counts.");
+
+            // Missing dependency check
+            var brokenComp = ProjectStore.Copy(loadedComp);
+            brokenComp.Blocks.Instances[0].Type = "missing_custom_part";
+            var brokenInfo = BlockTransform.InspectImport(car, brokenComp);
+            if (brokenInfo.Compatible || brokenInfo.MissingTypes == null || !brokenInfo.MissingTypes.Contains("missing_custom_part"))
+                throw new Exception("InspectImport must flag missing standard part dependencies.");
+            string[] ignoredIds;
+            ExpectInvalid(() => BlockTransform.ImportInto(car, brokenComp, 12, 0, 0, out ignoredIds), "Import with missing dependency");
+            ExpectInvalid(() => BlockTransform.ImportInto(car, loadedComp, 0, 0, 1, out ignoredIds), "Overlapping component import");
+            if (car.Instances.Count != origInstanceCount)
+                throw new Exception("Failed component import must leave target assembly unchanged.");
+
+            string[] importedIds;
+            var merged = BlockTransform.ImportInto(car, loadedComp, 12, 0, 0, out importedIds);
+            if (importedIds.Length != 3 || merged.Instances.Count != origInstanceCount + 3 ||
+                merged.Wires.Count != origWireCount + 1 || merged.Constraints.Count != origConstraintCount + 1)
+                throw new Exception("Valid component import must merge blocks, internal wires, and internal constraints with fresh IDs.");
+            Console.WriteLine("PhaseB1 (copy constraints, 4x rotation parity, reusable component export/import): OK");
+        }
+        finally
+        {
+            if (File.Exists(tempFile)) File.Delete(tempFile);
+        }
     }
 }

@@ -471,6 +471,31 @@ namespace ElectroForge.Core
         IEnumerable<BlockDefinition> GetDefinitions();
     }
 
+    [DataContract]
+    public sealed class ActuatorBranchReading
+    {
+        [DataMember(Name = "actuatorIndex", Order = 1)] public int ActuatorIndex { get; set; }
+        [DataMember(Name = "actuatorName", Order = 2)] public string ActuatorName { get; set; }
+        [DataMember(Name = "blockId", Order = 3)] public string BlockId { get; set; }
+        [DataMember(Name = "electricalBlockId", Order = 4)] public string ElectricalBlockId { get; set; }
+        [DataMember(Name = "blockType", Order = 5)] public string BlockType { get; set; }
+        [DataMember(Name = "kind", Order = 6)] public string Kind { get; set; }
+        [DataMember(Name = "side", Order = 7)] public string Side { get; set; }
+        [DataMember(Name = "chassisBodyName", EmitDefaultValue = false, Order = 8)] public string ChassisBodyName { get; set; }
+        [DataMember(Name = "status", Order = 9)] public string Status { get; set; }
+        [DataMember(Name = "domainId", Order = 10)] public int DomainId { get; set; }
+        [DataMember(Name = "sourceBlockId", EmitDefaultValue = false, Order = 11)] public string SourceBlockId { get; set; }
+        [DataMember(Name = "polarity", Order = 12)] public int Polarity { get; set; }
+        [DataMember(Name = "busVolts", Order = 13)] public double BusVolts { get; set; }
+        [DataMember(Name = "armatureCurrentAmps", Order = 14)] public double ArmatureCurrentAmps { get; set; }
+        [DataMember(Name = "supplyCurrentAmps", Order = 15)] public double SupplyCurrentAmps { get; set; }
+        [DataMember(Name = "activeTorqueNm", Order = 16)] public double ActiveTorqueNm { get; set; }
+        [DataMember(Name = "brakingTorqueNm", Order = 17)] public double BrakingTorqueNm { get; set; }
+        [DataMember(Name = "netTorqueNm", Order = 18)] public double NetTorqueNm { get; set; }
+        [DataMember(Name = "wheelRadPerSec", Order = 19)] public double WheelRadPerSec { get; set; }
+        [DataMember(Name = "reason", EmitDefaultValue = false, Order = 20)] public string Reason { get; set; }
+    }
+
     /// <summary>
     /// Bidirectional electromechanical coupling contract between electrical solver and mechanical physics engine.
     /// </summary>
@@ -482,10 +507,19 @@ namespace ElectroForge.Core
             out double totalTorqueNm, out double electricalPowerWatts, out double mechanicalPowerWatts, out double meanWheelRadPerSec);
     }
 
+    public interface IDetailedElectromechanicalCoupler : IElectromechanicalCoupler
+    {
+        void StepCouplingDetailed(BlockAssembly assembly, CompiledMachinePlan plan, double throttle, double steer, bool powerOn,
+            double[] qvel, double[] ctrlOut, out double busVolts, out double totalCurrentAmps,
+            out double totalTorqueNm, out double electricalPowerWatts, out double mechanicalPowerWatts,
+            out double meanWheelRadPerSec, out ActuatorBranchReading[] branchReadings, out PowerTopologyReport topology);
+    }
+
     /// <summary>
-    /// Built-in lumped DC bus + back-EMF electromechanical coupler honoring per-instance battery &amp; motor parameters.
+    /// Built-in lumped DC bus + back-EMF electromechanical coupler honoring per-instance battery &amp; motor parameters
+    /// and strict per-branch power topology connectivity.
     /// </summary>
-    public sealed class LumpedBusCoupler : IElectromechanicalCoupler
+    public sealed class LumpedBusCoupler : IDetailedElectromechanicalCoupler
     {
         public string Name { get { return "lumped-dc-bus"; } }
 
@@ -493,12 +527,26 @@ namespace ElectroForge.Core
             double[] qvel, double[] ctrlOut, out double busVolts, out double totalCurrentAmps,
             out double totalTorqueNm, out double electricalPowerWatts, out double mechanicalPowerWatts, out double meanWheelRadPerSec)
         {
+            ActuatorBranchReading[] readings;
+            PowerTopologyReport topo;
+            StepCouplingDetailed(assembly, plan, throttle, steer, powerOn, qvel, ctrlOut,
+                out busVolts, out totalCurrentAmps, out totalTorqueNm, out electricalPowerWatts, out mechanicalPowerWatts,
+                out meanWheelRadPerSec, out readings, out topo);
+        }
+
+        public void StepCouplingDetailed(BlockAssembly assembly, CompiledMachinePlan plan, double throttle, double steer, bool powerOn,
+            double[] qvel, double[] ctrlOut, out double busVolts, out double totalCurrentAmps,
+            out double totalTorqueNm, out double electricalPowerWatts, out double mechanicalPowerWatts,
+            out double meanWheelRadPerSec, out ActuatorBranchReading[] branchReadings, out PowerTopologyReport topology)
+        {
             busVolts = 0;
             totalCurrentAmps = 0;
             totalTorqueNm = 0;
             electricalPowerWatts = 0;
             mechanicalPowerWatts = 0;
             meanWheelRadPerSec = 0;
+            branchReadings = new ActuatorBranchReading[0];
+            topology = null;
 
             var nu = ctrlOut != null ? ctrlOut.Length : 0;
             for (var i = 0; i < nu; i++) ctrlOut[i] = 0;
@@ -506,21 +554,28 @@ namespace ElectroForge.Core
 
             // Topology is cached on the plan and only rebuilt when wires, parts, params or power state change.
             var topo = plan.GetOrUpdateTopology(assembly, powerOn);
+            topology = topo;
             var prm = plan.GetOrUpdateActuatorParams(assembly, topo.TopologyStamp);
 
             var nv = qvel != null ? qvel.Length : 0;
             var count = plan.Actuators.Count;
-            var duties = new double[count];
+            var uCmds = new double[count];
+            var uEffs = new double[count];
             var omegas = new double[count];
+            var raEffs = new double[count];
+            var branches = new MotorBranchTopology[count];
+            branchReadings = new ActuatorBranchReading[count];
 
-            // Per independent supply domain: Norton accumulation for the shared bus voltage.
+            // Per independent supply domain: track active domains and Norton accumulation for shared bus voltage.
             var domNum = new Dictionary<int, double>();
             var domDen = new Dictionary<int, double>();
+            var domHasActuator = new Dictionary<int, bool>();
             foreach (var d in topo.Domains)
             {
                 if (d.Status != PowerConnectionStatus.Closed) continue;
                 domNum[d.DomainId] = d.OpenCircuitVoltageV / d.InternalResistanceOhm;
                 domDen[d.DomainId] = 1.0 / d.InternalResistanceOhm + d.ShuntConductanceSiemens;
+                domHasActuator[d.DomainId] = false;
             }
 
             double omegaSum = 0;
@@ -528,120 +583,262 @@ namespace ElectroForge.Core
             for (var idx = 0; idx < count; idx++)
             {
                 var act = plan.Actuators[idx];
-                if (act.Kind != "wheel" || act.Index < 0 || act.Index >= nu) continue;
+                var elecId = !string.IsNullOrEmpty(act.ElectricalBlockId) ? act.ElectricalBlockId : act.BlockId;
+                var branch = topo.GetBranch(elecId);
+                branches[idx] = branch;
+                var p = prm[idx];
+                raEffs[idx] = p.Ra + (branch != null ? branch.SeriesResistanceOhm : 0.0);
+
+                if (act.Index < 0 || act.Index >= nu) continue;
+
                 var omega = (act.DofIndex >= 0 && act.DofIndex < nv) ? qvel[act.DofIndex] : 0.0;
                 omegas[idx] = omega;
-                omegaSum += Math.Abs(omega);
-                wheelCount++;
-                if (act.PowerStatus != PowerConnectionStatus.Closed || !domNum.ContainsKey(act.PowerDomainId)) continue;
-                var u = act.Demand(throttle, steer) * act.PowerPolarity;
-                duties[idx] = u;
-                var p = prm[idx];
-                domNum[act.PowerDomainId] += (u * p.KeEff * omega) / p.Ra;
-                domDen[act.PowerDomainId] += (u * u) / p.Ra;
+                if (act.Kind == "wheel")
+                {
+                    omegaSum += Math.Abs(omega);
+                    wheelCount++;
+                }
+
+                if (act.PowerStatus != PowerConnectionStatus.Closed || !domNum.ContainsKey(act.PowerDomainId))
+                    continue;
+
+                domHasActuator[act.PowerDomainId] = true;
+                var uCmd = act.Demand(throttle, steer);
+                uCmds[idx] = uCmd;
+                var pol = act.PowerPolarity == 0 ? 1 : act.PowerPolarity;
+                var uEff = uCmd * pol;
+                uEffs[idx] = uEff;
+
+                if (act.Kind == "wheel")
+                {
+                    domNum[act.PowerDomainId] += (uEff * p.KeEff * omega) / raEffs[idx];
+                    domDen[act.PowerDomainId] += (uEff * uEff) / raEffs[idx];
+                }
+                else if (act.Kind == "linear")
+                {
+                    domDen[act.PowerDomainId] += (uEff * uEff) / raEffs[idx];
+                }
             }
 
             var domV = new Dictionary<int, double>();
+            double activeDomainVSum = 0;
+            int activeDomainCount = 0;
             foreach (var d in topo.Domains)
             {
-                if (!domNum.ContainsKey(d.DomainId)) continue;
+                bool hasAct;
+                if (!domNum.ContainsKey(d.DomainId) || !domHasActuator.TryGetValue(d.DomainId, out hasAct) || !hasAct)
+                    continue;
                 var v = domDen[d.DomainId] > 1e-12 ? domNum[d.DomainId] / domDen[d.DomainId] : d.OpenCircuitVoltageV;
                 domV[d.DomainId] = v;
-                if (v > busVolts) busVolts = v;
+                activeDomainVSum += v;
+                activeDomainCount++;
+            }
+            busVolts = activeDomainCount > 0 ? activeDomainVSum / activeDomainCount : 0.0;
+
+            // Pre-compute floating voltages for passive multi-motor / parallel-resistor loops
+            Dictionary<int, double> passiveV = null;
+            if (topo.PassiveLoopById != null && topo.PassiveLoopById.Count > 0)
+            {
+                var pNum = new Dictionary<int, double>();
+                var pDen = new Dictionary<int, double>();
+                foreach (var kv in topo.PassiveLoopById)
+                {
+                    pNum[kv.Key] = 0.0;
+                    pDen[kv.Key] = kv.Value.ParallelConductanceSiemens;
+                }
+                for (var idx = 0; idx < count; idx++)
+                {
+                    var act = plan.Actuators[idx];
+                    var branch = branches[idx];
+                    if (act.Kind != "wheel" || act.PowerStatus == PowerConnectionStatus.Closed ||
+                        branch == null || branch.PassiveLoopGroupId < 0)
+                        continue;
+                    if (!pNum.ContainsKey(branch.PassiveLoopGroupId)) continue;
+                    var p = prm[idx];
+                    pNum[branch.PassiveLoopGroupId] += (branch.PassiveLoopSign * p.KeEff * omegas[idx]) / p.Ra;
+                    pDen[branch.PassiveLoopGroupId] += 1.0 / p.Ra;
+                }
+                passiveV = new Dictionary<int, double>();
+                foreach (var kv in topo.PassiveLoopById)
+                {
+                    var den = pDen[kv.Key];
+                    passiveV[kv.Key] = den > 1e-12 ? pNum[kv.Key] / den : 0.0;
+                }
             }
 
-            double totalI = 0, totalTau = 0, totalPMech = 0;
+            double totalI = 0, totalTau = 0, totalElecW = 0, totalPMech = 0;
             for (var idx = 0; idx < count; idx++)
             {
                 var act = plan.Actuators[idx];
-                if (act.Index < 0 || act.Index >= nu) continue;
-                if (act.Kind == "wheel")
+                var branch = branches[idx];
+                var p = prm[idx];
+                var omega = omegas[idx];
+
+                var reading = new ActuatorBranchReading
                 {
-                    var p = prm[idx];
-                    double iArm = 0;
-                    double vb;
-                    if (act.PowerStatus == PowerConnectionStatus.Closed && domV.TryGetValue(act.PowerDomainId, out vb))
+                    ActuatorIndex = act.Index,
+                    ActuatorName = act.Name,
+                    BlockId = act.BlockId,
+                    ElectricalBlockId = act.ElectricalBlockId,
+                    BlockType = act.BlockType,
+                    Kind = act.Kind,
+                    Side = act.Side,
+                    ChassisBodyName = act.ChassisBodyName,
+                    Status = BlockPowerTopology.StatusToCode(act.PowerStatus),
+                    DomainId = act.PowerDomainId,
+                    SourceBlockId = act.PowerSourceBlockId,
+                    Polarity = act.PowerPolarity,
+                    WheelRadPerSec = omega,
+                    Reason = act.PowerReason
+                };
+
+                if (act.Index >= 0 && act.Index < nu)
+                {
+                    if (act.Kind == "wheel")
                     {
-                        iArm = (duties[idx] * vb - p.KeEff * omegas[idx]) / p.Ra;
-                        totalI += Math.Abs(duties[idx] * iArm);
+                        var maxT = p.MaxTrq;
+                        double vb = 0;
+                        if (act.PowerStatus == PowerConnectionStatus.Closed && domV.TryGetValue(act.PowerDomainId, out vb))
+                        {
+                            var uCmd = uCmds[idx];
+                            var uEff = uEffs[idx];
+                            var iArm = (uEff * vb - p.KeEff * omega) / raEffs[idx];
+                            var supplyI = Math.Abs(uEff * iArm);
+                            var emTorque = p.KtEff * iArm;
+                            var satEmTorque = Clamp(emTorque, -maxT, maxT);
+
+                            var sign = Math.Abs(omega) > 1e-3 ? Math.Sign(omega) : Math.Sign(satEmTorque);
+                            var netTorque = satEmTorque - sign * p.LoadNm;
+                            if (Math.Abs(omega) <= 1e-3 && Math.Sign(netTorque) != Math.Sign(satEmTorque))
+                                netTorque = 0.0;
+                            var netOut = Clamp(netTorque, -maxT, maxT);
+                            ctrlOut[act.Index] = netOut;
+
+                            reading.BusVolts = vb;
+                            reading.ArmatureCurrentAmps = iArm;
+                            reading.SupplyCurrentAmps = supplyI;
+                            if (Math.Abs(uCmd) > 1e-12)
+                            {
+                                reading.ActiveTorqueNm = satEmTorque;
+                                reading.BrakingTorqueNm = 0.0;
+                            }
+                            else
+                            {
+                                reading.ActiveTorqueNm = 0.0;
+                                reading.BrakingTorqueNm = satEmTorque;
+                            }
+                            reading.NetTorqueNm = netOut;
+
+                            totalI += supplyI;
+                            totalElecW += vb * supplyI;
+                            totalTau += Math.Abs(satEmTorque);
+                            totalPMech += Math.Max(0.0, satEmTorque * omega);
+                        }
+                        else if (branch != null && branch.PassiveLoopGroupId >= 0 &&
+                                 passiveV != null && passiveV.ContainsKey(branch.PassiveLoopGroupId))
+                        {
+                            var vf = passiveV[branch.PassiveLoopGroupId];
+                            var iArm = (branch.PassiveLoopSign * vf - p.KeEff * omega) / p.Ra;
+                            var emBrake = Clamp(p.KtEff * iArm, -maxT, maxT);
+
+                            var netTorque = emBrake;
+                            if (p.LoadNm > 0.0)
+                            {
+                                var sign = Math.Abs(omega) > 1e-3 ? Math.Sign(omega) : Math.Sign(emBrake);
+                                netTorque = emBrake - sign * p.LoadNm;
+                                if (Math.Abs(omega) <= 1e-3 && Math.Sign(netTorque) != Math.Sign(emBrake))
+                                    netTorque = 0.0;
+                            }
+                            var netOut = Clamp(netTorque, -maxT, maxT);
+                            ctrlOut[act.Index] = netOut;
+
+                            reading.ArmatureCurrentAmps = iArm;
+                            reading.BrakingTorqueNm = emBrake;
+                            reading.NetTorqueNm = netOut;
+                        }
+                        else if (act.PowerStatus == PowerConnectionStatus.ClosedBrake)
+                        {
+                            var rb = (branch != null && branch.BrakeLoopResistanceOhm.HasValue)
+                                ? Math.Max(0.0, branch.BrakeLoopResistanceOhm.Value)
+                                : 0.0;
+                            var iArm = -p.KeEff * omega / (p.Ra + rb);
+                            var emBrake = Clamp(p.KtEff * iArm, -maxT, maxT);
+
+                            var netTorque = emBrake;
+                            if (p.LoadNm > 0.0)
+                            {
+                                var sign = Math.Abs(omega) > 1e-3 ? Math.Sign(omega) : Math.Sign(emBrake);
+                                netTorque = emBrake - sign * p.LoadNm;
+                                if (Math.Abs(omega) <= 1e-3 && Math.Sign(netTorque) != Math.Sign(emBrake))
+                                    netTorque = 0.0;
+                            }
+                            var netOut = Clamp(netTorque, -maxT, maxT);
+                            ctrlOut[act.Index] = netOut;
+
+                            reading.ArmatureCurrentAmps = iArm;
+                            reading.BrakingTorqueNm = emBrake;
+                            reading.NetTorqueNm = netOut;
+                        }
+                        else
+                        {
+                            // Open / Conflict / Unsupported: no electromagnetic torque; preserve inertia, gravity, friction, and passive load.
+                            var netOut = 0.0;
+                            if (p.LoadNm > 0.0 && Math.Abs(omega) > 1e-3)
+                                netOut = Clamp(-Math.Sign(omega) * p.LoadNm, -maxT, maxT);
+                            ctrlOut[act.Index] = netOut;
+                            reading.NetTorqueNm = netOut;
+                        }
                     }
-                    else if (act.PowerStatus == PowerConnectionStatus.ClosedBrake)
+                    else if (act.Kind == "linear")
                     {
-                        // Shorted / resistive braking loop: back-EMF drives current that opposes motion. No supply power.
-                        var branch = topo.GetBranch(act.ElectricalBlockId ?? act.BlockId);
-                        var rb = branch != null && Circuit.Finite(branch.BrakeLoopResistanceOhm) ? branch.BrakeLoopResistanceOhm : 0.0;
-                        iArm = -p.KeEff * omegas[idx] / (p.Ra + rb);
+                        double vb = 0;
+                        if (act.PowerStatus == PowerConnectionStatus.Closed && domV.TryGetValue(act.PowerDomainId, out vb))
+                        {
+                            var uEff = uEffs[idx];
+                            var iArm = (uEff * vb) / raEffs[idx];
+                            var supplyI = Math.Abs(uEff * iArm);
+                            var outVal = uEff * act.MaxCtrl;
+                            ctrlOut[act.Index] = outVal;
+
+                            reading.BusVolts = vb;
+                            reading.ArmatureCurrentAmps = iArm;
+                            reading.SupplyCurrentAmps = supplyI;
+                            reading.ActiveTorqueNm = outVal;
+                            reading.NetTorqueNm = outVal;
+
+                            totalI += supplyI;
+                            totalElecW += vb * supplyI;
+                            totalTau += Math.Abs(outVal);
+                        }
                     }
-                    // Open / Conflict / Unsupported: no electromagnetic torque; inertia, gravity, friction remain.
-                    var emTorque = p.KtEff * iArm;
-                    var maxT = p.MaxTrq;
-                    var satEmTorque = Math.Max(-maxT, Math.Min(maxT, emTorque));
-                    var sign = Math.Abs(omegas[idx]) > 1e-3 ? Math.Sign(omegas[idx]) : Math.Sign(satEmTorque);
-                    var netTorque = satEmTorque - sign * p.LoadNm;
-                    if (Math.Abs(omegas[idx]) <= 1e-3 && Math.Sign(netTorque) != Math.Sign(satEmTorque))
-                        netTorque = 0.0;
-                    ctrlOut[act.Index] = Math.Max(-maxT, Math.Min(maxT, netTorque));
-                    if (act.PowerStatus == PowerConnectionStatus.Closed)
+                    else if (act.Kind == "hinge")
                     {
-                        totalTau += Math.Abs(satEmTorque);
-                        totalPMech += Math.Max(0.0, satEmTorque * omegas[idx]);
+                        double vb = 0;
+                        if (act.PowerStatus == PowerConnectionStatus.Closed && domV.TryGetValue(act.PowerDomainId, out vb))
+                        {
+                            var outVal = act.Demand(throttle, steer) * act.MaxCtrl;
+                            ctrlOut[act.Index] = outVal;
+                            reading.BusVolts = vb;
+                            reading.NetTorqueNm = outVal;
+                        }
                     }
                 }
-                else if (act.Kind == "hinge" || act.Kind == "linear")
-                {
-                    if (act.PowerStatus == PowerConnectionStatus.Closed)
-                        ctrlOut[act.Index] = act.Demand(throttle, steer) * act.MaxCtrl * (act.PowerPolarity == 0 ? 1 : act.PowerPolarity);
-                }
+
+                branchReadings[idx] = reading;
             }
 
             totalCurrentAmps = totalI;
             totalTorqueNm = totalTau;
-            electricalPowerWatts = busVolts * totalI;
+            electricalPowerWatts = totalElecW;
             mechanicalPowerWatts = totalPMech;
             meanWheelRadPerSec = wheelCount > 0 ? omegaSum / wheelCount : 0.0;
         }
-    }
 
-    internal static class LegacyCouplerTail
-    {
-        private static void Unused(CompiledMachinePlan plan, double[] ctrlOut, int nu, double[] duties, double busVolts, double[] kes,
-            double[] omegas, double[] ras, double[] kts, double[] maxTrqs, double[] loads, double throttle, double steer,
-            out double totalCurrentAmps, out double totalTorqueNm, out double electricalPowerWatts, out double mechanicalPowerWatts,
-            out double meanWheelRadPerSec, double omegaSum, int wheelCount)
+        private static double Clamp(double val, double min, double max)
         {
-            double totalI = 0, totalTau = 0, totalPMech = 0;
-            var count = plan.Actuators.Count;
-            for (var idx = 0; idx < count; idx++)
-            {
-                var act = plan.Actuators[idx];
-                if (act.Index < 0 || act.Index >= nu) continue;
-                if (act.Kind == "wheel")
-                {
-                    var u = duties[idx];
-                    var iArm = (u * busVolts - kes[idx] * omegas[idx]) / ras[idx];
-                    totalI += Math.Abs(u * iArm);
-                    var emTorque = kts[idx] * iArm;
-                    var satEmTorque = Math.Max(-maxTrqs[idx], Math.Min(maxTrqs[idx], emTorque));
-                    // External resistive load torque opposes shaft motion AFTER motor torque saturation
-                    var sign = Math.Abs(omegas[idx]) > 1e-3 ? Math.Sign(omegas[idx]) : Math.Sign(satEmTorque);
-                    var netTorque = satEmTorque - sign * loads[idx];
-                    if (Math.Abs(omegas[idx]) <= 1e-3 && Math.Sign(netTorque) != Math.Sign(satEmTorque))
-                        netTorque = 0.0;
-                    ctrlOut[act.Index] = Math.Max(-maxTrqs[idx], Math.Min(maxTrqs[idx], netTorque));
-                    totalTau += Math.Abs(satEmTorque);
-                    totalPMech += Math.Max(0.0, satEmTorque * omegas[idx]);
-                }
-                else if (act.Kind == "hinge" || act.Kind == "linear")
-                {
-                    ctrlOut[act.Index] = act.Demand(throttle, steer) * act.MaxCtrl;
-                }
-            }
-
-            totalCurrentAmps = totalI;
-            totalTorqueNm = totalTau;
-            electricalPowerWatts = busVolts * totalI;
-            mechanicalPowerWatts = totalPMech;
-            meanWheelRadPerSec = wheelCount > 0 ? omegaSum / wheelCount : 0.0;
+            if (val < min) return min;
+            if (val > max) return max;
+            return val;
         }
     }
 

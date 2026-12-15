@@ -159,6 +159,9 @@ namespace ElectroForge.Desktop
             Text = "在零件树中点选零件可编辑参数"
         };
         private string selectedInspectorBlockId;
+        private readonly List<TerminalRef> highlightedIssueTerminals = new List<TerminalRef>();
+        private UiButton locatePowerIssueBtn;
+        private UiButton buildLocateIssueBtn;
         private PhotoIntakeDraft lastPhotoDraft;
         private bool simPaused = false;
         private UiButton pauseRunBtn;
@@ -372,6 +375,8 @@ namespace ElectroForge.Desktop
             undoBtn = Workspace.Button("撤销", "undo", delegate { Undo(); });
             redoBtn = Workspace.Button("重做", "redo", delegate { Redo(); });
             syncBtn = Workspace.Button("同步原理图 & 测电流", "bolt", delegate { SyncAndSolveElectrical(); });
+            buildLocateIssueBtn = Workspace.Button("定位接线异常", "bolt", delegate { LocatePowerIssueAndReturnToBuild(); }, false, ButtonKind.Tinted);
+            buildLocateIssueBtn.Visible = false;
             var photoBtn = Workspace.Button("照片匹配装配…", "cube", delegate { RunPhotoIntakeDialog(); });
             var diagBtn = Workspace.Button("CSV 故障诊断…", "check", delegate { RunEmDiagnosisFromCsv(); });
             var arenaBtn = Workspace.Button("自由造场", "compass", delegate { EditArena(); }, false, ButtonKind.Tinted);
@@ -380,6 +385,21 @@ namespace ElectroForge.Desktop
             mujocoBtn = Workspace.Button("试跑 (F5)", "play", delegate { ToggleRunMode(); }, true);
             var more = Theme.Menu();
             more.Items.Add("全选积木    Ctrl+A", null, delegate { ExitToSelectMode(); SelectionShortcut(Keys.Control | Keys.A); });
+            more.Items.Add("将选区另存为可复用组件…", null, delegate { ExportSelectionComponent(); });
+            more.Items.Add("从其他工程导入组件…", null, delegate { ImportComponentFromProject(); });
+            more.Items.Add("设置 Blender 路径…", null, delegate {
+                using (var picker = new OpenFileDialog { Title = "选择受信任的 Blender（支持免安装版）", Filter = "Blender|blender.exe" })
+                {
+                    if (picker.ShowDialog(this) != DialogResult.OK) return;
+                    try
+                    {
+                        BlenderPlugin.Configure(picker.FileName);
+                        System.Windows.Forms.MessageBox.Show(this, "当前 Blender（环境变量优先）：" + BlenderPlugin.Find() +
+                            "\n可在照片匹配装配后，在 AI 构建需求中输入 Blender 进行建模。");
+                    }
+                    catch (Exception ex) { System.Windows.Forms.MessageBox.Show(this, ex.Message, "Blender 路径设置失败"); }
+                }
+            });
             more.Items.Add("导出 BOM…", null, delegate { ExportBom(); });
             more.Items.Add("导出 MJCF…", null, delegate { ExportMjcf(); });
             more.Items.Add("传统刚体视图", null, delegate { if (SwitchToLegacyRequested != null) SwitchToLegacyRequested(); });
@@ -399,7 +419,7 @@ namespace ElectroForge.Desktop
             topBar.Controls.AddRange(new Control[]
             {
                 templateBtn, designBtn, keysBtn, arenaBtn, mujocoBtn, undoBtn, redoBtn, freeGrid, moveSelection, copySelection,
-                yawBtn, pitchBtn, mirrorBtn, modeBtn, wireBtn, autoWireBtn, syncBtn, photoBtn, diagBtn, moreBtn
+                yawBtn, pitchBtn, mirrorBtn, modeBtn, wireBtn, autoWireBtn, syncBtn, buildLocateIssueBtn, photoBtn, diagBtn, moreBtn
             });
             topBar.Controls.AddRange(transformTools);
 
@@ -647,7 +667,9 @@ namespace ElectroForge.Desktop
             var slow = new UiCheck { Text = "慢放 ×¼", AutoSize = true, Margin = new Padding(6, 5, 4, 0) };
             slow.CheckedChanged += delegate { liveTimer.Interval = slow.Checked ? 64 : 16; };
             flow.Controls.Add(slow);
+            locatePowerIssueBtn = Workspace.Button("返回定位异常", "bolt", delegate { LocatePowerIssueAndReturnToBuild(); }, false, ButtonKind.Tinted);
             driveTools = new Control[] {
+                locatePowerIssueBtn,
                 Workspace.Button("回放录制", "play", delegate { StartReplay(); }),
                 Workspace.Button("导出 CSV…", "export", delegate { ExportTelemetryCsv(); }),
                 Workspace.Button("ngspice 校核", "check", delegate { CrossCheckWithNgspice(); })
@@ -1524,6 +1546,71 @@ namespace ElectroForge.Desktop
             sidePanel.Controls.Add(helpLabel);
         }
 
+        private void ExportSelectionComponent()
+        {
+            if (runMode) return;
+            if (selectedBlocks.Count == 0)
+            {
+                System.Windows.Forms.MessageBox.Show(this, "请先在 3D 视口中选中至少一块积木（Ctrl+单击可多选），再另存为可复用组件。", "另存为可复用组件");
+                return;
+            }
+            using (var dlg = new SaveFileDialog { Title = "将选区另存为可复用组件", Filter = "ElectroForge 工程 (*.efproj)|*.efproj", FileName = "component.efproj" })
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                try
+                {
+                    var name = Path.GetFileNameWithoutExtension(dlg.FileName);
+                    var comp = BlockTransform.ExportSelection(assembly, selectedBlocks, name);
+                    ProjectStore.Save(dlg.FileName, comp);
+                    var info = BlockTransform.InspectImport(null, comp);
+                    statusLabel.Text = "已另存组件 " + info.Name + "（" + info.BlockCount + " 块积木，" + info.WireCount + " 根内部导线，" + info.ConstraintCount + " 条约束）";
+                }
+                catch (Exception ex) { System.Windows.Forms.MessageBox.Show(this, ex.Message, "另存组件失败"); }
+            }
+        }
+
+        private void ImportComponentFromProject()
+        {
+            if (runMode) return;
+            using (var dlg = new OpenFileDialog { Title = "从其他工程导入 3D 组件", Filter = "ElectroForge 工程 (*.efproj)|*.efproj" })
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                try
+                {
+                    var compProj = ProjectStore.Load(dlg.FileName);
+                    var info = BlockTransform.InspectImport(assembly, compProj);
+                    var preview = new StringBuilder();
+                    preview.AppendLine("组件名称：" + info.Name);
+                    preview.AppendLine("单位 / 网格：" + info.Unit + " / " + (info.GridMeters * 1000.0).ToString("0.##", CultureInfo.InvariantCulture) + " mm");
+                    preview.AppendLine("包含：" + info.BlockCount + " 块积木，" + info.WireCount + " 根导线，" + info.ConstraintCount + " 条机械约束" +
+                        (info.CustomVisualCount > 0 ? ("，" + info.CustomVisualCount + " 个自定义外观网格") : ""));
+                    if (info.MissingTypes != null && info.MissingTypes.Count > 0)
+                        preview.AppendLine("缺失标准件依赖：" + string.Join(", ", info.MissingTypes));
+                    if (info.Warnings != null && info.Warnings.Count > 0)
+                        preview.AppendLine("提示：" + string.Join("；", info.Warnings));
+                    if (!info.Compatible)
+                    {
+                        System.Windows.Forms.MessageBox.Show(this, preview.ToString() + "\n组件不兼容，原工程保持不变。", "导入组件检查未通过", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                    preview.AppendLine("\n是否确认导入到当前装配空位？（导入后可用 Ctrl+Z 撤销）");
+                    if (System.Windows.Forms.MessageBox.Show(this, preview.ToString(), "导入组件预览", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                        return;
+
+                    int offsetX = assembly.Instances.Count == 0 ? 0 : (assembly.Instances.Max(b => b.X + BlockAssembly.EffectiveSize(b)[0]) + 2);
+                    string[] importedIds;
+                    var merged = BlockTransform.ImportInto(assembly, compProj, offsetX, 0, 0, out importedIds);
+                    PushUndo(true);
+                    assembly = merged;
+                    selectedBlocks.Clear();
+                    foreach (var id in importedIds) selectedBlocks.Add(id);
+                    CommitAndRefresh(false, true);
+                    statusLabel.Text = "已导入组件 " + info.Name + "（" + importedIds.Length + " 块积木，偏移 X=" + offsetX + "），可按 G 移动或 Ctrl+Z 撤销";
+                }
+                catch (Exception ex) { System.Windows.Forms.MessageBox.Show(this, "导入失败（原工程未修改）：" + ex.Message, "导入组件失败"); }
+            }
+        }
+
         private void RunPhotoIntakeDialog()
         {
             using (var dlg = new OpenFileDialog
@@ -1580,6 +1667,9 @@ namespace ElectroForge.Desktop
                     var built = PhotoIntakeWorkflow.BuildAssemblyFromConfirmedDraft(draft);
                     lastPhotoDraft = draft;
                     LoadTemplateAssembly(built, "照片确认装配（" + Path.GetFileName(draft.PhotoPath) + "）");
+                    if (BlenderPlugin.Find() != null && aiLogLabel != null)
+                        aiLogLabel.Text = "已关联照片 " + Path.GetFileName(draft.PhotoPath) +
+                            "。可在上方 AI 需求中提及「Blender」「照片」或「建模」，由多模态模型结合预览图生成并修正三维外观。";
                 }
                 catch (Exception ex)
                 {
@@ -2506,7 +2596,13 @@ namespace ElectroForge.Desktop
                 liveTimer.Start();
                 host.Focus();
                 viewport.Focus();
-                statusLabel.Text = "MuJoCo " + liveSession.VersionString + " 实时运行中 · " + driveKeys[4] + " 归零 · Esc 返回";
+                var initTopo = plan.GetOrUpdateTopology(assembly, powerSwitch.Checked);
+                var firstIssue = (initTopo.Issues ?? new List<PowerTopologyIssue>())
+                    .FirstOrDefault(i => string.Equals(i.Severity, "error", StringComparison.OrdinalIgnoreCase))
+                    ?? (initTopo.Issues != null ? initTopo.Issues.FirstOrDefault() : null);
+                statusLabel.Text = firstIssue != null
+                    ? (initTopo.HasBlockingConflict ? "供电冲突已停止驱动：" : "供电提示：") + firstIssue.Message + " · 可点「返回定位异常」"
+                    : "MuJoCo " + liveSession.VersionString + " 实时运行中 · " + driveKeys[4] + " 归零 · Esc 返回";
                 NotifyStateChanged();
             }
             catch (Exception ex)
@@ -2525,11 +2621,67 @@ namespace ElectroForge.Desktop
 
         private void SetBuildToolsEnabled(bool enabled)
         {
+            var hasIssues = CurrentPowerIssues().Count > 0;
             foreach (Control tool in topBar.Controls)
-                if (tool != mujocoBtn) tool.Visible = driveTools.Contains(tool) ? !enabled : enabled;
+            {
+                if (tool == mujocoBtn) continue;
+                if (tool == locatePowerIssueBtn) tool.Visible = !enabled && hasIssues;
+                else if (tool == buildLocateIssueBtn) tool.Visible = enabled && hasIssues;
+                else tool.Visible = driveTools.Contains(tool) ? !enabled : enabled;
+            }
             foreach (var tool in transformTools) tool.Visible = false;
             sidePanel.Visible = enabled;
             if (enabled) UpdateUndoButtons();
+        }
+
+        private List<PowerTopologyIssue> CurrentPowerIssues()
+        {
+            if (assembly == null || assembly.Instances == null || assembly.Instances.Count == 0)
+                return new List<PowerTopologyIssue>();
+            try
+            {
+                var topo = BlockPowerTopology.Analyze(assembly, !runMode || powerSwitch.Checked);
+                return topo.Issues ?? new List<PowerTopologyIssue>();
+            }
+            catch { return new List<PowerTopologyIssue>(); }
+        }
+
+        private void LocatePowerIssueAndReturnToBuild()
+        {
+            var topo = BlockPowerTopology.Analyze(assembly, !runMode || powerSwitch.Checked);
+            var issues = topo.Issues ?? new List<PowerTopologyIssue>();
+            var primary = issues.FirstOrDefault(i => string.Equals(i.Severity, "error", StringComparison.OrdinalIgnoreCase))
+                ?? issues.FirstOrDefault();
+            if (runMode) ToggleRunMode();
+            highlightedIssueTerminals.Clear();
+            selectedBlocks.Clear();
+            if (primary == null)
+            {
+                RebuildScene(false);
+                statusLabel.Text = "当前供电拓扑正常，未发现接线异常。";
+                return;
+            }
+            if (primary.Terminals != null)
+            {
+                highlightedIssueTerminals.AddRange(primary.Terminals);
+                foreach (var tr in primary.Terminals)
+                {
+                    if (!string.IsNullOrEmpty(tr.BlockId))
+                        selectedBlocks.Add(tr.BlockId);
+                }
+            }
+            var firstTarget = assembly.Instances.FirstOrDefault(b => selectedBlocks.Contains(b.Id));
+            if (firstTarget != null)
+            {
+                selectingFromViewport = true;
+                try { SelectBlockInInspector(firstTarget); }
+                finally { selectingFromViewport = false; }
+                camTarget = BlockCenter(firstTarget);
+                camDistance = Math.Max(0.24, Math.Min(camDistance, 0.45));
+                ApplyCameraTransform();
+            }
+            RebuildScene(false);
+            statusLabel.Text = "已定位异常：" + primary.Message;
         }
 
         private void BuildLiveScene(CompiledMachinePlan plan)
@@ -2613,6 +2765,11 @@ namespace ElectroForge.Desktop
                 telemetryChart.Bind(liveSession.RecordedFrames, -1);
                 var p0 = frame.Poses.Length > 0 ? frame.Poses[0] : new BodyPose();
                 var inv = CultureInfo.InvariantCulture;
+                var warnSuffix = (!string.IsNullOrEmpty(frame.PowerWarning) && (frame.HasPowerConflict || frame.TotalCurrentAmps < 1e-6))
+                    ? " · ⚠ " + frame.PowerWarning
+                    : (" · " + driveKeys[4] + " 归零");
+                if (locatePowerIssueBtn != null)
+                    locatePowerIssueBtn.Visible = !string.IsNullOrEmpty(frame.PowerWarning);
                 statusLabel.Text = "MuJoCo " + liveSession.VersionString +
                     " · t=" + frame.TimeSeconds.ToString("0.00", inv) +
                     "s · X=" + p0.X.ToString("0.00", inv) +
@@ -2620,7 +2777,7 @@ namespace ElectroForge.Desktop
                     "m/s · Vbus=" + frame.BusVolts.ToString("0.00", inv) +
                     "V · I=" + frame.TotalCurrentAmps.ToString("0.00", inv) +
                     "A · 俯仰 " + frame.PitchDeg.ToString("+0.0;-0.0;0.0", inv) +
-                    "° · 接触 " + frame.ContactCount + " · " + driveKeys[4] + " 归零";
+                    "° · 接触 " + frame.ContactCount + warnSuffix;
             }
             catch (Exception ex)
             {
@@ -2697,11 +2854,31 @@ namespace ElectroForge.Desktop
                 var snap = assembly.Copy();
                 var report = await Task.Run(() => MuJoCoSession.VerifyWithNgspice(snap, new SpiceSolver(SpiceSolver.Find())));
                 var inv = CultureInfo.InvariantCulture;
-                var msg = report.NgspiceSolved
-                    ? "实时耦合电流：" + report.RealtimeCurrentAmps.ToString("0.000", inv) + " A（母线 " + report.RealtimeBusVolts.ToString("0.00", inv) + " V）\n" +
-                      "ngspice 静态电流：" + report.NgspiceBatteryCurrentAmps.ToString("0.000", inv) + " A（供电 " + report.NgspiceSuppliedWatts.ToString("0.00", inv) + " W）\n" +
-                      "相对偏差：" + (report.RelativeCurrentDiff * 100.0).ToString("0.0", inv) + "%\n\n" + report.ModelScopeNote
-                    : "ngspice 校核失败：" + report.Error;
+                string msg;
+                if (report.HasPowerConflict)
+                {
+                    msg = "检测到供电冲突或未支持的拓扑，已拒绝求解：\n" + report.Error;
+                }
+                else if (report.NgspiceSolved)
+                {
+                    var branchText = "";
+                    if (report.BranchComparisons != null && report.BranchComparisons.Count > 0)
+                    {
+                        var lines = report.BranchComparisons.Select(c =>
+                            "• " + c.BlockLabel + " [" + c.Status + ", 极性 " + (c.Polarity >= 0 ? "+" : "") + c.Polarity +
+                            "]: 耦合 " + c.RealtimeCurrentAmps.ToString("0.000", inv) + " A vs ngspice " +
+                            c.NgspiceCurrentAmps.ToString("0.000", inv) + " A");
+                        branchText = "\n\n按支路堵转对照（ω=0 rad/s）：\n" + string.Join("\n", lines);
+                    }
+                    msg = "实时耦合电流：" + report.RealtimeCurrentAmps.ToString("0.000", inv) + " A（母线 " + report.RealtimeBusVolts.ToString("0.00", inv) + " V）\n" +
+                          "ngspice 稳态电流：" + report.NgspiceBatteryCurrentAmps.ToString("0.000", inv) + " A（供电 " + report.NgspiceSuppliedWatts.ToString("0.00", inv) + " W）\n" +
+                          "最大支路偏差：" + (report.MaxBranchRelativeDiff * 100.0).ToString("0.00", inv) + "%" +
+                          branchText + "\n\n" + report.ModelScopeNote;
+                }
+                else
+                {
+                    msg = "ngspice 校核失败：" + report.Error;
+                }
                 System.Windows.Forms.MessageBox.Show(this, msg, "ngspice 机电耦合校核");
             }
             catch (Exception ex) { System.Windows.Forms.MessageBox.Show(this, ex.Message, "ngspice 校核异常"); }
@@ -2770,7 +2947,23 @@ namespace ElectroForge.Desktop
                 var provider = ModelProviderFactory.Create(providerName, aiEndpointBox.Text, aiModelBox.Text.Trim(), aiKeyBox.Text, 2048);
                 var snapshot = assembly.Copy();
                 var goal = aiGoalBox.Text.Trim();
-                var run = await Task.Run(() => BlockAgent.Run(snapshot, goal, provider, 16, null, CancellationToken.None));
+                string photo = null;
+                if (lastPhotoDraft != null && !string.IsNullOrWhiteSpace(lastPhotoDraft.PhotoPath) &&
+                    File.Exists(lastPhotoDraft.PhotoPath) &&
+                    (goal.IndexOf("Blender", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     goal.IndexOf("照片", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                     goal.IndexOf("建模", StringComparison.OrdinalIgnoreCase) >= 0) &&
+                    BlenderPlugin.Find() != null && System.Windows.Forms.MessageBox.Show(this, "将上次确认的照片发送给当前模型进行 Blender 建模和预览修正？\n" +
+                        lastPhotoDraft.PhotoPath, "照片建模", MessageBoxButtons.YesNo) == DialogResult.Yes)
+                {
+                    using (var image = System.Drawing.Image.FromFile(lastPhotoDraft.PhotoPath))
+                    using (var png = new MemoryStream())
+                    {
+                        image.Save(png, System.Drawing.Imaging.ImageFormat.Png);
+                        photo = Convert.ToBase64String(png.ToArray());
+                    }
+                }
+                var run = await Task.Run(() => BlockAgent.Run(snapshot, goal, provider, 16, null, CancellationToken.None, photo));
                 pendingAiDraft = run.Draft;
                 ShowAiDraftGhost(pendingAiDraft);
                 aiApplyBtn.Enabled = aiDiscardBtn.Enabled = pendingAiDraft != null;
@@ -2850,6 +3043,7 @@ namespace ElectroForge.Desktop
         private void CommitAndRefresh(bool focusCamera, bool preserveCircuit = false)
         {
             lastRecordedFrames = 0;
+            highlightedIssueTerminals.Clear();
             if (BlocksChanged != null) BlocksChanged(assembly.Copy(), preserveCircuit);
             RebuildScene(focusCamera);
         }
@@ -2888,13 +3082,29 @@ namespace ElectroForge.Desktop
                     {
                         var pinPos = ComputeTerminalWorldPoint(b, term);
                         var isStart = wireMode && wireStartBlockId == b.Id && string.Equals(wireStartTerminal, term, StringComparison.OrdinalIgnoreCase);
-                        var pinColor = isStart ? ToWpfColor(Theme.Success) : TerminalPinColor(term);
+                        var isIssuePin = highlightedIssueTerminals.Any(t =>
+                            string.Equals(t.BlockId, b.Id, StringComparison.OrdinalIgnoreCase) &&
+                            string.Equals(t.Terminal, term, StringComparison.OrdinalIgnoreCase));
+                        var pinColor = isStart ? ToWpfColor(Theme.Success) : (isIssuePin ? ToWpfColor(Theme.Danger) : TerminalPinColor(term));
                         var sphere = new SphereVisual3D
                         {
                             Center = pinPos,
-                            Radius = wireMode ? (isStart ? 0.0076 : 0.0062) : 0.0036,
+                            Radius = isIssuePin ? 0.0085 : (wireMode ? (isStart ? 0.0076 : 0.0062) : 0.0036),
                             Fill = new SolidColorBrush(pinColor)
                         };
+                        if (isIssuePin && !wireMode)
+                        {
+                            viewport.Children.Add(new BillboardTextVisual3D
+                            {
+                                Text = "⚠ " + term,
+                                Position = new Point3D(pinPos.X, pinPos.Y, pinPos.Z + 0.013),
+                                FontSize = 11,
+                                FontWeight = FontWeights.Bold,
+                                Foreground = new SolidColorBrush(ToWpfColor(Theme.Danger)),
+                                Background = new SolidColorBrush(Color.FromArgb(210, 20, 14, 14)),
+                                Padding = new Thickness(4, 1, 4, 1)
+                            });
+                        }
                         if (wireMode)
                         {
                             var tag = new TerminalPinTag { Block = b, Terminal = term, Position = pinPos };
@@ -3230,6 +3440,25 @@ namespace ElectroForge.Desktop
             var group = new ModelVisual3D();
             var alpha = (byte)Math.Max(30, Math.Min(255, (int)Math.Round(opacity * 255)));
 
+            if (b.VisualMesh != null)
+            {
+                var geometry = new MeshGeometry3D();
+                var positions = b.VisualMesh.Vertices;
+                for (int i = 0; i < positions.Length; i += 3)
+                {
+                    var x = positions[i];
+                    var y = positions[i + 1];
+                    var z = positions[i + 2];
+                    geometry.Positions.Add(new Point3D(cx + ex[0]*x + ey[0]*y + ez[0]*z,
+                        cy + ex[1]*x + ey[1]*y + ez[1]*z, cz + ex[2]*x + ey[2]*y + ez[2]*z));
+                }
+                foreach (var index in b.VisualMesh.Indices) geometry.TriangleIndices.Add(index);
+                var color = tintColor ?? ParseRgba(BlockCatalog.Get(b.Type).Rgba);
+                var material = MaterialHelper.CreateMaterial(new SolidColorBrush(Color.FromArgb(alpha, color.R, color.G, color.B)));
+                group.Content = new GeometryModel3D { Geometry = geometry, Material = material, BackMaterial = material };
+                return group;
+            }
+
             foreach (var prim in spec.Primitives)
             {
                 if (rotorBodyOnly && (spec.Kind == "wheel" || spec.Kind == "caster") && prim.PartGroup == "static")
@@ -3369,6 +3598,8 @@ namespace ElectroForge.Desktop
                 warningsLabel.ForeColor = allWarnings.Count == 0
                     ? Theme.Success
                     : Theme.Warning;
+                if (buildLocateIssueBtn != null)
+                    buildLocateIssueBtn.Visible = !runMode && s.PowerIssues != null && s.PowerIssues.Count > 0;
             }
             catch (Exception ex)
             {

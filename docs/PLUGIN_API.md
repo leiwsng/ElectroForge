@@ -55,6 +55,7 @@ MCP 0.1.0 通过标准输入输出向客户端提供如下工具。安装和启�
 | `read_oscilloscope`、`read_multimeter` | 返回双通道瞬态波形和时间游标，或直流电压、差分电压及支路电流。结果包含分析类型、环境、单位和求解器。 |
 | `inject_fault`、`diagnose` | 单电阻故障注入和基于 CSV 的候选排序。 |
 | `export_spice` | 输出网表到新文件。 |
+| `blender_status`、`blender_render`、`blender_model` | 可选 Blender 后端状态查询、独立建模渲染导出，以及替换 3D 装配零件外观并回传 `preview.png` 与 `model.efproj`（详见 [Blender 建模后端](BLENDER_BACKEND.zh-CN.md)）。 |
 
 工程与 CSV 参数使用相对于配置目录的路径。服务校验解析后的路径。写入工具以 `project` 为输入，以未占用的 `output` 为输出，每次生成一份可在桌面打开的工程。外部 Agent 可将上一步输出用于下一步，源工程始终可复核。MCP 运行时独立于桌面和内置模型配置。
 

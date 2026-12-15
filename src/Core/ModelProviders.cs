@@ -287,6 +287,21 @@ namespace ElectroForge.Core
             this.maxTokens = maxTokens;
         }
 
+        private static void AddGeminiUserParts(List<object> contents, params object[] newParts)
+        {
+            if (contents.Count > 0)
+            {
+                var last = contents[contents.Count - 1] as Dictionary<string, object>;
+                if (last != null && Equals(last["role"], "user") && last.ContainsKey("parts") && last["parts"] is object[])
+                {
+                    var prev = (object[])last["parts"];
+                    last["parts"] = prev.Concat(newParts).ToArray();
+                    return;
+                }
+            }
+            contents.Add(new Dictionary<string, object> { { "role", "user" }, { "parts", newParts } });
+        }
+
         public ModelTurnResult CompleteWithTools(string systemPrompt, IList<ModelMessage> messages, IList<ModelToolDef> tools)
         {
             var contents = new List<object>();
@@ -294,20 +309,12 @@ namespace ElectroForge.Core
             {
                 if (m.Role == "tool")
                 {
-                    contents.Add(new Dictionary<string, object>
+                    AddGeminiUserParts(contents, new Dictionary<string, object>
                     {
-                        { "role", "user" },
-                        { "parts", new object[]
+                        { "functionResponse", new Dictionary<string, object>
                             {
-                                new Dictionary<string, object>
-                                {
-                                    { "functionResponse", new Dictionary<string, object>
-                                        {
-                                            { "name", m.ToolName ?? "tool" },
-                                            { "response", new Dictionary<string, object> { { "result", m.Content ?? "" } } }
-                                        }
-                                    }
-                                }
+                                { "name", m.ToolName ?? "tool" },
+                                { "response", new Dictionary<string, object> { { "result", m.Content ?? "" } } }
                             }
                         }
                     });
@@ -339,11 +346,10 @@ namespace ElectroForge.Core
                             { "inlineData", new Dictionary<string, object> { { "mimeType", "image/png" }, { "data", m.ImagePngBase64 } } }
                         });
                     }
-                    contents.Add(new Dictionary<string, object>
-                    {
-                        { "role", m.Role == "assistant" ? "model" : "user" },
-                        { "parts", parts.ToArray() }
-                    });
+                    if (m.Role == "assistant")
+                        contents.Add(new Dictionary<string, object> { { "role", "model" }, { "parts", parts.ToArray() } });
+                    else
+                        AddGeminiUserParts(contents, parts.ToArray());
                 }
             }
 
@@ -433,6 +439,21 @@ namespace ElectroForge.Core
             this.maxTokens = maxTokens;
         }
 
+        private static void AddClaudeUserBlocks(List<object> wireMsgs, params object[] newBlocks)
+        {
+            if (wireMsgs.Count > 0)
+            {
+                var last = wireMsgs[wireMsgs.Count - 1] as Dictionary<string, object>;
+                if (last != null && Equals(last["role"], "user") && last.ContainsKey("content") && last["content"] is object[])
+                {
+                    var prev = (object[])last["content"];
+                    last["content"] = prev.Concat(newBlocks).ToArray();
+                    return;
+                }
+            }
+            wireMsgs.Add(new Dictionary<string, object> { { "role", "user" }, { "content", newBlocks } });
+        }
+
         public ModelTurnResult CompleteWithTools(string systemPrompt, IList<ModelMessage> messages, IList<ModelToolDef> tools)
         {
             var wireMsgs = new List<object>();
@@ -440,19 +461,11 @@ namespace ElectroForge.Core
             {
                 if (m.Role == "tool")
                 {
-                    wireMsgs.Add(new Dictionary<string, object>
+                    AddClaudeUserBlocks(wireMsgs, new Dictionary<string, object>
                     {
-                        { "role", "user" },
-                        { "content", new object[]
-                            {
-                                new Dictionary<string, object>
-                                {
-                                    { "type", "tool_result" },
-                                    { "tool_use_id", m.ToolCallId ?? "toolu_0" },
-                                    { "content", m.Content ?? "" }
-                                }
-                            }
-                        }
+                        { "type", "tool_result" },
+                        { "tool_use_id", m.ToolCallId ?? "toolu_0" },
+                        { "content", m.Content ?? "" }
                     });
                 }
                 else if (m.Role == "assistant" && m.ToolCalls != null && m.ToolCalls.Count > 0)
@@ -472,30 +485,32 @@ namespace ElectroForge.Core
                 }
                 else if (!string.IsNullOrEmpty(m.ImagePngBase64))
                 {
-                    wireMsgs.Add(new Dictionary<string, object>
+                    var blocks = new object[]
                     {
-                        { "role", m.Role },
-                        { "content", new object[]
-                            {
-                                new Dictionary<string, object>
+                        new Dictionary<string, object>
+                        {
+                            { "type", "image" },
+                            { "source", new Dictionary<string, object>
                                 {
-                                    { "type", "image" },
-                                    { "source", new Dictionary<string, object>
-                                        {
-                                            { "type", "base64" },
-                                            { "media_type", "image/png" },
-                                            { "data", m.ImagePngBase64 }
-                                        }
-                                    }
-                                },
-                                new Dictionary<string, object> { { "type", "text" }, { "text", m.Content ?? "" } }
+                                    { "type", "base64" },
+                                    { "media_type", "image/png" },
+                                    { "data", m.ImagePngBase64 }
+                                }
                             }
-                        }
-                    });
+                        },
+                        new Dictionary<string, object> { { "type", "text" }, { "text", m.Content ?? "" } }
+                    };
+                    if (m.Role == "assistant")
+                        wireMsgs.Add(new Dictionary<string, object> { { "role", "assistant" }, { "content", blocks } });
+                    else
+                        AddClaudeUserBlocks(wireMsgs, blocks);
                 }
                 else
                 {
-                    wireMsgs.Add(new Dictionary<string, object> { { "role", m.Role }, { "content", m.Content ?? "" } });
+                    if (m.Role == "assistant")
+                        wireMsgs.Add(new Dictionary<string, object> { { "role", "assistant" }, { "content", m.Content ?? "" } });
+                    else
+                        AddClaudeUserBlocks(wireMsgs, new Dictionary<string, object> { { "type", "text" }, { "text", m.Content ?? "" } });
                 }
             }
 

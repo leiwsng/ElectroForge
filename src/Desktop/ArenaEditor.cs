@@ -263,9 +263,11 @@ namespace ElectroForge.Desktop
             try
             {
                 var snapshot = draft.Copy();
+                var previewPlan = snapshot.CompilePlan("arena_preview");
+                var topo = previewPlan.GetOrUpdateTopology(snapshot, power);
                 var frames = await Task.Run(() =>
                 {
-                    using (var session = MuJoCoRuntime.CreateSession(snapshot.CompilePlan("arena_preview")))
+                    using (var session = MuJoCoRuntime.CreateSession(previewPlan))
                     {
                         for (int i = 0; i < 125; i++)
                         {
@@ -281,7 +283,13 @@ namespace ElectroForge.Desktop
                 var last = map.Current.Last();
                 currentSummary = string.Format("终点 ({0:F3}, {1:F3}) m    峰值速度 {2:F2} m/s    峰值电流 {3:F2} A",
                     last.X, last.Y, frames.Max(f => Math.Abs(f.SpeedMps)), frames.Max(f => Math.Abs(f.TotalCurrentAmps)));
-                result.Text = "实线   " + currentSummary + "\r\n" + (map.Previous == null ? DriveInfo() : "虚线   " + previousSummary);
+                var primaryIssue = topo != null && topo.Issues != null
+                    ? (topo.Issues.FirstOrDefault(i => string.Equals(i.Severity, "error", StringComparison.OrdinalIgnoreCase)) ?? topo.Issues.FirstOrDefault())
+                    : null;
+                var secondLine = primaryIssue != null
+                    ? ((topo.HasBlockingConflict ? "供电冲突 · " : "供电提示 · ") + primaryIssue.Message)
+                    : (map.Previous == null ? DriveInfo() : "虚线   " + previousSummary);
+                result.Text = "实线   " + currentSummary + "\r\n" + secondLine;
                 map.Fit();
             }
             catch (Exception ex) { result.Text = "无法预测轨迹 · " + ex.Message; }

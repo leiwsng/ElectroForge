@@ -73,20 +73,7 @@ namespace ElectroForge.Core
         [DataMember(Name = "driverChannel", EmitDefaultValue = false, Order = 8)] public string DriverChannel { get; set; }
         [DataMember(Name = "polarity", Order = 9)] public int Polarity { get; set; }
         [DataMember(Name = "seriesResistanceOhm", EmitDefaultValue = false, Order = 10)] public double SeriesResistanceOhm { get; set; }
-        public double BrakeLoopResistanceOhm { get; set; }
-
-        [OnDeserializing]
-        private void InitializeResistance(StreamingContext context)
-        {
-            BrakeLoopResistanceOhm = double.PositiveInfinity;
-        }
-
-        [DataMember(Name = "brakeLoopResistanceOhm", EmitDefaultValue = false, Order = 11)]
-        private double? SerializedBrakeLoopResistanceOhm
-        {
-            get { return Circuit.Finite(BrakeLoopResistanceOhm) ? (double?)BrakeLoopResistanceOhm : null; }
-            set { BrakeLoopResistanceOhm = value ?? double.PositiveInfinity; }
-        }
+        [DataMember(Name = "brakeLoopResistanceOhm", EmitDefaultValue = false, Order = 11)] public double? BrakeLoopResistanceOhm { get; set; }
         [DataMember(Name = "reason", EmitDefaultValue = false, Order = 12)] public string Reason { get; set; }
         [DataMember(Name = "offendingTerminals", EmitDefaultValue = false, Order = 13)] public List<TerminalRef> OffendingTerminals { get; set; }
 
@@ -847,7 +834,7 @@ namespace ElectroForge.Core
                     Polarity = 0,
                     PositiveNode = nMp,
                     NegativeNode = nMm,
-                    BrakeLoopResistanceOhm = double.PositiveInfinity,
+                    BrakeLoopResistanceOhm = null,
                     PassiveLoopGroupId = -1,
                     PassiveLoopSign = 1,
                     OffendingTerminals = new List<TerminalRef>()
@@ -1083,7 +1070,7 @@ namespace ElectroForge.Core
                     Polarity = 0,
                     PositiveNode = nVcc,
                     NegativeNode = nGnd,
-                    BrakeLoopResistanceOhm = double.PositiveInfinity,
+                    BrakeLoopResistanceOhm = null,
                     PassiveLoopGroupId = -1,
                     PassiveLoopSign = 1,
                     OffendingTerminals = new List<TerminalRef>()

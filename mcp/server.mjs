@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process"
 import { constants } from "node:fs"
-import { access, lstat, mkdtemp, realpath, rmdir, unlink, writeFile } from "node:fs/promises"
+import { access, readFile, lstat, mkdtemp, realpath, rmdir, unlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -50,7 +50,7 @@ async function newFile(name, extension) {
 
 async function command(args) {
   try {
-    const { stdout } = await run(cli, args, { cwd: root, windowsHide: true, encoding: "utf8", timeout: 25_000, maxBuffer: 16 * 1024 * 1024 })
+    const { stdout } = await run(cli, args, { cwd: root, windowsHide: true, encoding: "utf8", timeout: (args[0] === "blender-model" || args[0] === "blender-render") ? 115_000 : 25_000, maxBuffer: 16 * 1024 * 1024 })
     return stdout.trim()
   } catch (error) {
     throw new Error(error.stderr?.trim() || error.message)
@@ -322,6 +322,90 @@ tool("add_block_constraint", "Add an explicit mechanical constraint (fixed, revo
 tool("inspect_block_assembly", "Inspect a Forge3D assembly including part instances, parameters, explicit constraints, auto-detected candidate mates, and 3D wires", {
   project: projectArg,
 }, async ({ project }) => JSON.parse(await command(["blocks-inspect", await readPath(project, ".efproj")])))
+tool("export_block_component", "Export selected 3D blocks and their internal wires/constraints into a normalized reusable .efproj component", {
+  project: projectArg,
+  blockIds: z.array(z.string().uuid()).min(1).max(2048),
+  output: projectArg,
+  name: z.string().min(1).max(80).optional(),
+}, async ({ project, blockIds, output, name }) => {
+  const input = await readPath(project, ".efproj")
+  return writeProject(output, async target => ({
+    file: relative(root, target),
+    summary: JSON.parse(await command(["blocks-export-component", input, blockIds.join(","), target, ...(name ? [name] : [])])),
+  }))
+})
+tool("import_block_component", "Inspect and import a reusable 3D component .efproj into a new copy of a target project at the given grid offset; fails without modifying source if incompatible or overlapping", {
+  project: projectArg,
+  component: projectArg,
+  output: projectArg,
+  offsetX: z.number().int().min(-100000).max(100000).default(0),
+  offsetY: z.number().int().min(-100000).max(100000).default(0),
+  offsetZ: z.number().int().min(-100000).max(100000).default(0),
+}, async ({ project, component, output, offsetX, offsetY, offsetZ }) => {
+  const input = await readPath(project, ".efproj")
+  const compPath = await readPath(component, ".efproj")
+  return writeProject(output, async target => {
+    const res = JSON.parse(await command(["blocks-import-component", input, compPath, target, String(offsetX), String(offsetY), String(offsetZ)]))
+    return { file: relative(root, target), ...res }
+  })
+})
+tool("blender_status", "Check local Blender availability and detection source (env/config/auto/none) without starting it", {},
+  async () => {
+    const s = JSON.parse(await command(["blender-status"]))
+    return { available: Boolean(s.available), source: s.source ?? "none" }
+  })
+
+const xyz = z.array(z.number().finite()).length(3)
+const solidSchema = z.array(z.object({
+  shape: z.enum(["box", "sphere", "cylinder"]), size: xyz, center: xyz, rotation: xyz.optional()
+}).strict()).min(1).max(16)
+
+server.registerTool("blender_render", {
+  description: "Run background Blender Cycles to build/modify declarative 3D solids, render preview.png, and export model.obj/model.blend/parts.json inside the project directory. Local XYZ meters, Euler radians.",
+  inputSchema: { parts: solidSchema }
+}, async ({ parts }) => {
+  try {
+    const { directory } = await withRequest(parts, async request =>
+      JSON.parse(await command(["blender-render", request, root])))
+    const files = {}
+    for (const name of ["model.obj", "model.blend", "parts.json", "preview.png"]) {
+      const path = join(directory, name)
+      files[name] = relative(root, await readPath(path, name))
+    }
+    const data = await readFile(await readPath(files["preview.png"], ".png"), "base64")
+    return { structuredContent: files, content: [
+      { type: "text", text: JSON.stringify(files) }, { type: "image", mimeType: "image/png", data }
+    ] }
+  } catch (error) {
+    return { isError: true, content: [{ type: "text", text: error.message }] }
+  }
+})
+
+server.registerTool("blender_model", {
+  description: "After photo confirmation or assembly inspection, replace one block's visual mesh. Compare PNG with source photo and resubmit corrected parts on the returned project. Local XYZ meters, Euler radians. Physics unchanged.",
+  inputSchema: {
+    project: projectArg, blockId: z.string().uuid(),
+    parts: solidSchema
+  }
+}, async ({ project, blockId, parts }) => {
+  try {
+    const source = await readPath(project, ".efproj")
+    const { directory } = await withRequest(parts, async request =>
+      JSON.parse(await command(["blender-model", source, blockId, request, root])))
+    const files = {}
+    for (const name of ["model.efproj", "model.obj", "model.blend", "parts.json", "preview.png"]) {
+      const path = join(directory, name)
+      files[name] = relative(root, await readPath(path, name))
+    }
+    const data = await readFile(await readPath(files["preview.png"], ".png"), "base64")
+    return { structuredContent: files, content: [
+      { type: "text", text: JSON.stringify(files) }, { type: "image", mimeType: "image/png", data }
+    ] }
+  } catch (error) {
+    return { isError: true, content: [{ type: "text", text: error.message }] }
+  }
+})
+
 tool("photo_match_parts", "Import a device photo, match observed parts against ElectroForge's 24 standard engineering parts, and write a pending human-confirmation draft JSON", {
   photo: projectArg,
   observations: z.array(z.object({

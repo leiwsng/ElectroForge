@@ -193,6 +193,12 @@ namespace ElectroForge.Core
         public static BlockAgentRun Run(BlockAssembly current, string goal, IModelProvider provider,
             int maxTurns, Action<string> log, CancellationToken cancellation)
         {
+            return Run(current, goal, provider, maxTurns, log, cancellation, null);
+        }
+
+        public static BlockAgentRun Run(BlockAssembly current, string goal, IModelProvider provider,
+            int maxTurns, Action<string> log, CancellationToken cancellation, string photoPng)
+        {
             if (provider == null) throw new ArgumentNullException("provider");
             if (string.IsNullOrWhiteSpace(goal) || goal.Length > 2000)
                 throw new ArgumentException("请填写 1–2000 字的构建需求。");
@@ -200,9 +206,19 @@ namespace ElectroForge.Core
 
             var draft = current == null ? BlockAssembly.Create() : current.Copy();
             var tools = ToolDefinitions();
+            if (BlenderPlugin.Find() != null)
+                tools.Add(new ModelToolDef {
+                    Name = "blender_model",
+                    Description = "Read assembly first. Replace one block's local visual geometry only. Inspect returned PNG against goal/photo and resend corrected full parts if needed.",
+                    ParametersSchema = ObjSchema(new Dictionary<string, object> {
+                        { "blockId", Prop("string", "Existing assembly id") },
+                        { "partsJson", Prop("string", "JSON array of 1-16 solids, shape box/cylinder/sphere, size and center XYZ in meters relative to block center, optional rotation XYZ radians. Example [{\"shape\":\"box\",\"size\":[0.02,0.02,0.02],\"center\":[0,0,0]}]") }
+                    }, "blockId", "partsJson")
+                });
+            int renders = 0;
             var messages = new List<ModelMessage>
             {
-                new ModelMessage { Role = "user", Content = "构建目标：" + goal }
+                new ModelMessage { Role = "user", ImagePngBase64 = photoPng, Content = "构建目标：" + goal }
             };
             var run = new BlockAgentRun
             {
@@ -227,13 +243,24 @@ namespace ElectroForge.Core
 
                 messages.Add(new ModelMessage { Role = "assistant", Content = reply.Text, ToolCalls = reply.ToolCalls });
 
+                var previews = new List<ModelMessage>();
                 foreach (var call in reply.ToolCalls)
                 {
                     cancellation.ThrowIfCancellationRequested();
                     string outputJson;
                     try
                     {
-                        outputJson = ExecuteTool(draft, call, serializer);
+                        if (call.Name == "blender_model")
+                        {
+                            if (++renders > 4) throw new InvalidDataException("最多渲染四次。");
+                            var id = GetString(call.Arguments, "blockId");
+                            var parts = Json.FromString<Solid[]>(GetString(call.Arguments, "partsJson"));
+                            var folder = BlenderPlugin.Model(draft, id, parts, Path.GetTempPath(), cancellation);
+                            previews.Add(new ModelMessage { Role = "user", Content = "检查零件 " + id + " 的 Blender 预览并按需修正。",
+                                ImagePngBase64 = Convert.ToBase64String(File.ReadAllBytes(Path.Combine(folder, "preview.png"))) });
+                            outputJson = serializer.Serialize(new { blockId = id, directory = folder });
+                        }
+                        else outputJson = ExecuteTool(draft, call, serializer);
                     }
                     catch (Exception ex)
                     {
@@ -251,6 +278,8 @@ namespace ElectroForge.Core
                         Content = outputJson
                     });
                 }
+                cancellation.ThrowIfCancellationRequested();
+                messages.AddRange(previews);
             }
 
             run.Draft = draft;
@@ -275,7 +304,7 @@ namespace ElectroForge.Core
                     return serializer.Serialize(new Dictionary<string, object>
                     {
                         { "blocks", draft.Instances.Select(b => new Dictionary<string, object>
-                            { { "id", b.Id }, { "type", b.Type }, { "x", b.X }, { "y", b.Y }, { "z", b.Z }, { "orient", b.Orient } }).ToArray() },
+                            { { "id", b.Id }, { "type", b.Type }, { "x", b.X }, { "y", b.Y }, { "z", b.Z }, { "orient", b.Orient }, { "partsJson", b.VisualMesh == null ? null : Json.ToString(b.VisualMesh.Parts) } }).ToArray() },
                         { "wires", (draft.Wires ?? new List<BlockWire>()).Count },
                         { "summary", SummaryDict(draft.Summarize()) }
                     });
