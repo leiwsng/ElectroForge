@@ -6,5 +6,6 @@ node_modules/
 *.pdb
 *.user
 /third_party/mujoco/
+/third_party/ngspice/
 MUJOCO_LOG.TXT
 /.agents/
