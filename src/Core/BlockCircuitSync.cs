@@ -239,11 +239,73 @@ namespace ElectroForge.Core
                 else if (b.Type.Equals("bench_source", StringComparison.OrdinalIgnoreCase))
                 {
                     var volts = Math.Max(0.0, MechanicalPhysicsCalculator.GetParam(b, "voltageV", 5.0));
-                    var v = targetProject.Add(Circuit.Voltage, netFor(b.Id, "+"), netFor(b.Id, "-"), volts);
-                    v.X = 112; v.Y = branchCenterY + srcRow * rowStepY; v.Rotation = 1;
-                    b.Designator = v.Designator;
-                    blockToDesignator[b.Id] = v.Designator;
+                    var rInt = Math.Max(0.0, MechanicalPhysicsCalculator.GetParam(b, "internalResistanceOhm", 0.05));
+                    if (rInt > 1e-4)
+                    {
+                        var emfNet = "vsrc_emf_" + (srcRow + 1);
+                        var v = targetProject.Add(Circuit.Voltage, emfNet, netFor(b.Id, "-"), volts);
+                        v.X = 112; v.Y = branchCenterY + srcRow * rowStepY; v.Rotation = 1;
+                        var r = targetProject.Add(Circuit.Resistor, emfNet, netFor(b.Id, "+"), rInt);
+                        r.X = 272; r.Y = topRailY + srcRow * rowStepY;
+                        b.Designator = v.Designator;
+                        blockToDesignator[b.Id] = r.Designator;
+                    }
+                    else
+                    {
+                        var v = targetProject.Add(Circuit.Voltage, netFor(b.Id, "+"), netFor(b.Id, "-"), volts);
+                        v.X = 112; v.Y = branchCenterY + srcRow * rowStepY; v.Rotation = 1;
+                        b.Designator = v.Designator;
+                        blockToDesignator[b.Id] = v.Designator;
+                    }
                     srcRow++;
+                }
+                else if (b.Type.Equals("fuse_breaker", StringComparison.OrdinalIgnoreCase))
+                {
+                    var tripped = MechanicalPhysicsCalculator.GetParam(b, "tripped", 0.0) > 0.5;
+                    var rFuse = tripped ? 1e9 : Math.Max(0.01, MechanicalPhysicsCalculator.GetParam(b, "resistanceOhm", 0.05));
+                    var r = targetProject.Add(Circuit.Resistor, netFor(b.Id, "IN"), netFor(b.Id, "OUT"), rFuse);
+                    r.X = 360; r.Y = topRailY + swRow * rowStepY;
+                    b.Designator = r.Designator;
+                    blockToDesignator[b.Id] = r.Designator;
+                    swRow++;
+                }
+                else if (b.Type.Equals("power_mosfet", StringComparison.OrdinalIgnoreCase))
+                {
+                    var forcedOff = MechanicalPhysicsCalculator.GetParam(b, "forcedOff", 0.0) > 0.5;
+                    var rds = forcedOff ? 1e9 : Math.Max(0.01, MechanicalPhysicsCalculator.GetParam(b, "rdsOnOhm", 0.08));
+                    var r = targetProject.Add(Circuit.Resistor, netFor(b.Id, "D"), netFor(b.Id, "S"), rds);
+                    r.X = 448; r.Y = topRailY + (swRow + 1) * 96;
+                    b.Designator = r.Designator;
+                    blockToDesignator[b.Id] = r.Designator;
+                    swRow++;
+                }
+                else if (b.Type.Equals("driver_hbridge", StringComparison.OrdinalIgnoreCase))
+                {
+                    var rds = Math.Max(0.02, MechanicalPhysicsCalculator.GetParam(b, "rdsOnOhm", 0.15));
+                    var r = targetProject.Add(Circuit.Resistor, netFor(b.Id, "VM"), netFor(b.Id, "OUT1"), rds);
+                    r.X = 448; r.Y = topRailY + swRow * rowStepY;
+                    var rLow = targetProject.Add(Circuit.Resistor, netFor(b.Id, "OUT2"), netFor(b.Id, "GND"), rds);
+                    rLow.X = 448; rLow.Y = branchCenterY + swRow * rowStepY;
+                    b.Designator = r.Designator;
+                    blockToDesignator[b.Id] = r.Designator;
+                    swRow++;
+                }
+                else if (b.Type.Equals("sensor_bumper", StringComparison.OrdinalIgnoreCase) ||
+                         b.Type.Equals("sensor_limit", StringComparison.OrdinalIgnoreCase))
+                {
+                    var sw = targetProject.Add(Circuit.ManualSwitch, netFor(b.Id, "COM"), netFor(b.Id, "NC"), 1);
+                    sw.X = 448; sw.Y = topRailY + swRow * rowStepY;
+                    b.Designator = sw.Designator;
+                    blockToDesignator[b.Id] = sw.Designator;
+                    swRow++;
+                }
+                else if (b.Type.Equals("sensor_photo", StringComparison.OrdinalIgnoreCase))
+                {
+                    var r = targetProject.Add(Circuit.PhotoSwitch, netFor(b.Id, "VCC"), netFor(b.Id, "GND"), 5000.0);
+                    r.Rotation = 1;
+                    loadParts.Add(r);
+                    b.Designator = r.Designator;
+                    blockToDesignator[b.Id] = r.Designator;
                 }
                 else if (b.Type.Equals("bench_resistor", StringComparison.OrdinalIgnoreCase))
                 {

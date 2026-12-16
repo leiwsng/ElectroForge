@@ -57,7 +57,7 @@ namespace ElectroForge.Core
             return CheckPlacement(type, x, y, z, orient, false, out reason);
         }
 
-        private bool CheckPlacement(string type, int x, int y, int z, int orient, bool requireContact, out string reason)
+        internal bool CheckPlacement(string type, int x, int y, int z, int orient, bool requireContact, out string reason)
         {
             reason = null;
             BlockDefinition def;
@@ -322,7 +322,7 @@ namespace ElectroForge.Core
             return Wires.RemoveAll(w => string.Equals(w.Id, wireId, StringComparison.OrdinalIgnoreCase)) > 0;
         }
 
-        private BlockInstance FindBlock(string id)
+        internal BlockInstance FindBlock(string id)
         {
             return Instances == null ? null : Instances.FirstOrDefault(b => string.Equals(b.Id, id, StringComparison.OrdinalIgnoreCase));
         }
@@ -634,8 +634,7 @@ namespace ElectroForge.Core
             var gravityMag = env.GravityMps2 > 0 ? env.GravityMps2 : 9.81;
             var mu = env.GroundFriction > 0 ? env.GroundFriction : 0.8;
             var slopeRad = slopeDegrees * Math.PI / 180.0;
-            var gx = -gravityMag * Math.Sin(slopeRad);
-            var gz = -gravityMag * Math.Cos(slopeRad);
+            var hasSlope = Math.Abs(slopeDegrees) > 1e-4;
             var obstacles = env.Obstacles ?? new List<TerrainObstacle>();
 
             var structural = Instances.Where(i => !BlockCatalog.Get(i.Type).IsArticulated).ToList();
@@ -661,6 +660,7 @@ namespace ElectroForge.Core
             var plan = new CompiledMachinePlan
             {
                 LiftZ = liftZ,
+                SlopeDegrees = slopeDegrees,
                 HasRootFreeJoint = clusters.Count > 0 || articulated.Count > 0,
                 Bodies = new List<CompiledBodySpec>(),
                 Actuators = new List<CompiledActuatorSpec>()
@@ -669,7 +669,8 @@ namespace ElectroForge.Core
             var sb = new StringBuilder();
             sb.AppendLine("<mujoco model=\"" + safeName + "\">");
             sb.AppendLine("  <compiler angle=\"radian\" autolimits=\"true\"/>");
-            sb.AppendLine("  <option timestep=\"0.002\" integrator=\"implicitfast\" gravity=\"" + f(gx) + " 0 " + f(gz) + "\"/>");
+            // Always use true vertical gravity; represent arena slope with native MuJoCo inclined static geometry.
+            sb.AppendLine("  <option timestep=\"0.002\" integrator=\"implicitfast\" gravity=\"0 0 " + f(-gravityMag) + "\"/>");
             sb.AppendLine("  <default>");
             sb.AppendLine("    <joint damping=\"0.015\" armature=\"0.002\" solreflimit=\"0.003 1\" solimplimit=\"0.995 0.999 0.0002\"/>");
             sb.AppendLine("    <geom condim=\"4\" friction=\"" + f(mu) + " 0.02 0.002\" solref=\"0.01 1\" solimp=\"0.95 0.99 0.001\"/>");
@@ -697,11 +698,23 @@ namespace ElectroForge.Core
             }
             sb.AppendLine("  <worldbody>");
             sb.AppendLine("    <light pos=\"0 0 3\" dir=\"0 0 -1\"/>");
-            sb.AppendLine("    <geom name=\"ground\" type=\"plane\" size=\"5 5 0.1\" priority=\"1\" friction=\"" +
-                f(mu) + " 0.02 0.002\" rgba=\"0.85 0.88 0.92 1\"/>");
+            if (hasSlope)
+            {
+                const double slopeHalfThickness = 0.10;
+                var slopeCx = slopeHalfThickness * Math.Sin(slopeRad);
+                var slopeCz = -slopeHalfThickness * Math.Cos(slopeRad);
+                sb.AppendLine("    <geom name=\"slope_ground\" type=\"box\" pos=\"" + f(slopeCx) + " 0 " + f(slopeCz) +
+                    "\" euler=\"0 " + f(-slopeRad) + " 0\" size=\"25 10 " + f(slopeHalfThickness) +
+                    "\" priority=\"1\" friction=\"" + f(mu) + " 0.02 0.002\" rgba=\"0.85 0.88 0.92 1\"/>");
+            }
+            else
+            {
+                sb.AppendLine("    <geom name=\"ground\" type=\"plane\" size=\"5 5 0.1\" priority=\"1\" friction=\"" +
+                    f(mu) + " 0.02 0.002\" rgba=\"0.85 0.88 0.92 1\"/>");
+            }
             for (var oi = 0; oi < obstacles.Count; oi++)
             {
-                EmitObstacleMjcf(sb, obstacles[oi], oi, mu, f);
+                EmitObstacleMjcf(sb, obstacles[oi], oi, mu, slopeRad, f);
             }
 
             var actuators = new List<string>();
@@ -757,7 +770,44 @@ namespace ElectroForge.Core
                 var midY = cluster.Average(b => (b.Y + EffectiveSize(b)[1] * 0.5) * g);
                 var bodyName = "chassis_" + (rootChassisIndex++);
                 plan.Bodies.Add(new CompiledBodySpec { BodyName = bodyName, IsCenteredLocal = false, Blocks = cluster.ToList() });
-                sb.AppendLine("    <body name=\"" + bodyName + "\" pos=\"0 0 " + f(liftZ) + "\">");
+                if (hasSlope)
+                {
+                    var clusterMinZ = double.MaxValue;
+                    foreach (var b in cluster)
+                    {
+                        var sz = EffectiveSize(b);
+                        var bz = b.Z * g;
+                        if (bz < clusterMinZ) clusterMinZ = bz;
+                    }
+                    foreach (var a in articulated)
+                    {
+                        if (attachedArticulated.Contains(a.Id)) continue;
+                        if (!cluster.Any(s => Touches(s, a))) continue;
+                        var ad = BlockCatalog.Get(a.Type);
+                        var asz = EffectiveSize(a);
+                        var acz = (a.Z + asz[2] * 0.5) * g;
+                        var halfH = ad.Kind == "wheel" || ad.Kind == "caster" ? ad.RadiusMeters : asz[2] * 0.5 * g;
+                        if (acz - halfH < clusterMinZ) clusterMinZ = acz - halfH;
+                    }
+                    var onGround = clusterMinZ <= minZ + 0.025;
+                    if (onGround)
+                    {
+                        var px = -liftZ * Math.Sin(slopeRad);
+                        var pz = liftZ * Math.Cos(slopeRad);
+                        sb.AppendLine("    <body name=\"" + bodyName + "\" pos=\"" + f(px) + " 0 " + f(pz) +
+                            "\" euler=\"0 " + f(-slopeRad) + " 0\">");
+                    }
+                    else
+                    {
+                        var clusterCenterX = cluster.Average(b => (b.X + EffectiveSize(b)[0] * 0.5) * g);
+                        var slopeAtX = clusterCenterX * Math.Tan(slopeRad);
+                        sb.AppendLine("    <body name=\"" + bodyName + "\" pos=\"0 0 " + f(liftZ + Math.Max(0.0, slopeAtX)) + "\">");
+                    }
+                }
+                else
+                {
+                    sb.AppendLine("    <body name=\"" + bodyName + "\" pos=\"0 0 " + f(liftZ) + "\">");
+                }
                 sb.AppendLine("      <freejoint name=\"" + bodyName + "_free\"/>");
                 nextDof += 6;
 
@@ -830,6 +880,14 @@ namespace ElectroForge.Core
                     !string.Equals(actuator.ElectricalBlockId, actuator.BlockId, StringComparison.OrdinalIgnoreCase))
                     route = DriveController.RouteFor(this, actuator.ElectricalBlockId);
                 actuator.Route = route;
+
+                bool chRev;
+                var ch = DriveController.ChannelFor(this, actuator.BlockId, out chRev);
+                if (string.IsNullOrEmpty(ch) && !string.IsNullOrEmpty(actuator.ElectricalBlockId) &&
+                    !string.Equals(actuator.ElectricalBlockId, actuator.BlockId, StringComparison.OrdinalIgnoreCase))
+                    ch = DriveController.ChannelFor(this, actuator.ElectricalBlockId, out chRev);
+                actuator.ControlChannel = ch;
+                actuator.ControlChannelReversed = chRev;
             }
             plan.GetOrUpdateTopology(this, true);
             return plan;
@@ -1178,7 +1236,7 @@ namespace ElectroForge.Core
             return "0 0 0";
         }
 
-        private static void EmitObstacleMjcf(StringBuilder sb, TerrainObstacle obs, int index, double mu, Func<double, string> f)
+        private static void EmitObstacleMjcf(StringBuilder sb, TerrainObstacle obs, int index, double mu, double slopeRad, Func<double, string> f)
         {
             var kind = (obs.Kind ?? "box").ToLowerInvariant();
             var rgba = string.IsNullOrWhiteSpace(obs.Rgba) ? "0.52 0.48 0.42 1" : obs.Rgba;
@@ -1186,29 +1244,35 @@ namespace ElectroForge.Core
             var hx = obs.LengthX * 0.5;
             var hy = obs.WidthY * 0.5;
             var hz = obs.HeightZ;
+            var hasSlope = Math.Abs(slopeRad) > 1e-6;
+            var slopeTan = hasSlope ? Math.Tan(slopeRad) : 0.0;
+            var baseZ = hasSlope ? obs.X * slopeTan : 0.0;
+            var sink = hasSlope ? Math.Abs(hx * slopeTan) + 0.005 : 0.0;
             var fric = "priority=\"1\" friction=\"" + f(mu) + " 0.02 0.002\"";
 
             if (kind == "ramp")
             {
                 sb.AppendLine("    <geom name=\"obs_ramp_" + index + "\" type=\"mesh\" mesh=\"obs_ramp_mesh_" + index +
-                    "\" pos=\"" + f(obs.X) + " " + f(obs.Y) + " 0\" euler=\"0 0 " + f(yawRad) + "\" " + fric +
+                    "\" pos=\"" + f(obs.X) + " " + f(obs.Y) + " " + f(baseZ) + "\" euler=\"0 0 " + f(yawRad) + "\" " + fric +
                     " rgba=\"" + rgba + "\"/>");
             }
             else if (kind == "step")
             {
+                var lowH = hz * 0.5 + sink;
                 sb.AppendLine("    <body name=\"obs_step_" + index + "\" pos=\"" + f(obs.X) + " " + f(obs.Y) +
-                    " 0\" euler=\"0 0 " + f(yawRad) + "\">");
-                sb.AppendLine("      <geom name=\"obs_step_" + index + "_low\" type=\"box\" pos=\"0 0 " + f(hz * 0.25) +
-                    "\" size=\"" + f(hx) + " " + f(hy) + " " + f(hz * 0.25) + "\" " + fric + " rgba=\"" + rgba + "\"/>");
+                    " " + f(baseZ) + "\" euler=\"0 0 " + f(yawRad) + "\">");
+                sb.AppendLine("      <geom name=\"obs_step_" + index + "_low\" type=\"box\" pos=\"0 0 " + f(hz * 0.25 - sink * 0.5) +
+                    "\" size=\"" + f(hx) + " " + f(hy) + " " + f(lowH * 0.5) + "\" " + fric + " rgba=\"" + rgba + "\"/>");
                 sb.AppendLine("      <geom name=\"obs_step_" + index + "_high\" type=\"box\" pos=\"" + f(hx * 0.5) + " 0 " + f(hz * 0.75) +
                     "\" size=\"" + f(hx * 0.5) + " " + f(hy) + " " + f(hz * 0.25) + "\" " + fric + " rgba=\"" + rgba + "\"/>");
                 sb.AppendLine("    </body>");
             }
             else
             {
+                var effH = hz + sink;
                 sb.AppendLine("    <geom name=\"obs_box_" + index + "\" type=\"box\" pos=\"" +
-                    f(obs.X) + " " + f(obs.Y) + " " + f(hz * 0.5) + "\" size=\"" +
-                    f(hx) + " " + f(hy) + " " + f(hz * 0.5) + "\" euler=\"0 0 " + f(yawRad) + "\" " +
+                    f(obs.X) + " " + f(obs.Y) + " " + f(baseZ + hz * 0.5 - sink * 0.5) + "\" size=\"" +
+                    f(hx) + " " + f(hy) + " " + f(effH * 0.5) + "\" euler=\"0 0 " + f(yawRad) + "\" " +
                     fric + " rgba=\"" + rgba + "\"/>");
             }
         }
@@ -1231,20 +1295,19 @@ namespace ElectroForge.Core
             if (Wires == null) Wires = new List<BlockWire>();
             if (Inputs == null) Inputs = new List<BlockInput>();
 
-            var batteries = Instances.Where(b => b.Type == "battery_3s" || b.Type == "battery_2s").ToList();
-            if (batteries.Count == 0)
+            var allBatteries = Instances.Where(b => b.Type == "battery_3s" || b.Type == "battery_2s" || b.Type == "bench_source").ToList();
+            if (allBatteries.Count == 0)
             {
                 summary = "未找到电池包（请先放置 3S 或 2S 电池包）。";
                 return 0;
             }
-            var bat = batteries[0];
-            var sw = Instances.FirstOrDefault(b => b.Type == "switch_toggle");
-            var driver = Instances.FirstOrDefault(b => b.Type == "driver_tb6612");
-            var mcu = Instances.FirstOrDefault(b => b.Type == "mcu_board");
-            var wheels = Instances.Where(b => b.Type == "wheel_65" || b.Type == "wheel_90" || b.Type == "dc_motor_tt").OrderBy(b => b.Y).ToList();
-            var linears = Instances.Where(b => b.Type == "linear_actuator").ToList();
-            var servos = Instances.Where(b => b.Type == "hinge_servo").ToList();
-            var imus = Instances.Where(b => b.Type == "sensor_imu").ToList();
+
+            // Partition mechanically disconnected assemblies so independent machines with their own batteries
+            // receive isolated circuit networks rather than being merged onto a single shared bus.
+            var groups = GroupConnected(Instances, Constraints);
+            var poweredGroups = groups.Where(grp => grp.Any(b => b.Type == "battery_3s" || b.Type == "battery_2s" || b.Type == "bench_source")).ToList();
+            if (poweredGroups.Count <= 1)
+                poweredGroups = new List<List<BlockInstance>> { Instances.ToList() };
 
             var added = 0;
             Action<string, string, string, string> tryWire = delegate(string fId, string fTerm, string tId, string tTerm)
@@ -1260,67 +1323,99 @@ namespace ElectroForge.Core
                 added++;
             };
 
-            // Positive rail: Battery[+] -> (optional Switch[IN->OUT])
-            var posBlockId = bat.Id;
-            var posTerm = "+";
-            if (sw != null)
+            foreach (var grp in poweredGroups)
             {
-                tryWire(bat.Id, "+", sw.Id, "IN");
-                posBlockId = sw.Id;
-                posTerm = "OUT";
-                if (!Inputs.Any(i => i.BlockId == sw.Id))
-                    Inputs.Add(new BlockInput { BlockId = sw.Id, Source = "key:Space", Action = "toggle" });
-            }
+                var bat = grp.FirstOrDefault(b => b.Type == "battery_3s" || b.Type == "battery_2s")
+                    ?? grp.FirstOrDefault(b => b.Type == "bench_source");
+                if (bat == null) continue;
+                var sw = grp.FirstOrDefault(b => b.Type == "switch_toggle");
+                var fuse = grp.FirstOrDefault(b => b.Type == "fuse_breaker");
+                var driver = grp.FirstOrDefault(b => b.Type == "driver_tb6612");
+                var hbridge = grp.FirstOrDefault(b => b.Type == "driver_hbridge");
+                var mcu = grp.FirstOrDefault(b => b.Type == "mcu_board");
+                var wheels = grp.Where(b => b.Type == "wheel_65" || b.Type == "wheel_90" || b.Type == "dc_motor_tt").OrderBy(b => b.Y).ToList();
+                var linears = grp.Where(b => b.Type == "linear_actuator").ToList();
+                var servos = grp.Where(b => b.Type == "hinge_servo").ToList();
+                var poweredSensors = grp.Where(b => b.Type == "sensor_imu" || b.Type == "sensor_distance" || b.Type == "sensor_photo").ToList();
 
-            // Motor driver & wheels
-            if (driver != null && wheels.Count > 0)
-            {
-                tryWire(posBlockId, posTerm, driver.Id, "VM");
-                tryWire(driver.Id, "GND", bat.Id, "-");
-                for (var i = 0; i < wheels.Count; i++)
+                // Positive rail: Battery[+] -> (optional Switch[IN->OUT]) -> (optional Fuse[IN->OUT])
+                var posBlockId = bat.Id;
+                var posTerm = "+";
+                if (sw != null)
                 {
-                    var rightSide = i >= (wheels.Count + 1) / 2;
-                    tryWire(driver.Id, rightSide ? "B1" : "A1", wheels[i].Id, "M+");
-                    tryWire(driver.Id, rightSide ? "B2" : "A2", wheels[i].Id, "M-");
+                    tryWire(posBlockId, posTerm, sw.Id, "IN");
+                    posBlockId = sw.Id;
+                    posTerm = "OUT";
+                    if (!Inputs.Any(i => i.BlockId == sw.Id))
+                        Inputs.Add(new BlockInput { BlockId = sw.Id, Source = "key:Space", Action = "toggle" });
                 }
-            }
-            else
-            {
-                foreach (var w in wheels)
+                if (fuse != null)
                 {
-                    tryWire(posBlockId, posTerm, w.Id, "M+");
-                    tryWire(w.Id, "M-", bat.Id, "-");
+                    tryWire(posBlockId, posTerm, fuse.Id, "IN");
+                    posBlockId = fuse.Id;
+                    posTerm = "OUT";
                 }
-            }
 
-            // Linear actuators
-            foreach (var lin in linears)
-            {
-                tryWire(posBlockId, posTerm, lin.Id, "M+");
-                tryWire(lin.Id, "M-", bat.Id, "-");
-            }
+                // Motor driver & wheels
+                if (driver != null && wheels.Count > 0)
+                {
+                    tryWire(posBlockId, posTerm, driver.Id, "VM");
+                    tryWire(driver.Id, "GND", bat.Id, "-");
+                    for (var i = 0; i < wheels.Count; i++)
+                    {
+                        var rightSide = i >= (wheels.Count + 1) / 2;
+                        tryWire(driver.Id, rightSide ? "B1" : "A1", wheels[i].Id, "M+");
+                        tryWire(driver.Id, rightSide ? "B2" : "A2", wheels[i].Id, "M-");
+                    }
+                }
+                else if (hbridge != null && wheels.Count > 0)
+                {
+                    tryWire(posBlockId, posTerm, hbridge.Id, "VM");
+                    tryWire(hbridge.Id, "GND", bat.Id, "-");
+                    foreach (var w in wheels)
+                    {
+                        tryWire(hbridge.Id, "OUT1", w.Id, "M+");
+                        tryWire(hbridge.Id, "OUT2", w.Id, "M-");
+                    }
+                }
+                else
+                {
+                    foreach (var w in wheels)
+                    {
+                        tryWire(posBlockId, posTerm, w.Id, "M+");
+                        tryWire(w.Id, "M-", bat.Id, "-");
+                    }
+                }
 
-            // MCU & Servos & IMU
-            if (mcu != null)
-            {
-                tryWire(posBlockId, posTerm, mcu.Id, "5V");
-                tryWire(mcu.Id, "GND", bat.Id, "-");
-            }
-            for (var i = 0; i < servos.Count; i++)
-            {
-                tryWire(posBlockId, posTerm, servos[i].Id, "VCC");
-                tryWire(servos[i].Id, "GND", bat.Id, "-");
+                // Linear actuators
+                foreach (var lin in linears)
+                {
+                    tryWire(posBlockId, posTerm, lin.Id, "M+");
+                    tryWire(lin.Id, "M-", bat.Id, "-");
+                }
+
+                // MCU & Servos & Powered Sensors
                 if (mcu != null)
-                    tryWire(mcu.Id, i % 2 == 0 ? "PWM1" : "PWM2", servos[i].Id, "SIG");
-            }
-            foreach (var imu in imus)
-            {
-                tryWire(posBlockId, posTerm, imu.Id, "VCC");
-                tryWire(imu.Id, "GND", bat.Id, "-");
+                {
+                    tryWire(posBlockId, posTerm, mcu.Id, "5V");
+                    tryWire(mcu.Id, "GND", bat.Id, "-");
+                }
+                for (var i = 0; i < servos.Count; i++)
+                {
+                    tryWire(posBlockId, posTerm, servos[i].Id, "VCC");
+                    tryWire(servos[i].Id, "GND", bat.Id, "-");
+                    if (mcu != null)
+                        tryWire(mcu.Id, i % 2 == 0 ? "PWM1" : "PWM2", servos[i].Id, "SIG");
+                }
+                foreach (var s in poweredSensors)
+                {
+                    tryWire(posBlockId, posTerm, s.Id, "VCC");
+                    tryWire(s.Id, "GND", bat.Id, "-");
+                }
             }
 
             summary = added > 0
-                ? "智能接线完成：新增 " + added + " 根导线（共 " + Wires.Count + " 根），已连接供电与执行器回路。"
+                ? "智能接线完成：新增 " + added + " 根导线（共 " + Wires.Count + " 根，独立电路域 " + poweredGroups.Count + " 组），已连接供电与执行器回路。"
                 : "当前供电与执行器回路已连接完整（共 " + Wires.Count + " 根导线，无需重复添加）。";
             return added;
         }
@@ -1911,6 +2006,7 @@ namespace ElectroForge.Core
         [DataMember(Name = "groundFriction", Order = 3)] public double GroundFriction { get; set; }
         [DataMember(Name = "gravityMps2", Order = 4)] public double GravityMps2 { get; set; }
         [DataMember(Name = "obstacles", EmitDefaultValue = false, Order = 5)] public List<TerrainObstacle> Obstacles { get; set; }
+        [DataMember(Name = "ambientLux", EmitDefaultValue = false, Order = 6)] public double AmbientLux { get; set; }
 
         public static BlockEnvironment Default()
         {
@@ -1920,6 +2016,7 @@ namespace ElectroForge.Core
                 SlopeDegrees = 0.0,
                 GroundFriction = 0.8,
                 GravityMps2 = 9.81,
+                AmbientLux = 300.0,
                 Obstacles = new List<TerrainObstacle>()
             };
         }
@@ -2060,6 +2157,7 @@ namespace ElectroForge.Core
 
         public string MjcfXml { get; set; }
         public double LiftZ { get; set; }
+        public double SlopeDegrees { get; set; }
         public bool HasRootFreeJoint { get; set; }
         public List<CompiledBodySpec> Bodies { get; set; }
         public List<CompiledActuatorSpec> Actuators { get; set; }
@@ -2189,6 +2287,8 @@ namespace ElectroForge.Core
         public double MaxCtrl { get; set; }
         public string ChassisBodyName { get; set; }
         public DriveRoute Route { get; internal set; }
+        public string ControlChannel { get; internal set; }
+        public bool ControlChannelReversed { get; internal set; }
         public PowerConnectionStatus PowerStatus { get; internal set; }
         public int PowerDomainId { get; internal set; }
         public int PowerPolarity { get; internal set; }
@@ -2198,6 +2298,32 @@ namespace ElectroForge.Core
 
         public double Demand(double throttle, double steer)
         {
+            return Demand(throttle, steer, null);
+        }
+
+        public double Demand(double throttle, double steer, IDictionary<string, double> channels)
+        {
+            if (!string.IsNullOrEmpty(ControlChannel))
+            {
+                double chVal = 0.0;
+                if (channels != null)
+                {
+                    if (!channels.TryGetValue(ControlChannel, out chVal))
+                    {
+                        foreach (var kv in channels)
+                        {
+                            if (string.Equals(kv.Key, ControlChannel, StringComparison.OrdinalIgnoreCase))
+                            {
+                                chVal = kv.Value;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (ControlChannelReversed) chVal = -chVal;
+                return Math.Max(-1, Math.Min(1, chVal));
+            }
+
             var value = Kind == "hinge" ? steer : throttle;
             if (Kind == "wheel")
                 value += Side == "left" ? -steer * .7 : Side == "right" ? steer * .7 : 0;
@@ -2274,7 +2400,16 @@ namespace ElectroForge.Core
             new BlockDefinition { Type = "bench_resistor", Name = "实验电阻模块", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 2, SizeY = 1, SizeZ = 1, MassKg = 0.010, Terminals = new[] { "1", "2" }, Rgba = "0.78 0.64 0.42 1" },
             new BlockDefinition { Type = "bench_capacitor", Name = "实验电容模块", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.Aluminum6061, SizeX = 1, SizeY = 1, SizeZ = 1, MassKg = 0.008, Terminals = new[] { "+", "-" }, Rgba = "0.16 0.52 0.80 1" },
             new BlockDefinition { Type = "bench_inductor", Name = "实验电感线圈模块", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.BrassH62, SizeX = 1, SizeY = 1, SizeZ = 1, MassKg = 0.014, Terminals = new[] { "1", "2" }, Rgba = "0.76 0.46 0.20 1" },
-            new BlockDefinition { Type = "bench_diode", Name = "二极管 / LED 模块", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 1, SizeY = 1, SizeZ = 1, MassKg = 0.006, Terminals = new[] { "A", "K" }, Rgba = "0.86 0.28 0.22 1" }
+            new BlockDefinition { Type = "bench_diode", Name = "二极管 / LED 模块", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 1, SizeY = 1, SizeZ = 1, MassKg = 0.006, Terminals = new[] { "A", "K" }, Rgba = "0.86 0.28 0.22 1" },
+
+            // 功率驱动、过流保护与 3D 物理反馈传感器
+            new BlockDefinition { Type = "power_mosfet", Name = "N-MOSFET 功率开关管", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 1, SizeY = 1, SizeZ = 1, MassKg = 0.009, Terminals = new[] { "G", "D", "S" }, Rgba = "0.18 0.22 0.28 1" },
+            new BlockDefinition { Type = "driver_hbridge", Name = "H 桥全桥功率驱动器", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 2, SizeY = 2, SizeZ = 1, MassKg = 0.022, Terminals = new[] { "VM", "GND", "IN1", "IN2", "OUT1", "OUT2" }, Rgba = "0.16 0.34 0.56 1" },
+            new BlockDefinition { Type = "fuse_breaker", Name = "过流熔断保护器", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 1, SizeY = 1, SizeZ = 1, MassKg = 0.008, Terminals = new[] { "IN", "OUT" }, Rgba = "0.88 0.42 0.14 1" },
+            new BlockDefinition { Type = "sensor_bumper", Name = "3D 碰撞微动开关", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 1, SizeY = 1, SizeZ = 1, MassKg = 0.007, Terminals = new[] { "COM", "NO", "NC" }, Rgba = "0.86 0.22 0.26 1" },
+            new BlockDefinition { Type = "sensor_limit", Name = "3D 行程限位开关", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 1, SizeY = 1, SizeZ = 1, MassKg = 0.007, Terminals = new[] { "COM", "NO", "NC" }, Rgba = "0.90 0.58 0.14 1" },
+            new BlockDefinition { Type = "sensor_distance", Name = "3D 红外/超声测距传感器", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 1, SizeY = 2, SizeZ = 1, MassKg = 0.010, Terminals = new[] { "VCC", "GND", "OUT" }, Rgba = "0.14 0.56 0.72 1" },
+            new BlockDefinition { Type = "sensor_photo", Name = "3D 光敏传感器", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 1, SizeY = 1, SizeZ = 1, MassKg = 0.006, Terminals = new[] { "VCC", "GND", "OUT" }, Rgba = "0.88 0.76 0.18 1" }
         }.ToDictionary(d => d.Type, StringComparer.OrdinalIgnoreCase);
 
         public static void RegisterCustom(BlockDefinition definition)

@@ -236,7 +236,7 @@ namespace ElectroForge.Desktop
             field.Preset = "custom";
             if (map.Current != null)
             {
-                map.Previous = map.Current; map.Current = null;
+                map.Previous = map.Current; map.Current = null; map.CurrentPrediction = null;
                 previousSummary = currentSummary;
                 result.Text = "场地已更改，请重新预测。虚线为上次轨迹。\r\n上次   " + previousSummary;
             }
@@ -265,30 +265,21 @@ namespace ElectroForge.Desktop
                 var snapshot = draft.Copy();
                 var previewPlan = snapshot.CompilePlan("arena_preview");
                 var topo = previewPlan.GetOrUpdateTopology(snapshot, power);
-                var frames = await Task.Run(() =>
-                {
-                    using (var session = MuJoCoRuntime.CreateSession(previewPlan))
-                    {
-                        for (int i = 0; i < 125; i++)
-                        {
-                            var f = session.StepCoupled(snapshot, throttle / 100.0, steer / 100.0, power, 8, true);
-                            if (f.Poses.Length == 0 || !Circuit.Finite(f.Poses[0].X) || !Circuit.Finite(f.Poses[0].Y) ||
-                                !Circuit.Finite(f.SpeedMps) || Math.Abs(f.SpeedMps) > 50 || !Circuit.Finite(f.TotalCurrentAmps))
-                                throw new InvalidOperationException("轨迹无效，请检查装配、初始碰撞与驱动参数。");
-                        }
-                        return session.RecordedFrames.ToArray();
-                    }
-                });
-                map.Current = frames.Select(f => new PointF((float)f.Poses[0].X, (float)f.Poses[0].Y)).ToArray();
+                var prediction = await Task.Run(() =>
+                    TrajectoryPredictor.Predict(snapshot, 2.0, throttle / 100.0, steer / 100.0, power));
+                map.CurrentPrediction = prediction;
+                map.Current = prediction.Samples.Select(s => new PointF((float)s.X, (float)s.Y)).ToArray();
                 var last = map.Current.Last();
                 currentSummary = string.Format("终点 ({0:F3}, {1:F3}) m    峰值速度 {2:F2} m/s    峰值电流 {3:F2} A",
-                    last.X, last.Y, frames.Max(f => Math.Abs(f.SpeedMps)), frames.Max(f => Math.Abs(f.TotalCurrentAmps)));
+                    last.X, last.Y, prediction.PeakSpeedMps, prediction.PeakCurrentAmps);
                 var primaryIssue = topo != null && topo.Issues != null
                     ? (topo.Issues.FirstOrDefault(i => string.Equals(i.Severity, "error", StringComparison.OrdinalIgnoreCase)) ?? topo.Issues.FirstOrDefault())
                     : null;
                 var secondLine = primaryIssue != null
                     ? ((topo.HasBlockingConflict ? "供电冲突 · " : "供电提示 · ") + primaryIssue.Message)
-                    : (map.Previous == null ? DriveInfo() : "虚线   " + previousSummary);
+                    : (!string.IsNullOrEmpty(prediction.WarningSummary)
+                        ? prediction.WarningSummary
+                        : (map.Previous == null ? DriveInfo() : "虚线   " + previousSummary));
                 result.Text = "实线   " + currentSummary + "\r\n" + secondLine;
                 map.Fit();
             }

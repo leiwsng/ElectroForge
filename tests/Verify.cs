@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -155,6 +156,7 @@ internal static class Verify
         VerifyPhaseB2Slice1();
         VerifyPhaseB2Slice2(args.Length > 0 ? args[0] : null);
         VerifyDeliverabilityAndBenchmarks(solver, args.Length > 0 ? args[0] : null);
+        VerifyP0SandboxAndClosedLoop(solver);
         return 0;
     }
 
@@ -1756,12 +1758,32 @@ internal static class Verify
 
             var climbCar = BlockAssembly.DemoCar();
             climbCar.Environment = BlockEnvironment.FromPreset(BlockEnvironment.PresetClimb12);
+            var climbMjcf = climbCar.ToMjcf("climb_native_check");
+            if (!climbMjcf.Contains("gravity=\"0 0 -9.81\"") || !climbMjcf.Contains("name=\"slope_ground\""))
+                throw new Exception("P0.1 Native slope must keep true vertical gravity (0 0 -9.81) and emit slope_ground static geom.");
             var climbRun = MuJoCoSession.RunCoupledScenario(climbCar, 1.5, 1.0, 0.0, true, null);
-            if (climbRun.HasNaNOrDivergence || climbRun.FinalX <= 0.10 || climbRun.MinZ < -0.01 ||
-                climbRun.MaxAbsPitchDeg > 15.0 || climbRun.MaxContactCount < 2)
+            var climbGainZ = climbRun.FinalZ - climbRun.InitialZ;
+            if (climbRun.HasNaNOrDivergence || climbRun.FinalX <= 0.10 || climbGainZ <= 0.03 ||
+                climbRun.MinZ < -0.01 || climbRun.MaxAbsPitchDeg > 28.0 || climbRun.MaxContactCount < 2)
                 throw new Exception("M4.1 12-deg climb acceptance failed: finalX=" + climbRun.FinalX +
-                    " m, maxPitch=" + climbRun.MaxAbsPitchDeg + " deg, minZ=" + climbRun.MinZ +
+                    " m, gainZ=" + climbGainZ + " m, maxPitch=" + climbRun.MaxAbsPitchDeg + " deg, minZ=" + climbRun.MinZ +
                     ", diverged=" + climbRun.HasNaNOrDivergence);
+
+            // P0.1 Free-fall vertical gravity check above a 12-deg native slope: dropped body must fall straight down (|dx| < 1e-3 m).
+            var dropScene = BlockAssembly.Create();
+            dropScene.Environment = BlockEnvironment.FromPreset(BlockEnvironment.PresetClimb12);
+            dropScene.Place("cube_alu", 0, 0, 0);
+            dropScene.PlaceOnGrid("ballast_500g", 5, 0, 20);
+            var dropPlan = dropScene.CompilePlan("freefall_over_slope");
+            using (var dropSess = MuJoCoRuntime.CreateSession(dropPlan))
+            {
+                var f0 = dropSess.Step(1, false);
+                var f1 = dropSess.Step(50, false); // 0.10 s free fall (~0.049 m vertical drop)
+                var dropDx = Math.Abs(f1.Poses[1].X - f0.Poses[1].X);
+                var dropDz = f1.Poses[1].Z - f0.Poses[1].Z;
+                if (dropDx > 1e-4 || dropDz > -0.04)
+                    throw new Exception("P0.1 Free-fall above 12-deg slope drifted or failed: dx=" + dropDx + " m, dz=" + dropDz + " m.");
+            }
 
             // 4b. Speed-bumps & 2-tier step obstacle course traversal + UTF-8 CSV telemetry export
             var bumpCar = BlockAssembly.DemoCar();
@@ -3162,5 +3184,213 @@ internal static class Verify
             try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); }
             catch (IOException) { }
         }
+    }
+
+    private static void VerifyP0SandboxAndClosedLoop(ISolver solver)
+    {
+        var mjStatus = MuJoCoRuntime.Probe();
+        if (!mjStatus.Available)
+        {
+            Console.WriteLine("P0 Sandbox & ClosedLoop: SKIPPED (MuJoCo unavailable)");
+            return;
+        }
+
+        // 1. P0.2: Multi-assembly independent electrical networks + custom named control channels + per-domain power control
+        var dual = BlockAssembly.DemoCar();
+        var carAIds = new HashSet<string>(dual.Instances.Select(b => b.Id), StringComparer.OrdinalIgnoreCase);
+        var carABat = dual.Instances.First(b => b.Type == "battery_3s");
+        DriveController.SetPowerChannel(dual, carABat.Id, "power_carA");
+        foreach (var w in dual.Instances.Where(b => b.Type == "wheel_65"))
+            DriveController.SetChannel(dual, w.Id, "carA_drive");
+
+        // Place a completely independent second vehicle shifted +30 grid units in Y (+0.60 m)
+        var carBTemplate = BlockAssembly.DemoCar();
+        var idMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var b in carBTemplate.Instances)
+        {
+            var placed = dual.PlaceOnGrid(b.Type, b.X, b.Y + 30, b.Z, b.Orient);
+            placed.Label = "CarB_" + b.Type;
+            idMap[b.Id] = placed.Id;
+        }
+        foreach (var w in carBTemplate.Wires)
+            dual.Wire(idMap[w.FromBlockId], w.FromTerminal, idMap[w.ToBlockId], w.ToTerminal);
+        var carBBat = dual.Instances.First(b => !carAIds.Contains(b.Id) && b.Type == "battery_3s");
+        DriveController.SetPowerChannel(dual, carBBat.Id, "power_carB");
+        foreach (var w in dual.Instances.Where(b => !carAIds.Contains(b.Id) && b.Type == "wheel_65"))
+            DriveController.SetChannel(dual, w.Id, "carB_drive");
+
+        var chList = DriveController.ListChannels(dual);
+        if (!chList.Contains("carA_drive") || !chList.Contains("carB_drive"))
+            throw new Exception("P0.2 Custom control channels were not recorded.");
+
+        var dualRun1 = MuJoCoSession.RunCoupledScenario(dual, 0.8, 0.0, 0.0, true, null,
+            new Dictionary<string, double> { { "carA_drive", 1.0 }, { "carB_drive", 0.0 } });
+        if (dualRun1.Domains == null || dualRun1.Domains.Count != 2)
+            throw new Exception("P0.2 Multi-assembly scene must expose 2 independent electrical domains, got " +
+                (dualRun1.Domains == null ? 0 : dualRun1.Domains.Count));
+        var bodyA1 = dualRun1.BodyFinalPositions.First(p => p.BlockIds.Contains(carABat.Id));
+        var bodyB1 = dualRun1.BodyFinalPositions.First(p => p.BlockIds.Contains(carBBat.Id));
+        if ((bodyA1.FinalX - bodyA1.InitialX) < 0.12 || Math.Abs(bodyB1.FinalX - bodyB1.InitialX) > 0.03)
+            throw new Exception("P0.2 Independent custom channel isolation failed: dxA=" +
+                (bodyA1.FinalX - bodyA1.InitialX) + ", dxB=" + (bodyB1.FinalX - bodyB1.InitialX));
+
+        // Cut power_carA while driving carB_drive = 1.0
+        var dualRun2 = MuJoCoSession.RunCoupledScenario(dual, 0.8, 0.0, 0.0, true, null,
+            new Dictionary<string, double> { { "carA_drive", 1.0 }, { "carB_drive", 1.0 } },
+            new Dictionary<string, bool> { { "power_carA", false }, { "power_carB", true } });
+        var bodyA2 = dualRun2.BodyFinalPositions.First(p => p.BlockIds.Contains(carABat.Id));
+        var bodyB2 = dualRun2.BodyFinalPositions.First(p => p.BlockIds.Contains(carBBat.Id));
+        var domA2 = dualRun2.Domains.First(d => string.Equals(d.SourceBlockId, carABat.Id, StringComparison.OrdinalIgnoreCase));
+        var domB2 = dualRun2.Domains.First(d => string.Equals(d.SourceBlockId, carBBat.Id, StringComparison.OrdinalIgnoreCase));
+        if (domA2.BusVolts > 1e-6 || domB2.BusVolts < 7.0 || Math.Abs(bodyA2.FinalX - bodyA2.InitialX) > 0.03 || (bodyB2.FinalX - bodyB2.InitialX) < 0.12)
+            throw new Exception("P0.2 Independent domain power override failed: VbusA=" + domA2.BusVolts + ", VbusB=" + domB2.BusVolts +
+                ", dxA=" + (bodyA2.FinalX - bodyA2.InitialX) + ", dxB=" + (bodyB2.FinalX - bodyB2.InitialX));
+
+        // 2. P0.3a: Overcurrent fuse_breaker tripping under stall/high load
+        var fuseCar = BlockAssembly.DemoCar();
+        fuseCar.Wires.Clear();
+        var fBat = fuseCar.Instances.First(b => b.Type == "battery_3s");
+        var fSw = fuseCar.Instances.First(b => b.Type == "switch_toggle");
+        var fWheels = fuseCar.Instances.Where(b => b.Type == "wheel_65").ToList();
+        var fuse = fuseCar.Place("fuse_breaker", 4, 2, 2);
+        fuse.Params = new Dictionary<string, double> { { "ratedCurrentAmps", 1.2 }, { "tripTimeSeconds", 0.025 }, { "resistanceOhm", 0.05 } };
+        fuseCar.Wire(fBat.Id, "+", fSw.Id, "IN");
+        fuseCar.Wire(fSw.Id, "OUT", fuse.Id, "IN");
+        foreach (var w in fWheels)
+        {
+            fuseCar.Wire(fuse.Id, "OUT", w.Id, "M+");
+            fuseCar.Wire(w.Id, "M-", fBat.Id, "-");
+        }
+        var fuseRun = MuJoCoSession.RunCoupledScenario(fuseCar, 0.5, 1.0, 0.0, true, null);
+        if (fuseRun.TrippedFuses == null || !fuseRun.TrippedFuses.Contains(fuse.Id) || fuseRun.FinalCurrentAmps > 1e-4)
+            throw new Exception("P0.3a Overcurrent fuse must trip under stall/inrush current and cut current to 0 A, got finalI=" + fuseRun.FinalCurrentAmps);
+        var fuseElec = BlockCircuitSync.SolveElectrical(fuseCar, solver);
+        if (!fuseElec.Solved) throw new Exception("P0.3a Fuse circuit 2D ngspice sync failed: " + fuseElec.Error);
+
+        // 3. P0.3b: 3D distance sensor -> H-bridge autonomous reverse closed loop (zero human input!)
+        var hCar = BlockAssembly.DemoCar();
+        hCar.Wires.Clear();
+        var hBat = hCar.Instances.First(b => b.Type == "battery_3s");
+        var hSw = hCar.Instances.First(b => b.Type == "switch_toggle");
+        var hWheels = hCar.Instances.Where(b => b.Type == "wheel_65").ToList();
+        var hBridge = hCar.Place("driver_hbridge", 1, 1, 3);
+        hBridge.Params = new Dictionary<string, double> { { "rdsOnOhm", 0.12 }, { "triggerMode", 1.0 } }; // 1 = reverse on IN2 trigger
+        var distSensor = hCar.Place("sensor_distance", 5, 1, 1);
+        distSensor.Params = new Dictionary<string, double> { { "rangeMeters", 0.50 }, { "triggerDistanceM", 0.20 } };
+        hCar.Wire(hBat.Id, "+", hSw.Id, "IN");
+        hCar.Wire(hSw.Id, "OUT", hBridge.Id, "VM");
+        hCar.Wire(hBridge.Id, "GND", hBat.Id, "-");
+        hCar.Wire(hSw.Id, "OUT", distSensor.Id, "VCC");
+        hCar.Wire(distSensor.Id, "GND", hBat.Id, "-");
+        hCar.Wire(distSensor.Id, "OUT", hBridge.Id, "IN2");
+        foreach (var w in hWheels)
+        {
+            hCar.Wire(hBridge.Id, "OUT1", w.Id, "M+");
+            hCar.Wire(hBridge.Id, "OUT2", w.Id, "M-");
+        }
+        hCar.Environment = BlockEnvironment.Default();
+        hCar.Environment.Obstacles.Add(new TerrainObstacle
+        {
+            Id = "front_wall", Kind = "box", X = 0.42, Y = 0.04, LengthX = 0.04, WidthY = 0.60, HeightZ = 0.25
+        });
+        var hPlan = hCar.CompilePlan("hbridge_dist_closed_loop");
+        double hPeakX = double.MinValue;
+        double hFinalX = 0;
+        bool hSensorFired = false;
+        using (var hSess = MuJoCoRuntime.CreateSession(hPlan))
+        {
+            for (var k = 0; k < 120; k++)
+            {
+                var fr = hSess.StepCoupled(hCar, 1.0, 0.0, true, 8, false);
+                if (fr.Poses[0].X > hPeakX) hPeakX = fr.Poses[0].X;
+                hFinalX = fr.Poses[0].X;
+                if (fr.Sensors != null && fr.Sensors.Any(s => s.BlockType == "sensor_distance" && s.Triggered))
+                    hSensorFired = true;
+            }
+        }
+        if (!hSensorFired || hPeakX >= 0.36 || hFinalX >= hPeakX - 0.015)
+            throw new Exception("P0.3b Distance->H-Bridge autonomous reverse failed: fired=" + hSensorFired +
+                ", peakX=" + hPeakX + ", finalX=" + hFinalX);
+
+        // 4. P0.3c: MOSFET gate cutoff driven by distance sensor (invertGate=1 -> cuts motor before wall)
+        var mCar = BlockAssembly.DemoCar();
+        mCar.Wires.Clear();
+        var mBat = mCar.Instances.First(b => b.Type == "battery_3s");
+        var mSw = mCar.Instances.First(b => b.Type == "switch_toggle");
+        var mWheels = mCar.Instances.Where(b => b.Type == "wheel_65").ToList();
+        var mosfet = mCar.Place("power_mosfet", 4, 2, 2);
+        mosfet.Params = new Dictionary<string, double> { { "rdsOnOhm", 0.06 }, { "vgsThresholdV", 2.0 }, { "invertGate", 1.0 } };
+        var mDist = mCar.Place("sensor_distance", 5, 1, 1);
+        mDist.Params = new Dictionary<string, double> { { "rangeMeters", 0.50 }, { "triggerDistanceM", 0.22 } };
+        mCar.Wire(mBat.Id, "+", mSw.Id, "IN");
+        mCar.Wire(mSw.Id, "OUT", mosfet.Id, "D");
+        mCar.Wire(mSw.Id, "OUT", mDist.Id, "VCC");
+        mCar.Wire(mDist.Id, "GND", mBat.Id, "-");
+        mCar.Wire(mDist.Id, "OUT", mosfet.Id, "G");
+        foreach (var w in mWheels)
+        {
+            mCar.Wire(mosfet.Id, "S", w.Id, "M+");
+            mCar.Wire(w.Id, "M-", mBat.Id, "-");
+        }
+        mCar.Environment = BlockEnvironment.Default();
+        mCar.Environment.Obstacles.Add(new TerrainObstacle
+        {
+            Id = "mosfet_wall", Kind = "box", X = 0.36, Y = 0.04, LengthX = 0.04, WidthY = 0.60, HeightZ = 0.25
+        });
+        var mRun = MuJoCoSession.RunCoupledScenario(mCar, 1.2, 1.0, 0.0, true, null);
+        if (mRun.FinalCurrentAmps > 1e-4 || mRun.FinalX >= 0.32)
+            throw new Exception("P0.3c Distance->MOSFET cutoff failed: finalI=" + mRun.FinalCurrentAmps + ", finalX=" + mRun.FinalX);
+
+        // 5. P0.4: Unified 2D/3D actuator contract parity
+        var unified2D = DcBrushedActuatorModel.Standard2DMotor(Circuit.DcMotor, MotorModel.DefaultDamping);
+        var stall2D = unified2D.EvaluateInstantaneous(12.0, 0.0);
+        Near(stall2D.ArmatureCurrentAmps, 3.0, 1e-9, "P0.4 Unified 2D motor stall current (A)");
+        Near(stall2D.ElectromagneticTorqueNm, 0.075, 1e-9, "P0.4 Unified 2D motor stall torque (N m)");
+
+        // 6. P0.5: Trajectory prediction with oriented collision envelope & truncation
+        var trajCar = BlockAssembly.DemoCar();
+        trajCar.Environment = BlockEnvironment.Default();
+        trajCar.Environment.Obstacles.Add(new TerrainObstacle
+        {
+            Id = "pred_wall", Kind = "box", X = 0.32, Y = 0.04, LengthX = 0.03, WidthY = 0.50, HeightZ = 0.20
+        });
+        var predBlocked = TrajectoryPredictor.Predict(trajCar, 2.0, 1.0, 0.0, true);
+        if (!predBlocked.CollisionDetected || predBlocked.FirstCollisionIndex < 0 ||
+            predBlocked.Samples.Any(s => s.FootprintCornersXY == null || s.FootprintCornersXY.Length != 4))
+            throw new Exception("P0.5 TrajectoryPredictor must detect envelope collision and compute 4-corner footprints.");
+        trajCar.Environment.Obstacles.Clear();
+        var predClear = TrajectoryPredictor.Predict(trajCar, 2.0, 1.0, 0.0, true);
+        if (predClear.CollisionDetected)
+            throw new Exception("P0.5 TrajectoryPredictor reported false collision on empty arena.");
+
+        Console.WriteLine("P0 Sandbox & ClosedLoop (multi-assembly channels, fuse trip, distance->H-bridge reverse, MOSFET cutoff, unified actuator, trajectory envelope): OK");
+
+        // 7. P1: Simulation-driven SandboxOptimizer clears tall wall & steep slope autonomously
+        var optWallCar = BlockAssembly.DemoCar();
+        optWallCar.Environment = BlockEnvironment.Default();
+        optWallCar.Environment.Obstacles.Add(new TerrainObstacle
+        {
+            Id = "opt_wall", Kind = "box", X = 0.42, Y = 0.04, LengthX = 0.04, WidthY = 0.60, HeightZ = 0.25
+        });
+        var optWall = SandboxOptimizer.OptimizeForArena(optWallCar, "面对前方挡墙实现闭环避障", solver, 5);
+        if (!optWall.Passed || optWall.Iterations.Count < 2)
+            throw new Exception("P1 SandboxOptimizer must iteratively clear wall obstacle, got: " + optWall.Summary);
+
+        // 8. P1: KiCad 9 (version 20250114) schematic export & S-expr / ERC static schema validation
+        var kicadTmp = Path.Combine(Path.GetTempPath(), "ef_kicad9_" + Guid.NewGuid().ToString("N") + ".kicad_sch");
+        try
+        {
+            var divProj = Samples.Create(Samples.Divider);
+            new KiCadFormat().Save(kicadTmp, divProj);
+            var schText = File.ReadAllText(kicadTmp, System.Text.Encoding.UTF8);
+            var kIssues = KiCadFormat.ValidateKiCad9SchemaAndErc(schText);
+            if (kIssues.Length > 0)
+                throw new Exception("P1 KiCad 9 schema/ERC validation failed: " + string.Join("; ", kIssues));
+            if (!schText.Contains("\"power:GND\""))
+                throw new Exception("P1 KiCad 9 export must emit proper power:GND symbols for node 0.");
+        }
+        finally { if (File.Exists(kicadTmp)) File.Delete(kicadTmp); }
+
+        Console.WriteLine("P1 Iterative SandboxOptimizer + KiCad 9 schema/ERC validation: OK");
     }
 }

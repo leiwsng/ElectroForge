@@ -323,6 +323,49 @@ namespace ElectroForge.Cli
                         Emit(optRep);
                         break;
                     }
+                    case "blocks-optimize-arena":
+                    {
+                        if (args.Length < 3 || args.Length > 5)
+                            throw new ArgumentException("用法：blocks-optimize-arena <工程> <输出> [需求描述] [最大轮数]");
+                        var op = ProjectStore.Load(args[1]);
+                        var goal = args.Length >= 4 ? args[3] : "场地自适应过障与参数优化";
+                        var maxIter = args.Length >= 5 ? int.Parse(args[4], CultureInfo.InvariantCulture) : 6;
+                        var optRep = SandboxOptimizer.OptimizeForArena(op.Blocks, goal, solver, maxIter);
+                        op.Blocks = optRep.BestDraft;
+                        ProjectStore.Save(args[2], op);
+                        Emit(optRep);
+                        break;
+                    }
+                    case "blocks-predict-trajectory":
+                    {
+                        if (args.Length < 2 || args.Length > 5)
+                            throw new ArgumentException("用法：blocks-predict-trajectory <工程> [时长s] [油门] [转向]");
+                        var tp = ProjectStore.Load(args[1]);
+                        if (tp.Blocks == null) throw new InvalidDataException("工程未包含积木装配（blocks）。");
+                        var dur = args.Length >= 3 ? ParseNumber(args[2]) : 2.0;
+                        var thr = args.Length >= 4 ? ParseNumber(args[3]) : 1.0;
+                        var str = args.Length >= 5 ? ParseNumber(args[4]) : 0.0;
+                        Emit(TrajectoryPredictor.Predict(tp.Blocks, dur, thr, str, true));
+                        break;
+                    }
+                    case "blocks-bind-channel":
+                    {
+                        if (args.Length < 5 || args.Length > 6)
+                            throw new ArgumentException("用法：blocks-bind-channel <工程> <输出> <blockId> <channelName> [reversed]");
+                        var cp = ProjectStore.Load(args[1]);
+                        if (cp.Blocks == null) throw new InvalidDataException("工程未包含积木装配（blocks）。");
+                        var rev = args.Length >= 6 && (args[5] == "1" || string.Equals(args[5], "true", StringComparison.OrdinalIgnoreCase));
+                        DriveController.SetChannel(cp.Blocks, args[3], args[4], rev);
+                        ProjectStore.Save(args[2], cp);
+                        Emit(new { blockId = args[3], channel = args[4], reversed = rev, channels = DriveController.ListChannels(cp.Blocks) });
+                        break;
+                    }
+                    case "benchmark-cosim":
+                    {
+                        var steps = args.Length >= 2 ? int.Parse(args[1], CultureInfo.InvariantCulture) : 500;
+                        Emit(CoSimBenchmark.Run(solver, steps));
+                        break;
+                    }
                     case "ai-visual-review":
                     {
                         if (args.Length < 6 || args.Length > 7)

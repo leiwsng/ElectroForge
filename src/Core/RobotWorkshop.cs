@@ -108,5 +108,93 @@ namespace ElectroForge.Core
                 Action = route == DriveRoute.Reverse || route == DriveRoute.SteerReverse || route == DriveRoute.ThrottleReverse ? "drive_reverse" : "drive"
             });
         }
+
+        private static bool IsCustomChannel(BlockInput b, string id)
+        {
+            return b != null && string.Equals(b.BlockId, id, StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(b.Source) &&
+                b.Source.StartsWith("channel:", StringComparison.OrdinalIgnoreCase) &&
+                (b.Action == "drive" || b.Action == "drive_reverse" || b.Action == "gate" || b.Action == "hbridge");
+        }
+
+        public static string ChannelFor(BlockAssembly machine, string id, out bool reversed)
+        {
+            reversed = false;
+            if (machine == null || machine.Inputs == null || string.IsNullOrWhiteSpace(id)) return null;
+            var binding = machine.Inputs.LastOrDefault(b => IsCustomChannel(b, id));
+            if (binding == null) return null;
+            reversed = string.Equals(binding.Action, "drive_reverse", StringComparison.OrdinalIgnoreCase);
+            var name = binding.Source.Substring("channel:".Length).Trim();
+            return name.Length > 0 ? name : null;
+        }
+
+        public static void SetChannel(BlockAssembly machine, string id, string channelName, bool reversed = false, string action = null)
+        {
+            if (machine == null || machine.Instances == null || !machine.Instances.Any(b => string.Equals(b.Id, id, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidDataException("执行器或器件不存在。");
+            if (machine.Inputs == null) machine.Inputs = new List<BlockInput>();
+            machine.Inputs.RemoveAll(b => IsCustomChannel(b, id) || IsDrive(b, id));
+            if (string.IsNullOrWhiteSpace(channelName)) return;
+            var clean = channelName.Trim();
+            if (clean.Length > 48 || !clean.All(c => char.IsLetterOrDigit(c) || c == '_' || c == '-' || c == '.'))
+                throw new InvalidDataException("控制通道名仅允许 1–48 位字母、数字、下划线、短横线或点号。");
+            var act = !string.IsNullOrWhiteSpace(action) ? action.Trim().ToLowerInvariant() : (reversed ? "drive_reverse" : "drive");
+            machine.Inputs.Add(new BlockInput
+            {
+                BlockId = id,
+                Source = "channel:" + clean,
+                Action = act
+            });
+        }
+
+        public static List<string> ListChannels(BlockAssembly machine)
+        {
+            var result = new List<string>();
+            if (machine == null || machine.Inputs == null) return result;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var b in machine.Inputs)
+            {
+                if (b == null || string.IsNullOrWhiteSpace(b.Source)) continue;
+                if (b.Source.StartsWith("channel:", StringComparison.OrdinalIgnoreCase))
+                {
+                    var name = b.Source.Substring("channel:".Length).Trim();
+                    if (name.Length > 0 && seen.Add(name)) result.Add(name);
+                }
+            }
+            return result;
+        }
+
+        public static string PowerChannelFor(BlockAssembly machine, string blockId)
+        {
+            if (machine == null || machine.Inputs == null || string.IsNullOrWhiteSpace(blockId)) return null;
+            var b = machine.Inputs.LastOrDefault(i =>
+                i != null && string.Equals(i.BlockId, blockId, StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(i.Source) &&
+                i.Source.StartsWith("power:", StringComparison.OrdinalIgnoreCase));
+            if (b == null) return null;
+            var name = b.Source.Substring("power:".Length).Trim();
+            return name.Length > 0 ? name : null;
+        }
+
+        public static void SetPowerChannel(BlockAssembly machine, string blockId, string powerChannelName)
+        {
+            if (machine == null || machine.Instances == null || !machine.Instances.Any(b => string.Equals(b.Id, blockId, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidDataException("电源或开关不存在。");
+            if (machine.Inputs == null) machine.Inputs = new List<BlockInput>();
+            machine.Inputs.RemoveAll(i =>
+                i != null && string.Equals(i.BlockId, blockId, StringComparison.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(i.Source) &&
+                i.Source.StartsWith("power:", StringComparison.OrdinalIgnoreCase));
+            if (string.IsNullOrWhiteSpace(powerChannelName)) return;
+            var clean = powerChannelName.Trim();
+            if (clean.Length > 48 || !clean.All(c => char.IsLetterOrDigit(c) || c == '_' || c == '-' || c == '.'))
+                throw new InvalidDataException("电源通道名仅允许 1–48 位字母、数字、下划线、短横线或点号。");
+            machine.Inputs.Add(new BlockInput
+            {
+                BlockId = blockId,
+                Source = "power:" + clean,
+                Action = "power"
+            });
+        }
     }
 }

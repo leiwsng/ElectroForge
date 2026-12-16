@@ -278,6 +278,43 @@ namespace ElectroForge.Core
                 prims.Add(Cyl("terminal_pos", "static", lx * 0.32, ly * 0.30, lz * 0.48, 0.003, 0.004, 0, 0, 1, "0.90 0.20 0.18 1", "paint_accent"));
                 prims.Add(Cyl("terminal_neg", "static", -lx * 0.32, ly * 0.30, lz * 0.48, 0.003, 0.004, 0, 0, 1, "0.14 0.16 0.20 1", "rubber"));
             }
+            else if (t == "power_mosfet")
+            {
+                prims.Add(Box("pcb_base", "static", 0, 0, -lz * 0.34, lx * 0.90, ly * 0.90, 0.003, "0.12 0.44 0.32 1", "pcb_board"));
+                prims.Add(Box("mosfet_pkg", "static", 0, 0, 0.001, lx * 0.54, ly * 0.34, lz * 0.60, "0.14 0.16 0.20 1", "ic_epoxy"));
+                prims.Add(Box("heatsink_tab", "static", 0, -ly * 0.20, lz * 0.12, lx * 0.58, 0.0022, lz * 0.72, "0.78 0.82 0.88 1", "brushed_metal"));
+            }
+            else if (t == "driver_hbridge")
+            {
+                prims.Add(Box("pcb_substrate", "static", 0, 0, -lz * 0.28, lx * 0.96, ly * 0.96, 0.0035, "0.14 0.32 0.56 1", "pcb_board"));
+                prims.Add(Box("heatsink_fin", "static", 0, 0, 0.002, lx * 0.56, ly * 0.42, lz * 0.55, "0.20 0.22 0.26 1", "anodized_alu"));
+                prims.Add(Box("screw_term", "static", 0, ly * 0.36, 0.001, lx * 0.82, 0.005, 0.007, "0.12 0.56 0.84 1", "abs_plastic"));
+            }
+            else if (t == "fuse_breaker")
+            {
+                prims.Add(Box("fuse_holder", "static", 0, 0, -lz * 0.28, lx * 0.92, ly * 0.72, 0.004, "0.22 0.24 0.28 1", "abs_plastic"));
+                prims.Add(Cyl("glass_tube", "static", 0, 0, 0.002, 0.0042, lx * 0.68, 1, 0, 0, "0.90 0.56 0.20 1", "paint_accent"));
+                prims.Add(Cyl("cap_in", "static", -lx * 0.32, 0, 0.002, 0.0046, 0.0035, 1, 0, 0, "0.82 0.85 0.90 1", "brushed_metal"));
+                prims.Add(Cyl("cap_out", "static", lx * 0.32, 0, 0.002, 0.0046, 0.0035, 1, 0, 0, "0.82 0.85 0.90 1", "brushed_metal"));
+            }
+            else if (t == "sensor_bumper" || t == "sensor_limit")
+            {
+                prims.Add(Box("switch_body", "static", -lx * 0.08, 0, 0, lx * 0.72, ly * 0.68, lz * 0.74, def.Rgba, "abs_plastic"));
+                prims.Add(Box("actuator_lever", "static", lx * 0.34, 0, 0, lx * 0.26, ly * 0.58, 0.003, "0.86 0.88 0.92 1", "brushed_metal"));
+                prims.Add(Cyl("plunger_pin", "static", lx * 0.24, 0, 0, 0.0024, 0.004, 1, 0, 0, "0.92 0.22 0.18 1", "paint_accent"));
+            }
+            else if (t == "sensor_distance")
+            {
+                prims.Add(Box("pcb_board", "static", -lx * 0.18, 0, 0, 0.004, ly * 0.94, lz * 0.82, "0.12 0.46 0.68 1", "pcb_board"));
+                prims.Add(Cyl("tx_transducer", "static", lx * 0.14, -ly * 0.24, 0, 0.0068, lx * 0.48, 1, 0, 0, "0.78 0.82 0.88 1", "brushed_metal"));
+                prims.Add(Cyl("rx_transducer", "static", lx * 0.14, ly * 0.24, 0, 0.0068, lx * 0.48, 1, 0, 0, "0.78 0.82 0.88 1", "brushed_metal"));
+            }
+            else if (t == "sensor_photo")
+            {
+                prims.Add(Box("pcb_base", "static", 0, 0, -lz * 0.30, lx * 0.88, ly * 0.88, 0.003, "0.12 0.46 0.30 1", "pcb_board"));
+                prims.Add(Cyl("ldr_cell", "static", 0, 0, 0.002, 0.0056, 0.004, 0, 0, 1, "0.92 0.78 0.20 1", "ceramic"));
+                prims.Add(Box("ldr_trace", "static", 0, 0, 0.0042, 0.007, 0.002, 0.001, "0.82 0.24 0.14 1", "paint_accent"));
+            }
             else if (def.Kind == "electrical")
             {
                 // driver_tb6612, mcu_board, sensor_imu

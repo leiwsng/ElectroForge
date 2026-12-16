@@ -507,6 +507,52 @@ namespace ElectroForge.Core
         [DataMember(Name = "reason", EmitDefaultValue = false, Order = 20)] public string Reason { get; set; }
     }
 
+    [DataContract]
+    public sealed class DomainBusReading
+    {
+        [DataMember(Name = "domainId", Order = 1)] public int DomainId { get; set; }
+        [DataMember(Name = "sourceBlockId", EmitDefaultValue = false, Order = 2)] public string SourceBlockId { get; set; }
+        [DataMember(Name = "assemblyBodyName", EmitDefaultValue = false, Order = 3)] public string AssemblyBodyName { get; set; }
+        [DataMember(Name = "openCircuitVoltageV", Order = 4)] public double OpenCircuitVoltageV { get; set; }
+        [DataMember(Name = "internalResistanceOhm", Order = 5)] public double InternalResistanceOhm { get; set; }
+        [DataMember(Name = "busVolts", Order = 6)] public double BusVolts { get; set; }
+        [DataMember(Name = "totalCurrentAmps", Order = 7)] public double TotalCurrentAmps { get; set; }
+        [DataMember(Name = "suppliedPowerWatts", Order = 8)] public double SuppliedPowerWatts { get; set; }
+        [DataMember(Name = "powerOn", Order = 9)] public bool PowerOn { get; set; }
+        [DataMember(Name = "overcurrentTripped", Order = 10)] public bool OvercurrentTripped { get; set; }
+        [DataMember(Name = "status", Order = 11)] public string Status { get; set; }
+    }
+
+    [DataContract]
+    public sealed class SensorLiveReading
+    {
+        [DataMember(Name = "blockId", Order = 1)] public string BlockId { get; set; }
+        [DataMember(Name = "blockType", Order = 2)] public string BlockType { get; set; }
+        [DataMember(Name = "label", EmitDefaultValue = false, Order = 3)] public string Label { get; set; }
+        [DataMember(Name = "triggered", Order = 4)] public bool Triggered { get; set; }
+        [DataMember(Name = "measuredValue", Order = 5)] public double MeasuredValue { get; set; }
+        [DataMember(Name = "unit", Order = 6)] public string Unit { get; set; }
+        [DataMember(Name = "outputVolts", Order = 7)] public double OutputVolts { get; set; }
+    }
+
+    public sealed class CouplingStepContext
+    {
+        public IDictionary<string, double> ControlChannels { get; set; }
+        public IDictionary<string, bool> DomainPowerOverrides { get; set; }
+        public IDictionary<string, double> BranchCommandOverrides { get; set; }
+        public IDictionary<string, bool> DynamicBranchCutoffs { get; set; }
+        public IDictionary<string, int> DynamicPolarityOverrides { get; set; }
+        public IDictionary<string, bool> DynamicActiveBrake { get; set; }
+        public IDictionary<string, double> DynamicExtraSeriesResistanceOhm { get; set; }
+        public HashSet<string> TrippedFuseBlockIds { get; set; }
+        public double StepDtSeconds { get; set; }
+
+        public CouplingStepContext()
+        {
+            StepDtSeconds = 0.002;
+        }
+    }
+
     /// <summary>
     /// Bidirectional electromechanical coupling contract between electrical solver and mechanical physics engine.
     /// </summary>
@@ -526,11 +572,20 @@ namespace ElectroForge.Core
             out double meanWheelRadPerSec, out ActuatorBranchReading[] branchReadings, out PowerTopologyReport topology);
     }
 
+    public interface IContextElectromechanicalCoupler : IDetailedElectromechanicalCoupler
+    {
+        void StepCouplingWithContext(BlockAssembly assembly, CompiledMachinePlan plan, double throttle, double steer, bool powerOn,
+            CouplingStepContext context, double[] qvel, double[] ctrlOut, out double busVolts, out double totalCurrentAmps,
+            out double totalTorqueNm, out double electricalPowerWatts, out double mechanicalPowerWatts,
+            out double meanWheelRadPerSec, out ActuatorBranchReading[] branchReadings, out DomainBusReading[] domainReadings,
+            out PowerTopologyReport topology);
+    }
+
     /// <summary>
-    /// Built-in lumped DC bus + back-EMF electromechanical coupler honoring per-instance battery &amp; motor parameters
-    /// and strict per-branch power topology connectivity.
+    /// Built-in lumped DC bus + back-EMF electromechanical coupler honoring per-instance battery &amp; motor parameters,
+    /// multi-assembly independent electrical domains, custom control channels, and dynamic power/protection feedback.
     /// </summary>
-    public sealed class LumpedBusCoupler : IDetailedElectromechanicalCoupler
+    public sealed class LumpedBusCoupler : IContextElectromechanicalCoupler
     {
         public string Name { get { return "lumped-dc-bus"; } }
 
@@ -539,16 +594,29 @@ namespace ElectroForge.Core
             out double totalTorqueNm, out double electricalPowerWatts, out double mechanicalPowerWatts, out double meanWheelRadPerSec)
         {
             ActuatorBranchReading[] readings;
+            DomainBusReading[] domains;
             PowerTopologyReport topo;
-            StepCouplingDetailed(assembly, plan, throttle, steer, powerOn, qvel, ctrlOut,
+            StepCouplingWithContext(assembly, plan, throttle, steer, powerOn, null, qvel, ctrlOut,
                 out busVolts, out totalCurrentAmps, out totalTorqueNm, out electricalPowerWatts, out mechanicalPowerWatts,
-                out meanWheelRadPerSec, out readings, out topo);
+                out meanWheelRadPerSec, out readings, out domains, out topo);
         }
 
         public void StepCouplingDetailed(BlockAssembly assembly, CompiledMachinePlan plan, double throttle, double steer, bool powerOn,
             double[] qvel, double[] ctrlOut, out double busVolts, out double totalCurrentAmps,
             out double totalTorqueNm, out double electricalPowerWatts, out double mechanicalPowerWatts,
             out double meanWheelRadPerSec, out ActuatorBranchReading[] branchReadings, out PowerTopologyReport topology)
+        {
+            DomainBusReading[] domains;
+            StepCouplingWithContext(assembly, plan, throttle, steer, powerOn, null, qvel, ctrlOut,
+                out busVolts, out totalCurrentAmps, out totalTorqueNm, out electricalPowerWatts, out mechanicalPowerWatts,
+                out meanWheelRadPerSec, out branchReadings, out domains, out topology);
+        }
+
+        public void StepCouplingWithContext(BlockAssembly assembly, CompiledMachinePlan plan, double throttle, double steer, bool powerOn,
+            CouplingStepContext context, double[] qvel, double[] ctrlOut, out double busVolts, out double totalCurrentAmps,
+            out double totalTorqueNm, out double electricalPowerWatts, out double mechanicalPowerWatts,
+            out double meanWheelRadPerSec, out ActuatorBranchReading[] branchReadings, out DomainBusReading[] domainReadings,
+            out PowerTopologyReport topology)
         {
             busVolts = 0;
             totalCurrentAmps = 0;
@@ -557,6 +625,7 @@ namespace ElectroForge.Core
             mechanicalPowerWatts = 0;
             meanWheelRadPerSec = 0;
             branchReadings = new ActuatorBranchReading[0];
+            domainReadings = new DomainBusReading[0];
             topology = null;
 
             var nu = ctrlOut != null ? ctrlOut.Length : 0;
@@ -568,14 +637,68 @@ namespace ElectroForge.Core
             topology = topo;
             var prm = plan.GetOrUpdateActuatorParams(assembly, topo.TopologyStamp);
 
+            var channels = context != null ? context.ControlChannels : null;
+            var domPowerOverrides = context != null ? context.DomainPowerOverrides : null;
+            var cmdOverrides = context != null ? context.BranchCommandOverrides : null;
+            var dynamicCutoffs = context != null ? context.DynamicBranchCutoffs : null;
+            var dynPolOverrides = context != null ? context.DynamicPolarityOverrides : null;
+            var dynBrake = context != null ? context.DynamicActiveBrake : null;
+            var dynExtraR = context != null ? context.DynamicExtraSeriesResistanceOhm : null;
+
             var nv = qvel != null ? qvel.Length : 0;
             var count = plan.Actuators.Count;
             var uCmds = new double[count];
             var uEffs = new double[count];
             var omegas = new double[count];
             var raEffs = new double[count];
+            var dynOpen = new bool[count];
+            var dynBrakeActive = new bool[count];
             var branches = new MotorBranchTopology[count];
             branchReadings = new ActuatorBranchReading[count];
+
+            // Resolve per-domain power enablement (independent assembly circuits can be powered on/off separately).
+            var domainEnabled = new Dictionary<int, bool>();
+            var domainBodyName = new Dictionary<int, string>();
+            if (plan.Bodies != null)
+            {
+                foreach (var body in plan.Bodies)
+                {
+                    if (body == null || body.Blocks == null) continue;
+                    foreach (var blk in body.Blocks)
+                    {
+                        if (blk == null) continue;
+                        foreach (var d in topo.Domains)
+                        {
+                            if (string.Equals(d.SourceBlockId, blk.Id, StringComparison.OrdinalIgnoreCase))
+                                domainBodyName[d.DomainId] = body.BodyName;
+                        }
+                    }
+                }
+            }
+            foreach (var d in topo.Domains)
+            {
+                var enabled = d.Status == PowerConnectionStatus.Closed;
+                if (enabled && domPowerOverrides != null)
+                {
+                    bool ov;
+                    if (!string.IsNullOrEmpty(d.SourceBlockId) && domPowerOverrides.TryGetValue(d.SourceBlockId, out ov))
+                        enabled = ov;
+                    else
+                    {
+                        var pCh = DriveController.PowerChannelFor(assembly, d.SourceBlockId);
+                        if (!string.IsNullOrEmpty(pCh) && domPowerOverrides.TryGetValue(pCh, out ov))
+                            enabled = ov;
+                        else
+                        {
+                            string bName;
+                            if (domainBodyName.TryGetValue(d.DomainId, out bName) && !string.IsNullOrEmpty(bName) &&
+                                domPowerOverrides.TryGetValue(bName, out ov))
+                                enabled = ov;
+                        }
+                    }
+                }
+                domainEnabled[d.DomainId] = enabled;
+            }
 
             // Per independent supply domain: track active domains and Norton accumulation for shared bus voltage.
             var domNum = new Dictionary<int, double>();
@@ -583,7 +706,7 @@ namespace ElectroForge.Core
             var domHasActuator = new Dictionary<int, bool>();
             foreach (var d in topo.Domains)
             {
-                if (d.Status != PowerConnectionStatus.Closed) continue;
+                if (!domainEnabled[d.DomainId]) continue;
                 domNum[d.DomainId] = d.OpenCircuitVoltageV / d.InternalResistanceOhm;
                 domDen[d.DomainId] = 1.0 / d.InternalResistanceOhm + d.ShuntConductanceSiemens;
                 domHasActuator[d.DomainId] = false;
@@ -598,7 +721,14 @@ namespace ElectroForge.Core
                 var branch = topo.GetBranch(elecId);
                 branches[idx] = branch;
                 var p = prm[idx];
-                raEffs[idx] = p.Ra + (branch != null ? branch.SeriesResistanceOhm : 0.0);
+                double extraR = 0.0;
+                if (dynExtraR != null)
+                {
+                    double er;
+                    if (dynExtraR.TryGetValue(elecId, out er) || dynExtraR.TryGetValue(act.BlockId, out er))
+                        extraR = Math.Max(0.0, er);
+                }
+                raEffs[idx] = p.Ra + (branch != null ? branch.SeriesResistanceOhm : 0.0) + extraR;
 
                 if (act.Index < 0 || act.Index >= nu) continue;
 
@@ -610,13 +740,42 @@ namespace ElectroForge.Core
                     wheelCount++;
                 }
 
-                if (act.PowerStatus != PowerConnectionStatus.Closed || !domNum.ContainsKey(act.PowerDomainId))
+                bool cut = false;
+                if (dynamicCutoffs != null)
+                {
+                    bool cFlag;
+                    if ((dynamicCutoffs.TryGetValue(elecId, out cFlag) && cFlag) ||
+                        (dynamicCutoffs.TryGetValue(act.BlockId, out cFlag) && cFlag))
+                        cut = true;
+                }
+                bool brk = false;
+                if (dynBrake != null)
+                {
+                    bool bFlag;
+                    if ((dynBrake.TryGetValue(elecId, out bFlag) && bFlag) ||
+                        (dynBrake.TryGetValue(act.BlockId, out bFlag) && bFlag))
+                        brk = true;
+                }
+                dynOpen[idx] = cut;
+                dynBrakeActive[idx] = brk;
+
+                if (cut || brk || act.PowerStatus != PowerConnectionStatus.Closed || !domNum.ContainsKey(act.PowerDomainId))
                     continue;
 
                 domHasActuator[act.PowerDomainId] = true;
-                var uCmd = act.Demand(throttle, steer);
+                double uCmd;
+                if (cmdOverrides != null && (cmdOverrides.TryGetValue(elecId, out uCmd) || cmdOverrides.TryGetValue(act.BlockId, out uCmd)))
+                    uCmd = Clamp(uCmd, -1.0, 1.0);
+                else
+                    uCmd = act.Demand(throttle, steer, channels);
                 uCmds[idx] = uCmd;
                 var pol = act.PowerPolarity == 0 ? 1 : act.PowerPolarity;
+                if (dynPolOverrides != null)
+                {
+                    int ovPol;
+                    if (dynPolOverrides.TryGetValue(elecId, out ovPol) || dynPolOverrides.TryGetValue(act.BlockId, out ovPol))
+                        pol *= (ovPol == 0 ? 1 : Math.Sign(ovPol));
+                }
                 var uEff = uCmd * pol;
                 uEffs[idx] = uEff;
 
@@ -632,17 +791,23 @@ namespace ElectroForge.Core
             }
 
             var domV = new Dictionary<int, double>();
+            var domI = new Dictionary<int, double>();
+            var domW = new Dictionary<int, double>();
             double activeDomainVSum = 0;
             int activeDomainCount = 0;
             foreach (var d in topo.Domains)
             {
                 bool hasAct;
-                if (!domNum.ContainsKey(d.DomainId) || !domHasActuator.TryGetValue(d.DomainId, out hasAct) || !hasAct)
-                    continue;
+                if (!domNum.ContainsKey(d.DomainId)) continue;
                 var v = domDen[d.DomainId] > 1e-12 ? domNum[d.DomainId] / domDen[d.DomainId] : d.OpenCircuitVoltageV;
                 domV[d.DomainId] = v;
-                activeDomainVSum += v;
-                activeDomainCount++;
+                domI[d.DomainId] = 0.0;
+                domW[d.DomainId] = 0.0;
+                if (domHasActuator.TryGetValue(d.DomainId, out hasAct) && hasAct)
+                {
+                    activeDomainVSum += v;
+                    activeDomainCount++;
+                }
             }
             busVolts = activeDomainCount > 0 ? activeDomainVSum / activeDomainCount : 0.0;
 
@@ -709,20 +874,34 @@ namespace ElectroForge.Core
                     {
                         var maxT = p.MaxTrq;
                         double vb = 0;
-                        if (act.PowerStatus == PowerConnectionStatus.Closed && domV.TryGetValue(act.PowerDomainId, out vb))
+                        if (dynBrakeActive[idx])
+                        {
+                            var iArm = -p.KeEff * omega / Math.Max(0.05, raEffs[idx]);
+                            var emBrake = Clamp(p.KtEff * iArm, -maxT, maxT);
+                            var netTorque = emBrake;
+                            if (p.LoadNm > 0.0)
+                            {
+                                var sign = Math.Abs(omega) > 1e-3 ? Math.Sign(omega) : Math.Sign(emBrake);
+                                netTorque = emBrake - sign * p.LoadNm;
+                                if (Math.Abs(omega) <= 1e-3 && Math.Sign(netTorque) != Math.Sign(emBrake))
+                                    netTorque = 0.0;
+                            }
+                            var netOut = Clamp(netTorque, -maxT, maxT);
+                            ctrlOut[act.Index] = netOut;
+                            reading.Status = "closed_brake";
+                            reading.ArmatureCurrentAmps = iArm;
+                            reading.BrakingTorqueNm = emBrake;
+                            reading.NetTorqueNm = netOut;
+                        }
+                        else if (!dynOpen[idx] && act.PowerStatus == PowerConnectionStatus.Closed && domV.TryGetValue(act.PowerDomainId, out vb))
                         {
                             var uCmd = uCmds[idx];
                             var uEff = uEffs[idx];
-                            var iArm = (uEff * vb - p.KeEff * omega) / raEffs[idx];
+                            var eval = DcBrushedActuatorModel.EvaluateSteadyArmature(uEff * vb, omega, raEffs[idx], p.KeEff, p.KtEff, p.LoadNm, maxT);
+                            var iArm = eval.ArmatureCurrentAmps;
                             var supplyI = Math.Abs(uEff * iArm);
-                            var emTorque = p.KtEff * iArm;
-                            var satEmTorque = Clamp(emTorque, -maxT, maxT);
-
-                            var sign = Math.Abs(omega) > 1e-3 ? Math.Sign(omega) : Math.Sign(satEmTorque);
-                            var netTorque = satEmTorque - sign * p.LoadNm;
-                            if (Math.Abs(omega) <= 1e-3 && Math.Sign(netTorque) != Math.Sign(satEmTorque))
-                                netTorque = 0.0;
-                            var netOut = Clamp(netTorque, -maxT, maxT);
+                            var satEmTorque = eval.ElectromagneticTorqueNm;
+                            var netOut = eval.NetTorqueNm;
                             ctrlOut[act.Index] = netOut;
 
                             reading.BusVolts = vb;
@@ -743,7 +922,19 @@ namespace ElectroForge.Core
                             totalI += supplyI;
                             totalElecW += vb * supplyI;
                             totalTau += Math.Abs(satEmTorque);
-                            totalPMech += Math.Max(0.0, satEmTorque * omega);
+                            totalPMech += eval.MechanicalPowerWatts;
+                            domI[act.PowerDomainId] += supplyI;
+                            domW[act.PowerDomainId] += vb * supplyI;
+                        }
+                        else if (dynOpen[idx])
+                        {
+                            var netOut = 0.0;
+                            if (p.LoadNm > 0.0 && Math.Abs(omega) > 1e-3)
+                                netOut = Clamp(-Math.Sign(omega) * p.LoadNm, -maxT, maxT);
+                            ctrlOut[act.Index] = netOut;
+                            reading.Status = "open";
+                            reading.NetTorqueNm = netOut;
+                            reading.Reason = "动态保护/开关或功率器件已断开该支路。";
                         }
                         else if (branch != null && branch.PassiveLoopGroupId >= 0 &&
                                  passiveV != null && passiveV.ContainsKey(branch.PassiveLoopGroupId))
@@ -803,7 +994,7 @@ namespace ElectroForge.Core
                     else if (act.Kind == "linear")
                     {
                         double vb = 0;
-                        if (act.PowerStatus == PowerConnectionStatus.Closed && domV.TryGetValue(act.PowerDomainId, out vb))
+                        if (!dynOpen[idx] && act.PowerStatus == PowerConnectionStatus.Closed && domV.TryGetValue(act.PowerDomainId, out vb))
                         {
                             var uEff = uEffs[idx];
                             var iArm = (uEff * vb) / raEffs[idx];
@@ -820,14 +1011,16 @@ namespace ElectroForge.Core
                             totalI += supplyI;
                             totalElecW += vb * supplyI;
                             totalTau += Math.Abs(outVal);
+                            domI[act.PowerDomainId] += supplyI;
+                            domW[act.PowerDomainId] += vb * supplyI;
                         }
                     }
                     else if (act.Kind == "hinge")
                     {
                         double vb = 0;
-                        if (act.PowerStatus == PowerConnectionStatus.Closed && domV.TryGetValue(act.PowerDomainId, out vb))
+                        if (!dynOpen[idx] && act.PowerStatus == PowerConnectionStatus.Closed && domV.TryGetValue(act.PowerDomainId, out vb))
                         {
-                            var outVal = act.Demand(throttle, steer) * act.MaxCtrl;
+                            var outVal = act.Demand(throttle, steer, channels) * act.MaxCtrl;
                             ctrlOut[act.Index] = outVal;
                             reading.BusVolts = vb;
                             reading.NetTorqueNm = outVal;
@@ -837,6 +1030,33 @@ namespace ElectroForge.Core
 
                 branchReadings[idx] = reading;
             }
+
+            var domList = new List<DomainBusReading>(topo.Domains.Count);
+            foreach (var d in topo.Domains)
+            {
+                double v = 0, cur = 0, pw = 0;
+                domV.TryGetValue(d.DomainId, out v);
+                domI.TryGetValue(d.DomainId, out cur);
+                domW.TryGetValue(d.DomainId, out pw);
+                string bName;
+                domainBodyName.TryGetValue(d.DomainId, out bName);
+                var en = domainEnabled.ContainsKey(d.DomainId) && domainEnabled[d.DomainId];
+                domList.Add(new DomainBusReading
+                {
+                    DomainId = d.DomainId,
+                    SourceBlockId = d.SourceBlockId,
+                    AssemblyBodyName = bName,
+                    OpenCircuitVoltageV = d.OpenCircuitVoltageV,
+                    InternalResistanceOhm = d.InternalResistanceOhm,
+                    BusVolts = en ? v : 0.0,
+                    TotalCurrentAmps = en ? cur : 0.0,
+                    SuppliedPowerWatts = en ? pw : 0.0,
+                    PowerOn = en,
+                    OvercurrentTripped = false,
+                    Status = en ? BlockPowerTopology.StatusToCode(d.Status) : "open"
+                });
+            }
+            domainReadings = domList.ToArray();
 
             totalCurrentAmps = totalI;
             totalTorqueNm = totalTau;

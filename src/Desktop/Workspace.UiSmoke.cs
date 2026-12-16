@@ -356,6 +356,8 @@ namespace ElectroForge.Desktop
                 var beforeWires = Json.ToString(project.Blocks.Wires);
                 var beforeParts = Json.ToString(project.Parts);
                 forge.ApplyArenaPreset(BlockEnvironment.PresetBumpsSteps);
+                Pump(450);
+                Capture(output, "06-forge3d-sandbox", "3D 机电装配与障碍场地沙盒", check, note);
                 check(project.Blocks.Environment.Obstacles.Count > 0, "应用障碍场地", null);
                 forge.HandleForgeShortcut(Keys.Control | Keys.Z);
                 check(project.Blocks.Environment.Obstacles.Count == 0, "带接线装配撤销场地", null);

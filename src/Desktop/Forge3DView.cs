@@ -2850,6 +2850,8 @@ namespace ElectroForge.Desktop
             var center = LiveCenter();
             floorOffset.OffsetX = Math.Round(center.X);
             floorOffset.OffsetY = Math.Round(center.Y);
+            var slopeDeg = assembly != null && assembly.Environment != null ? assembly.Environment.SlopeDegrees : 0.0;
+            floorOffset.OffsetZ = Math.Abs(slopeDeg) > 1e-4 ? floorOffset.OffsetX * Math.Tan(slopeDeg * Math.PI / 180.0) : 0.0;
         }
 
         private void ResetRunPose()
@@ -3265,6 +3267,17 @@ namespace ElectroForge.Desktop
             var isWet = env.GroundFriction <= 0.35;
             var groundZ = isLiveRun ? 0.0 : ComputeBuildGroundPlaneZ();
 
+            var hasSlope = Math.Abs(env.SlopeDegrees) > 0.05;
+            var slopeRad = env.SlopeDegrees * Math.PI / 180.0;
+            Transform3D liveFloorTransform = floorOffset;
+            if (isLiveRun && hasSlope)
+            {
+                var grp = new Transform3DGroup();
+                grp.Children.Add(new RotateTransform3D(new AxisAngleRotation3D(new Vector3D(0, 1, 0), -env.SlopeDegrees)));
+                grp.Children.Add(floorOffset);
+                liveFloorTransform = grp;
+            }
+
             if (isLiveRun)
             {
                 var floorColor = isWet
@@ -3273,9 +3286,9 @@ namespace ElectroForge.Desktop
                 viewport.Children.Add(new BoxVisual3D
                 {
                     Center = new Point3D(0, 0, -0.01),
-                    Transform = floorOffset,
-                    Length = 6.0,
-                    Width = 6.0,
+                    Transform = liveFloorTransform,
+                    Length = 8.0,
+                    Width = 8.0,
                     Height = 0.02,
                     Fill = new SolidColorBrush(floorColor)
                 });
@@ -3287,28 +3300,29 @@ namespace ElectroForge.Desktop
             viewport.Children.Add(new GridLinesVisual3D
             {
                 Center = new Point3D(0.05, 0.04, isLiveRun ? 0.0005 : groundZ),
-                Transform = isLiveRun ? floorOffset : Transform3D.Identity,
-                Length = isLiveRun ? 6.0 : 0.80,
-                Width = isLiveRun ? 6.0 : 0.80,
+                Transform = isLiveRun ? liveFloorTransform : Transform3D.Identity,
+                Length = isLiveRun ? 8.0 : 0.80,
+                Width = isLiveRun ? 8.0 : 0.80,
                 MinorDistance = isLiveRun ? 0.1 : g,
                 MajorDistance = isLiveRun ? 0.5 : g * 5,
                 Thickness = isLiveRun ? 0.0018 : 0.0009,
                 Fill = new SolidColorBrush(gridColor)
             });
 
-            if (Math.Abs(env.SlopeDegrees) > 0.05)
+            if (hasSlope)
             {
                 var accent = ToWpfColor(Theme.Accent);
-                var zLift = (isLiveRun ? 0.0 : groundZ) + 0.0015;
+                var zLift = (isLiveRun ? 0.0 : groundZ) + 0.002;
+                Func<double, double> zAt = x => isLiveRun ? x * Math.Tan(slopeRad) + 0.003 : zLift;
                 viewport.Children.Add(new LinesVisual3D
                 {
                     Color = accent,
                     Thickness = 3.0,
                     Points = new Point3DCollection
                     {
-                        new Point3D(-0.06, -0.08, zLift), new Point3D(0.24, -0.08, zLift),
-                        new Point3D(0.24, -0.08, zLift), new Point3D(0.19, -0.05, zLift),
-                        new Point3D(0.24, -0.08, zLift), new Point3D(0.19, -0.11, zLift)
+                        new Point3D(-0.06, -0.08, zAt(-0.06)), new Point3D(0.24, -0.08, zAt(0.24)),
+                        new Point3D(0.24, -0.08, zAt(0.24)), new Point3D(0.19, -0.05, zAt(0.19)),
+                        new Point3D(0.24, -0.08, zAt(0.24)), new Point3D(0.19, -0.11, zAt(0.19))
                     }
                 });
             }
@@ -3319,7 +3333,8 @@ namespace ElectroForge.Desktop
             foreach (var obs in obstacles)
             {
                 if (obs == null) continue;
-                viewport.Children.Add(CreateObstacleVisual(obs, groundZ));
+                var obsBaseZ = isLiveRun && hasSlope ? obs.X * Math.Tan(slopeRad) : groundZ;
+                viewport.Children.Add(CreateObstacleVisual(obs, obsBaseZ));
             }
         }
 

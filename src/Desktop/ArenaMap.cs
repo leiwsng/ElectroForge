@@ -18,6 +18,7 @@ namespace ElectroForge.Desktop
         private bool moving, panning;
         internal TerrainObstacle Selected;
         internal PointF[] Current, Previous;
+        internal TrajectoryPredictionReport CurrentPrediction;
         internal Action SelectionChanged, Moved;
         internal bool Snap = true;
         private double ScaleFactor { get { return Math.Max(1, ClientSize.Width) / span; } }
@@ -194,9 +195,53 @@ namespace ElectroForge.Desktop
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
             }
             DrawPath(g, Previous, Theme.InkSoft, DashStyle.Dash);
-            DrawPath(g, Current, Theme.Accent, DashStyle.Solid);
+            DrawEnvelopeAndPath(g);
             TextRenderer.DrawText(g, " 俯视   +X →   +Y ↑    每格 " + (spacing * 1000).ToString("G4") + " mm ",
                 Theme.SmallBold, new Point(10, 10), Theme.Ink, Theme.Surface);
+        }
+
+        private void DrawEnvelopeAndPath(Graphics g)
+        {
+            var pred = CurrentPrediction;
+            if (pred != null && pred.Samples != null && pred.Samples.Count >= 2)
+            {
+                // Draw swept oriented robot collision envelope every few frames
+                var step = Math.Max(1, pred.Samples.Count / 28);
+                using (var envFill = new SolidBrush(Color.FromArgb(26, Theme.Accent)))
+                using (var envEdge = new Pen(Color.FromArgb(72, Theme.Accent), 1))
+                using (var colFill = new SolidBrush(Color.FromArgb(48, 224, 68, 60)))
+                using (var colEdge = new Pen(Color.FromArgb(160, 224, 68, 60), 1.5f))
+                {
+                    for (var i = 0; i < pred.Samples.Count; i += step)
+                    {
+                        var smp = pred.Samples[i];
+                        if (smp.FootprintCornersXY == null || smp.FootprintCornersXY.Length < 4) continue;
+                        var poly = smp.FootprintCornersXY.Select(c => ScreenPoint(c[0], c[1])).ToArray();
+                        var hit = pred.CollisionDetected && i >= pred.FirstCollisionIndex;
+                        g.FillPolygon(hit ? colFill : envFill, poly);
+                        g.DrawPolygon(hit ? colEdge : envEdge, poly);
+                    }
+                }
+
+                if (pred.CollisionDetected && pred.FirstCollisionIndex >= 0 && pred.FirstCollisionIndex < Current.Length)
+                {
+                    var safeCount = Math.Max(2, pred.FirstCollisionIndex + 1);
+                    if (safeCount <= Current.Length)
+                        DrawPath(g, Current.Take(safeCount).ToArray(), Theme.Accent, DashStyle.Solid);
+                    if (pred.FirstCollisionIndex + 1 < Current.Length)
+                        DrawPath(g, Current.Skip(pred.FirstCollisionIndex).ToArray(), Color.FromArgb(224, 92, 42), DashStyle.Dot);
+
+                    var hitPt = ScreenPoint(pred.FirstCollisionX, pred.FirstCollisionY);
+                    using (var warnPen = new Pen(Color.FromArgb(230, 56, 56), 2.5f))
+                    {
+                        g.DrawEllipse(warnPen, hitPt.X - 8, hitPt.Y - 8, 16, 16);
+                        g.DrawLine(warnPen, hitPt.X - 6, hitPt.Y - 6, hitPt.X + 6, hitPt.Y + 6);
+                        g.DrawLine(warnPen, hitPt.X + 6, hitPt.Y - 6, hitPt.X - 6, hitPt.Y + 6);
+                    }
+                    return;
+                }
+            }
+            DrawPath(g, Current, Theme.Accent, DashStyle.Solid);
         }
 
         private void DrawPath(Graphics g, PointF[] path, Color color, DashStyle style)

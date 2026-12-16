@@ -557,6 +557,38 @@ tool("run_blocks_simulation", "Run coupled MuJoCo 4.1.0 + electrical simulation 
     throw error
   }
 })
+tool("sandbox_predict_trajectory", "Run 2-second MuJoCo trajectory prediction with oriented chassis collision envelope and obstacle clearance check", {
+  project: projectArg,
+  durationSeconds: z.number().finite().gt(0).max(10).default(2),
+  throttle: z.number().finite().min(-1).max(1).default(1),
+  steer: z.number().finite().min(-1).max(1).default(0),
+}, async ({ project, durationSeconds, throttle, steer }) => {
+  const input = await readPath(project, ".efproj")
+  return JSON.parse(await command(["blocks-predict-trajectory", input, String(durationSeconds), String(throttle), String(steer)]))
+})
+tool("sandbox_optimize_arena", "Iteratively optimize a 3D machine and its circuit for the current arena obstacles/slope using real MuJoCo 4.1.0 + ngspice 47", {
+  ...copyShape,
+  goal: z.string().min(1).max(500).default("场地自适应过障与参数优化"),
+  maxIterations: z.number().int().min(1).max(10).default(6),
+}, async ({ project, output, goal, maxIterations }) => {
+  const input = await readPath(project, ".efproj")
+  return writeProject(output, async target => ({
+    file: relative(root, target),
+    report: JSON.parse(await command(["blocks-optimize-arena", input, target, goal, String(maxIterations)])),
+  }))
+})
+tool("sandbox_bind_channel", "Bind a 3D actuator or MOSFET block to a custom named control channel in a fresh project copy", {
+  ...copyShape,
+  blockId: z.string().min(1).max(80),
+  channel: z.string().min(1).max(48),
+  reversed: z.boolean().default(false),
+}, async ({ project, output, blockId, channel, reversed }) => {
+  const input = await readPath(project, ".efproj")
+  return writeProject(output, async target => ({
+    file: relative(root, target),
+    binding: JSON.parse(await command(["blocks-bind-channel", input, target, blockId, channel, reversed ? "1" : "0"])),
+  }))
+})
 tool("add_part", "Add an electrical component to a new copy of the project", {
   ...editShape, target: editShape.target.optional(), kind,
   positive: net.optional(), negative: net.optional(), value: z.number().finite(),

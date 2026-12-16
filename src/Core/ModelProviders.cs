@@ -105,17 +105,43 @@ namespace ElectroForge.Core
                 foreach (var kv in headers)
                     request.Headers[kv.Key] = kv.Value;
             }
-            using (var stream = request.GetRequestStream()) stream.Write(payload, 0, payload.Length);
-            using (var response = request.GetResponse())
-            using (var reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
+            try
             {
-                var buffer = new char[262145];
-                var chars = reader.ReadBlock(buffer, 0, buffer.Length);
-                if (chars > 262144) throw new InvalidDataException("模型响应超过 256 KiB 大小上限。");
-                var text = new string(buffer, 0, chars);
-                var parsed = serializer.DeserializeObject(text) as Dictionary<string, object>;
-                if (parsed == null) throw new InvalidDataException("模型未返回有效的 JSON 对象。");
-                return parsed;
+                using (var stream = request.GetRequestStream()) stream.Write(payload, 0, payload.Length);
+                using (var response = request.GetResponse())
+                using (var reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
+                {
+                    var buffer = new char[262145];
+                    var chars = reader.ReadBlock(buffer, 0, buffer.Length);
+                    if (chars > 262144) throw new InvalidDataException("模型响应超过 256 KiB 大小上限。");
+                    var text = new string(buffer, 0, chars);
+                    var parsed = serializer.DeserializeObject(text) as Dictionary<string, object>;
+                    if (parsed == null) throw new InvalidDataException("模型未返回有效的 JSON 对象。");
+                    return parsed;
+                }
+            }
+            catch (WebException wex)
+            {
+                var detail = wex.Message;
+                if (wex.Response != null)
+                {
+                    try
+                    {
+                        using (var resp = wex.Response)
+                        using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                        {
+                            var errBody = sr.ReadToEnd();
+                            if (!string.IsNullOrWhiteSpace(errBody))
+                            {
+                                errBody = errBody.Trim();
+                                if (errBody.Length > 400) errBody = errBody.Substring(0, 400) + "...";
+                                detail += " | 服务端响应: " + errBody;
+                            }
+                        }
+                    }
+                    catch { }
+                }
+                throw new InvalidDataException("模型 HTTP 请求失败：" + detail, wex);
             }
         }
 
@@ -123,13 +149,28 @@ namespace ElectroForge.Core
         {
             if (string.IsNullOrWhiteSpace(text)) return new Dictionary<string, object>();
             var trimmed = text.Trim();
-            if (trimmed.StartsWith("```", StringComparison.Ordinal) && trimmed.EndsWith("```", StringComparison.Ordinal))
+            // Strip optional <think>...</think> reasoning blocks emitted by real reasoning models.
+            var thinkEnd = trimmed.IndexOf("</think>", StringComparison.OrdinalIgnoreCase);
+            if (thinkEnd >= 0) trimmed = trimmed.Substring(thinkEnd + 8).Trim();
+            if (trimmed.StartsWith("```", StringComparison.Ordinal))
             {
                 var nl = trimmed.IndexOf('\n');
-                if (nl >= 0) trimmed = trimmed.Substring(nl + 1, trimmed.Length - nl - 4).Trim();
+                var close = trimmed.LastIndexOf("```", StringComparison.Ordinal);
+                if (nl >= 0 && close > nl) trimmed = trimmed.Substring(nl + 1, close - nl - 1).Trim();
             }
+            var firstBrace = trimmed.IndexOf('{');
+            var lastBrace = trimmed.LastIndexOf('}');
+            if (firstBrace >= 0 && lastBrace > firstBrace)
+                trimmed = trimmed.Substring(firstBrace, lastBrace - firstBrace + 1);
             var serializer = new JavaScriptSerializer();
-            return serializer.DeserializeObject(trimmed) as Dictionary<string, object> ?? new Dictionary<string, object>();
+            try
+            {
+                return serializer.DeserializeObject(trimmed) as Dictionary<string, object> ?? new Dictionary<string, object>();
+            }
+            catch
+            {
+                return new Dictionary<string, object>();
+            }
         }
     }
 

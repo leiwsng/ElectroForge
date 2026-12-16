@@ -140,13 +140,14 @@ namespace ElectroForge.Desktop
                 }
                 rows.Controls.Add(examples, 0, 2);
                 var tools = Workspace.Toolbar();
-                var local = Workspace.Button("本地匹配并试算", "cube", null, true);
+                var local = Workspace.Button("仿真迭代调参过障", "play", null, true);
+                var quickTemplate = Workspace.Button("仅套用本地模板", "cube", null);
                 var ai = Workspace.Button("用 AI 设计…", "ai", null);
-                tools.Controls.AddRange(new Control[] { local, ai });
+                tools.Controls.AddRange(new Control[] { local, quickTemplate, ai });
                 rows.Controls.Add(tools, 0, 3);
                 var output = new TextBox { Dock = DockStyle.Fill, ReadOnly = true, Multiline = true, ScrollBars = ScrollBars.Vertical,
                     BackColor = Theme.SurfaceAlt, ForeColor = Theme.Ink, BorderStyle = BorderStyle.None, AccessibleName = "结构与试算结果",
-                    Text = "本地模式按关键词匹配上方五种已接线结构，不调用模型。\r\n\r\nAI 模式使用右侧「AI 机电副驾」的模型配置，允许在草稿中选择结构、增减零件和接线。\r\n\r\n应用会替换当前积木与接线，保留场地和自定义键位。取消不会修改工程。" };
+                    Text = "「仿真迭代调参过障」基于真实 MuJoCo 4.1.0 + ngspice 47 逐轮评估当前场地（挡墙、坡度、压降、熔断），自动加装测距/H 桥闭环或升级驱动直到通过。\r\n\r\n「用 AI 设计…」调用已配置的 OpenAI / Gemini / Claude 模型，经工具闭环识别场地、修改电路/装配并试跑验证。\r\n\r\n应用会替换当前积木与接线，保留场地和自定义键位。取消不会修改工程。" };
                 rows.Controls.Add(output, 0, 4);
                 var footer = Workspace.Toolbar();
                 var apply = Workspace.Button("应用装配", "check", delegate { form.DialogResult = DialogResult.OK; }, true);
@@ -159,14 +160,16 @@ namespace ElectroForge.Desktop
                 goal.TextChanged += delegate { draft = null; apply.Enabled = false; output.Text = "需求已改变，请重新生成草稿。"; };
                 form.FormClosing += delegate { cancel.Cancel(); };
                 var token = cancel.Token;
-                Func<bool, Task> generate = async online =>
+                Func<string, Task> generate = async mode =>
                 {
+                    var online = mode == "ai";
+                    var optimize = mode == "optimize";
                     var request = goal.Text.Trim();
                     if (request.Length == 0) { output.Text = "请先填写需求。"; return; }
                     if (online && MessageBox.Show(form, "将向 " + model + " 发送需求和模型工具请求的装配数据，服务商可能收费。继续吗？",
                         "确认 AI 设计", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
-                    apply.Enabled = local.Enabled = ai.Enabled = goal.Enabled = examples.Enabled = false;
-                    output.Text = "正在构建草稿并执行物理试算…";
+                    apply.Enabled = local.Enabled = quickTemplate.Enabled = ai.Enabled = goal.Enabled = examples.Enabled = false;
+                    output.Text = optimize ? "正在运行 MuJoCo + ngspice 多轮仿真迭代过障…" : "正在构建草稿并执行物理试算…";
                     draft = null;
                     try
                     {
@@ -175,6 +178,7 @@ namespace ElectroForge.Desktop
                         {
                             string source;
                             BlockAssembly robot;
+                            string extraLog = "";
                             if (online)
                             {
                                 var run = BlockAgent.Run(original, request, provider, 16, null, token);
@@ -182,6 +186,18 @@ namespace ElectroForge.Desktop
                                     throw new InvalidOperationException("模型没有完成有效的装配修改，请检查需求或模型工具支持。");
                                 robot = run.Draft;
                                 source = "AI 草稿 · " + run.Provider + " · " + run.Steps.Count + " 次工具调用";
+                            }
+                            else if (optimize)
+                            {
+                                var solverBin = SpiceSolver.Find();
+                                ISolver slv = !string.IsNullOrEmpty(solverBin) ? new SpiceSolver(solverBin) : null;
+                                var opt = SandboxOptimizer.OptimizeForArena(original, request, slv, 6);
+                                robot = opt.BestDraft;
+                                source = "仿真迭代调参 · " + opt.Summary;
+                                extraLog = "\r\n场地：" + opt.ArenaSummary + "\r\n" +
+                                    string.Join("\r\n", opt.Iterations.Select(it =>
+                                        string.Format("  第 {0} 轮 [{1}] {2} | X={3:F3} m, Vbus={4:F2} V, Ipk={5:F2} A, 碰撞={6}",
+                                            it.Iteration, it.Passed ? "PASS" : "继续", it.Action, it.FinalX, it.MinBusVolts, it.PeakCurrentAmps, it.CollisionDetected ? "是" : "否")));
                             }
                             else
                             {
@@ -199,7 +215,7 @@ namespace ElectroForge.Desktop
                             var metrics = trial.Available ? string.Format("2 秒试算 · 油门 75%，转向 0，电源开\r\n末端 X {0:F3} m    峰值速度 {1:F2} m/s    峰值电流 {2:F2} A",
                                 trial.FinalX, trial.MaxSpeedMps, trial.PeakCurrentAmps) : "未完成试算 · " + trial.Error;
                             draft = robot;
-                            return source + "\r\n" + string.Format("{0} 块积木    {1} 根导线    {2} 个执行器    {3:F3} kg", s.BlockCount, s.WireCount, s.ActuatorCount, s.TotalMassKg)
+                            return source + extraLog + "\r\n" + string.Format("{0} 块积木    {1} 根导线    {2} 个执行器    {3:F3} kg", s.BlockCount, s.WireCount, s.ActuatorCount, s.TotalMassKg)
                                 + "\r\n\r\n" + metrics + "\r\n\r\n" + parts + "\r\n" + string.Join("\r\n", s.Warnings)
                                 + "\r\n应用将替换原装配和接线，保留场地及键位。";
                         }, token);
@@ -208,10 +224,11 @@ namespace ElectroForge.Desktop
                         apply.Enabled = true;
                     }
                     catch (Exception ex) { if (!token.IsCancellationRequested) output.Text = ex.Message; }
-                    finally { if (!token.IsCancellationRequested) local.Enabled = ai.Enabled = goal.Enabled = examples.Enabled = true; }
+                    finally { if (!token.IsCancellationRequested) local.Enabled = quickTemplate.Enabled = ai.Enabled = goal.Enabled = examples.Enabled = true; }
                 };
-                local.Click += async delegate { await generate(false); };
-                ai.Click += async delegate { await generate(true); };
+                local.Click += async delegate { await generate("optimize"); };
+                quickTemplate.Click += async delegate { await generate("template"); };
+                ai.Click += async delegate { await generate("ai"); };
                 return form.ShowDialog(owner) == DialogResult.OK ? draft : null;
             }
         }

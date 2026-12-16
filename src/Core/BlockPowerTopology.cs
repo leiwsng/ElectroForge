@@ -169,9 +169,26 @@ namespace ElectroForge.Core
             return string.Equals(type, "switch_toggle", StringComparison.OrdinalIgnoreCase);
         }
 
+        public static bool IsFuse(string type)
+        {
+            return string.Equals(type, "fuse_breaker", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool IsMosfet(string type)
+        {
+            return string.Equals(type, "power_mosfet", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static bool IsTriggerSwitchSensor(string type)
+        {
+            return string.Equals(type, "sensor_bumper", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(type, "sensor_limit", StringComparison.OrdinalIgnoreCase);
+        }
+
         public static bool IsDriver(string type)
         {
-            return string.Equals(type, "driver_tb6612", StringComparison.OrdinalIgnoreCase);
+            return string.Equals(type, "driver_tb6612", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(type, "driver_hbridge", StringComparison.OrdinalIgnoreCase);
         }
 
         public static bool IsMotorLoad(string type)
@@ -372,6 +389,28 @@ namespace ElectroForge.Core
                     condUF.Union(BlockCircuitSync.TermKey(sw.Id, "IN"), BlockCircuitSync.TermKey(sw.Id, "OUT"));
                 else
                     openSwitches.Add(sw);
+            }
+
+            // Fuse breakers conduct IN<->OUT when intact (tripping is enforced dynamically per 2ms step by ClosedLoopFeedback).
+            foreach (var fuse in instances.Where(b => IsFuse(b.Type)))
+            {
+                if (MechanicalPhysicsCalculator.GetParam(fuse, "tripped", 0.0) < 0.5)
+                    condUF.Union(BlockCircuitSync.TermKey(fuse.Id, "IN"), BlockCircuitSync.TermKey(fuse.Id, "OUT"));
+            }
+
+            // Power MOSFETs conduct D<->S in the base conductive graph when not explicitly forced off;
+            // dynamic gate voltage / sensor / channel switching and Rds_on are enforced in ClosedLoopFeedback.
+            foreach (var mos in instances.Where(b => IsMosfet(b.Type)))
+            {
+                if (MechanicalPhysicsCalculator.GetParam(mos, "forcedOff", 0.0) < 0.5)
+                    condUF.Union(BlockCircuitSync.TermKey(mos.Id, "D"), BlockCircuitSync.TermKey(mos.Id, "S"));
+            }
+
+            // 3D bumper and limit switches conduct COM<->NC by default (normally closed);
+            // when physically triggered in 3D, ClosedLoopFeedback dynamically opens downstream branches.
+            foreach (var sens in instances.Where(b => IsTriggerSwitchSensor(b.Type)))
+            {
+                condUF.Union(BlockCircuitSync.TermKey(sens.Id, "COM"), BlockCircuitSync.TermKey(sens.Id, "NC"));
             }
 
             // Assign canonical integer conductive node IDs
@@ -737,11 +776,9 @@ namespace ElectroForge.Core
                     }
                 }
 
-                var channelDefs = new[]
-                {
-                    new[] { "A", "A1", "A2" },
-                    new[] { "B", "B1", "B2" }
-                };
+                var channelDefs = string.Equals(drv.Type, "driver_hbridge", StringComparison.OrdinalIgnoreCase)
+                    ? new[] { new[] { "H", "OUT1", "OUT2" } }
+                    : new[] { new[] { "A", "A1", "A2" }, new[] { "B", "B1", "B2" } };
                 foreach (var cd in channelDefs)
                 {
                     var chName = cd[0];

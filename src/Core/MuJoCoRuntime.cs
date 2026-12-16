@@ -336,6 +336,9 @@ namespace ElectroForge.Core
         public int ContactCount;
         public BodyPose[] Poses;
         public ActuatorBranchReading[] Branches;
+        public DomainBusReading[] Domains;
+        public SensorLiveReading[] Sensors;
+        public string[] TrippedFuses;
         public bool HasPowerConflict;
         public string PowerWarning;
     }
@@ -481,6 +484,9 @@ namespace ElectroForge.Core
         [DataMember(Name = "branches", EmitDefaultValue = false, Order = 30)] public List<ActuatorBranchSummary> Branches { get; set; }
         [DataMember(Name = "powerIssues", EmitDefaultValue = false, Order = 31)] public List<PowerTopologyIssue> PowerIssues { get; set; }
         [DataMember(Name = "bodyFinalPositions", EmitDefaultValue = false, Order = 32)] public List<BodyPositionSummary> BodyFinalPositions { get; set; }
+        [DataMember(Name = "domains", EmitDefaultValue = false, Order = 33)] public List<DomainBusReading> Domains { get; set; }
+        [DataMember(Name = "sensors", EmitDefaultValue = false, Order = 34)] public List<SensorLiveReading> Sensors { get; set; }
+        [DataMember(Name = "trippedFuses", EmitDefaultValue = false, Order = 35)] public List<string> TrippedFuses { get; set; }
     }
 
     [DataContract]
@@ -619,8 +625,38 @@ namespace ElectroForge.Core
         public double MechanicalPowerWatts { get; private set; }
         public double MeanWheelRadPerSec { get; private set; }
         public ActuatorBranchReading[] LastBranchReadings { get; private set; }
+        public DomainBusReading[] LastDomainReadings { get; private set; }
+        public SensorLiveReading[] LastSensorReadings { get; private set; }
         public PowerTopologyReport LastPowerTopology { get; private set; }
         public List<SimFrame> RecordedFrames { get; private set; }
+        public Dictionary<string, double> ControlChannels { get; private set; }
+        public Dictionary<string, bool> DomainPowerOverrides { get; private set; }
+        internal readonly Dictionary<string, double> FuseThermalAccumSeconds = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        internal readonly HashSet<string> TrippedFuses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        internal readonly Dictionary<string, bool> SensorLatchStates = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+
+        public void SetChannel(string name, double value)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return;
+            ControlChannels[name.Trim()] = Math.Max(-1.0, Math.Min(1.0, value));
+        }
+
+        public void ClearChannels() { ControlChannels.Clear(); }
+
+        public void SetDomainPower(string key, bool on)
+        {
+            if (string.IsNullOrWhiteSpace(key)) return;
+            DomainPowerOverrides[key.Trim()] = on;
+        }
+
+        public void ClearDomainPower() { DomainPowerOverrides.Clear(); }
+
+        public void ResetProtectionState()
+        {
+            FuseThermalAccumSeconds.Clear();
+            TrippedFuses.Clear();
+            SensorLatchStates.Clear();
+        }
 
         internal MuJoCoSession(CompiledMachinePlan plan)
         {
@@ -629,6 +665,8 @@ namespace ElectroForge.Core
             this.plan = plan;
             PowerOn = true;
             RecordedFrames = new List<SimFrame>();
+            ControlChannels = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            DomainPowerOverrides = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
 
             MuJoCoStatus status;
             handle = MuJoCoRuntime.LoadVerifiedHandle(out status);
@@ -724,28 +762,77 @@ namespace ElectroForge.Core
         /// </summary>
         public SimFrame StepCoupled(BlockAssembly assembly, double throttle, double steer, bool powerOn, int substeps = 8, bool record = true)
         {
+            return StepCoupled(assembly, throttle, steer, powerOn, substeps, record, null, null);
+        }
+
+        public SimFrame StepCoupled(BlockAssembly assembly, double throttle, double steer, bool powerOn, int substeps, bool record,
+            IDictionary<string, double> channels, IDictionary<string, bool> domainPower = null)
+        {
             if (disposed) throw new ObjectDisposedException("MuJoCoSession");
             Throttle = Math.Max(-1.0, Math.Min(1.0, throttle));
             Steer = Math.Max(-1.0, Math.Min(1.0, steer));
             PowerOn = powerOn;
 
+            var mergedChannels = ControlChannels.Count > 0 || (channels != null && channels.Count > 0)
+                ? new Dictionary<string, double>(ControlChannels, StringComparer.OrdinalIgnoreCase)
+                : null;
+            if (channels != null)
+            {
+                if (mergedChannels == null) mergedChannels = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in channels) mergedChannels[kv.Key] = kv.Value;
+            }
+            var mergedDomPower = DomainPowerOverrides.Count > 0 || (domainPower != null && domainPower.Count > 0)
+                ? new Dictionary<string, bool>(DomainPowerOverrides, StringComparer.OrdinalIgnoreCase)
+                : null;
+            if (domainPower != null)
+            {
+                if (mergedDomPower == null) mergedDomPower = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in domainPower) mergedDomPower[kv.Key] = kv.Value;
+            }
+
             var ctrlPtr = nu > 0 ? Marshal.ReadIntPtr(data, MjDataCtrlOffset) : IntPtr.Zero;
             var qvelPtr = nv > 0 ? Marshal.ReadIntPtr(data, MjDataQVelOffset) : IntPtr.Zero;
             var coupler = MechanicalPluginRegistry.DefaultCoupler;
+            var contextual = coupler as IContextElectromechanicalCoupler;
             var detailed = coupler as IDetailedElectromechanicalCoupler;
 
             for (var s = 0; s < substeps; s++)
             {
                 if (qvelPtr != IntPtr.Zero && nv > 0) Marshal.Copy(qvelPtr, qvelBuf, 0, nv);
 
+                var ctx = new CouplingStepContext
+                {
+                    ControlChannels = mergedChannels,
+                    DomainPowerOverrides = mergedDomPower,
+                    TrippedFuseBlockIds = TrippedFuses,
+                    StepDtSeconds = 0.002
+                };
+
+                var liveSensors = ClosedLoopFeedback.EvaluateBeforeCoupling(assembly, plan, this, ctx, qvelBuf);
+                LastSensorReadings = liveSensors;
+
                 double vBus, totalI, totalTau, elecW, mechW, meanOmega;
-                if (detailed != null)
+                if (contextual != null)
+                {
+                    ActuatorBranchReading[] branchReadings;
+                    DomainBusReading[] domainReadings;
+                    PowerTopologyReport topo;
+                    contextual.StepCouplingWithContext(assembly, plan, Throttle, Steer, PowerOn, ctx, qvelBuf, ctrlBuf,
+                        out vBus, out totalI, out totalTau, out elecW, out mechW, out meanOmega,
+                        out branchReadings, out domainReadings, out topo);
+                    ClosedLoopFeedback.UpdateProtectionAfterCoupling(assembly, plan, this, branchReadings, domainReadings, 0.002);
+                    LastBranchReadings = branchReadings;
+                    LastDomainReadings = domainReadings;
+                    LastPowerTopology = topo;
+                }
+                else if (detailed != null)
                 {
                     ActuatorBranchReading[] branchReadings;
                     PowerTopologyReport topo;
                     detailed.StepCouplingDetailed(assembly, plan, Throttle, Steer, PowerOn, qvelBuf, ctrlBuf,
                         out vBus, out totalI, out totalTau, out elecW, out mechW, out meanOmega, out branchReadings, out topo);
                     LastBranchReadings = branchReadings;
+                    LastDomainReadings = null;
                     LastPowerTopology = topo;
                 }
                 else
@@ -753,6 +840,7 @@ namespace ElectroForge.Core
                     coupler.StepCoupling(assembly, plan, Throttle, Steer, PowerOn, qvelBuf, ctrlBuf,
                         out vBus, out totalI, out totalTau, out elecW, out mechW, out meanOmega);
                     LastBranchReadings = null;
+                    LastDomainReadings = null;
                     LastPowerTopology = plan.PowerTopology;
                 }
 
@@ -1058,6 +1146,9 @@ namespace ElectroForge.Core
                 ContactCount = ncon,
                 Poses = poses,
                 Branches = LastBranchReadings,
+                Domains = LastDomainReadings,
+                Sensors = LastSensorReadings,
+                TrippedFuses = TrippedFuses.Count > 0 ? TrippedFuses.OrderBy(x => x).ToArray() : null,
                 HasPowerConflict = hasConflict,
                 PowerWarning = powerWarn
             };
@@ -1091,6 +1182,13 @@ namespace ElectroForge.Core
         /// </summary>
         public static BlockSimulationReport RunCoupledScenario(BlockAssembly assembly, double durationSeconds,
             double throttle = 1.0, double steer = 0.0, bool powerOn = true, string csvOutputPath = null)
+        {
+            return RunCoupledScenario(assembly, durationSeconds, throttle, steer, powerOn, csvOutputPath, null, null);
+        }
+
+        public static BlockSimulationReport RunCoupledScenario(BlockAssembly assembly, double durationSeconds,
+            double throttle, double steer, bool powerOn, string csvOutputPath,
+            IDictionary<string, double> controlChannels, IDictionary<string, bool> domainPower = null)
         {
             if (assembly == null) throw new ArgumentNullException("assembly");
             if (!Circuit.Finite(durationSeconds) || durationSeconds <= 0 || durationSeconds > 60)
@@ -1155,7 +1253,7 @@ namespace ElectroForge.Core
 
                 for (var k = 0; k < framesToRun; k++)
                 {
-                    last = session.StepCoupled(assembly, throttle, steer, powerOn, substeps, true);
+                    last = session.StepCoupled(assembly, throttle, steer, powerOn, substeps, true, controlChannels, domainPower);
                     if (!Circuit.Finite(last.SpeedMps) || !Circuit.Finite(last.PitchDeg) || !Circuit.Finite(last.RollDeg) ||
                         !Circuit.Finite(last.BusVolts) || !Circuit.Finite(last.TotalCurrentAmps) || last.SpeedMps > 50.0)
                     {
@@ -1222,8 +1320,12 @@ namespace ElectroForge.Core
                     if (last.Poses != null && last.Poses.Length > 0)
                     {
                         var p0 = last.Poses[0];
+                        var slopeSurfaceZ = Math.Abs(plan.SlopeDegrees) > 1e-4
+                            ? p0.X * Math.Tan(plan.SlopeDegrees * Math.PI / 180.0)
+                            : 0.0;
                         if (!Circuit.Finite(p0.X) || !Circuit.Finite(p0.Y) || !Circuit.Finite(p0.Z) ||
-                            Math.Abs(p0.X) > 100.0 || Math.Abs(p0.Y) > 100.0 || Math.Abs(p0.Z) > 100.0 || p0.Z < -0.05)
+                            Math.Abs(p0.X) > 100.0 || Math.Abs(p0.Y) > 100.0 || Math.Abs(p0.Z) > 100.0 ||
+                            p0.Z < slopeSurfaceZ - 0.15)
                         {
                             diverged = true;
                         }
@@ -1296,7 +1398,10 @@ namespace ElectroForge.Core
                     HasPowerConflict = topo != null && topo.HasBlockingConflict,
                     Branches = branchSummaries.OrderBy(kv => kv.Key).Select(kv => kv.Value).ToList(),
                     PowerIssues = topo != null && topo.Issues != null ? topo.Issues : new List<PowerTopologyIssue>(),
-                    BodyFinalPositions = bodyPositions
+                    BodyFinalPositions = bodyPositions,
+                    Domains = last != null && last.Domains != null ? last.Domains.ToList() : null,
+                    Sensors = last != null && last.Sensors != null ? last.Sensors.ToList() : null,
+                    TrippedFuses = last != null && last.TrippedFuses != null ? last.TrippedFuses.ToList() : null
                 };
             }
         }
@@ -1348,12 +1453,37 @@ namespace ElectroForge.Core
             }
         }
 
+        internal BodyPose[] ReadLivePoses(out int contactCount)
+        {
+            contactCount = Math.Max(0, Marshal.ReadInt32(data, MjDataNConOffset));
+            var xposPtr = Marshal.ReadIntPtr(data, MjDataXPosOffset);
+            var xquatPtr = Marshal.ReadIntPtr(data, MjDataXQuatOffset);
+            var poses = new BodyPose[plan.Bodies.Count];
+            var tmpPos = new double[3];
+            var tmpQuat = new double[4];
+            for (var i = 0; i < plan.Bodies.Count; i++)
+            {
+                var bid = bodyIds[i];
+                var pose = new BodyPose { BodyName = plan.Bodies[i].BodyName, Qw = 1 };
+                if (bid >= 0 && bid < nbody && xposPtr != IntPtr.Zero && xquatPtr != IntPtr.Zero)
+                {
+                    Marshal.Copy(IntPtr.Add(xposPtr, bid * 3 * sizeof(double)), tmpPos, 0, 3);
+                    Marshal.Copy(IntPtr.Add(xquatPtr, bid * 4 * sizeof(double)), tmpQuat, 0, 4);
+                    pose.X = tmpPos[0]; pose.Y = tmpPos[1]; pose.Z = tmpPos[2];
+                    pose.Qw = tmpQuat[0]; pose.Qx = tmpQuat[1]; pose.Qy = tmpQuat[2]; pose.Qz = tmpQuat[3];
+                }
+                poses[i] = pose;
+            }
+            return poses;
+        }
+
         public void Reset()
         {
             if (disposed) return;
             mjResetData(model, data);
             SimTimeSeconds = 0;
             RecordedFrames.Clear();
+            ResetProtectionState();
         }
 
         public void Dispose()
