@@ -50,27 +50,47 @@ namespace ElectroForge.Desktop
         private readonly FlowLayoutPanel cameraBar;
         private readonly FlowLayoutPanel palette = new FlowLayoutPanel
         {
-            Dock = DockStyle.Bottom,
-            Height = 100,
-            AutoScroll = true,
+            AutoScroll = false,
             WrapContents = true,
             BackColor = Theme.SurfaceAlt,
             Padding = new Padding(8, 6, 8, 6)
         };
+        private readonly UiScrollHost paletteScrollHost;
         private readonly ForgeTelemetryChart telemetryChart = new ForgeTelemetryChart
         {
             Dock = DockStyle.Bottom,
             Height = 116,
             Visible = false
         };
+        private sealed class DarkNoHScrollTreeView : TreeView
+        {
+            private const int TvsNoHScroll = 0x8000;
+            protected override CreateParams CreateParams
+            {
+                get
+                {
+                    var cp = base.CreateParams;
+                    cp.Style |= TvsNoHScroll;
+                    return cp;
+                }
+            }
+            protected override void OnHandleCreated(EventArgs e)
+            {
+                base.OnHandleCreated(e);
+                Theme.ApplyDarkScrollBar(this);
+            }
+        }
+
         private readonly Panel sidePanel = new Panel
         {
-            Dock = DockStyle.Right,
-            Width = 276,
             BackColor = Theme.SurfaceAlt,
-            AutoScroll = true,
-            Padding = new Padding(10)
+            AutoScroll = false,
+            Padding = new Padding(10, 10, 10, 10)
         };
+        private readonly UiScrollHost sideScrollHost;
+        private int lastSideWrapWidth = -1;
+        private bool hasRenderedOnce;
+        private string lastRenderedFingerprint;
         private readonly Label statusLabel = new Label
         {
             AutoSize = true,
@@ -84,7 +104,7 @@ namespace ElectroForge.Desktop
             AutoSize = true,
             Font = Theme.Small,
             ForeColor = Theme.Ink,
-            MaximumSize = new System.Drawing.Size(248, 0)
+            MaximumSize = new System.Drawing.Size(272, 0)
         };
         private readonly Label warningsLabel = new Label
         {
@@ -92,7 +112,7 @@ namespace ElectroForge.Desktop
             AutoSize = true,
             Font = Theme.Small,
             ForeColor = Theme.Warning,
-            MaximumSize = new System.Drawing.Size(248, 0),
+            MaximumSize = new System.Drawing.Size(272, 0),
             Padding = new Padding(0, 6, 0, 4)
         };
         private readonly Label partInfoLabel = new Label
@@ -101,7 +121,7 @@ namespace ElectroForge.Desktop
             AutoSize = true,
             Font = Theme.Small,
             ForeColor = Theme.Muted,
-            MaximumSize = new System.Drawing.Size(248, 0),
+            MaximumSize = new System.Drawing.Size(272, 0),
             Padding = new Padding(0, 6, 0, 4)
         };
         private readonly Label arenaInfoLabel = new Label
@@ -110,7 +130,7 @@ namespace ElectroForge.Desktop
             AutoSize = true,
             Font = Theme.Small,
             ForeColor = Theme.Muted,
-            MaximumSize = new System.Drawing.Size(248, 0),
+            MaximumSize = new System.Drawing.Size(272, 0),
             Padding = new Padding(0, 4, 0, 4)
         };
         private readonly Label helpLabel = new Label
@@ -118,10 +138,10 @@ namespace ElectroForge.Desktop
             Text = "三维操控：\n• 左/右键拖拽：平稳旋转视角\n• 中键或 Shift+拖拽：平移视角\n• 滚轮：缩放 · H：聚焦整机\n• Ctrl+滚轮 或 R/F：旋转待放积木\n• Shift+滚轮 或 Q/E：微调吸附偏移\n• 左键单击：放置积木 / 点选端子\n• 右键单击积木：旋转/拆线/删除菜单\n• 中键单击积木：吸管拾取同款",
             Font = Theme.Small,
             ForeColor = Theme.Muted,
-            Dock = DockStyle.Bottom,
+            Dock = DockStyle.Top,
             AutoSize = true,
-            MaximumSize = new System.Drawing.Size(248, 0),
-            Padding = new Padding(0, 8, 0, 0)
+            MaximumSize = new System.Drawing.Size(272, 0),
+            Padding = new Padding(0, 8, 0, 8)
         };
 
         private readonly UiCheck showComCheck = new UiCheck
@@ -138,13 +158,16 @@ namespace ElectroForge.Desktop
             Dock = DockStyle.Top,
             Height = 28
         };
-        private readonly TreeView assemblyTree = new TreeView
+        private readonly TreeView assemblyTree = new DarkNoHScrollTreeView
         {
             Height = 128,
             Dock = DockStyle.Top,
             Font = Theme.Small,
             BorderStyle = BorderStyle.FixedSingle,
             HideSelection = false,
+            FullRowSelect = true,
+            ShowNodeToolTips = true,
+            Indent = 16,
             AccessibleName = "零件与约束树"
         };
         private readonly UiTextBox propMassBox = new UiTextBox { AccessibleName = "质量 (kg)", CueText = "质量 kg" };
@@ -155,7 +178,7 @@ namespace ElectroForge.Desktop
             AutoSize = true,
             Font = Theme.Small,
             ForeColor = Theme.InkSoft,
-            MaximumSize = new System.Drawing.Size(244, 0),
+            MaximumSize = new System.Drawing.Size(268, 0),
             Text = "在零件树中点选零件可编辑参数"
         };
         private string selectedInspectorBlockId;
@@ -221,6 +244,11 @@ namespace ElectroForge.Desktop
         private Point3D wireStartPoint;
         private LinesVisual3D rubberWireVisual;
         private SphereVisual3D hoverPinHighlight;
+        private TerminalPinTag lastHoveredPin;
+        private bool lastGhostActive;
+        private int lastGhostX, lastGhostY, lastGhostZ, lastGhostOrient, lastGhostNudge;
+        private string lastGhostType;
+        private bool lastGhostMirror;
         private Dictionary<string, double> wireCurrents = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
 
         private readonly UiPicker aiProviderPicker = Workspace.Picker("openai", "gemini", "claude");
@@ -237,7 +265,7 @@ namespace ElectroForge.Desktop
             AutoSize = true,
             Font = Theme.Small,
             ForeColor = Theme.InkSoft,
-            MaximumSize = new System.Drawing.Size(248, 0),
+            MaximumSize = new System.Drawing.Size(272, 0),
             Padding = new Padding(0, 6, 0, 0)
         };
         private readonly List<Label> fieldCaptions = new List<Label>();
@@ -454,16 +482,20 @@ namespace ElectroForge.Desktop
 
             BuildRunControlBar();
             BuildSidePanel();
+            sideScrollHost = new UiScrollHost(sidePanel) { Dock = DockStyle.Right, Width = 316, BackColor = Theme.SurfaceAlt };
+            paletteScrollHost = new UiScrollHost(palette) { Dock = DockStyle.Bottom, Height = 100, BackColor = Theme.SurfaceAlt };
             BuildPalette();
+            sideScrollHost.SizeChanged += delegate { SyncSidePanelWrapWidth(); };
             ApplyViewportTheme();
+            SyncSidePanelWrapWidth();
             Theme.Changed += OnThemeChanged;
 
             host = new ElementHost { Dock = DockStyle.Fill, Child = viewport, ImeMode = ImeMode.Disable, AccessibleName = "Forge3D 积木构建视口" };
-            topBar.ImeMode = cameraBar.ImeMode = runControlBar.ImeMode = palette.ImeMode = ImeMode.Disable;
+            topBar.ImeMode = cameraBar.ImeMode = runControlBar.ImeMode = palette.ImeMode = paletteScrollHost.ImeMode = ImeMode.Disable;
             Controls.Add(host);
-            Controls.Add(sidePanel);
+            Controls.Add(sideScrollHost);
             Controls.Add(telemetryChart);
-            Controls.Add(palette);
+            Controls.Add(paletteScrollHost);
             Controls.Add(runControlBar);
             statusLabel.AutoSize = false;
             statusLabel.AutoEllipsis = true;
@@ -606,6 +638,8 @@ namespace ElectroForge.Desktop
             runControlBar.BackColor = Theme.Surface;
             palette.BackColor = Theme.SurfaceAlt;
             sidePanel.BackColor = Theme.SurfaceAlt;
+            if (paletteScrollHost != null) paletteScrollHost.BackColor = Theme.SurfaceAlt;
+            if (sideScrollHost != null) sideScrollHost.BackColor = Theme.SurfaceAlt;
             statusLabel.ForeColor = Theme.InkSoft;
             summaryLabel.ForeColor = Theme.Ink;
             partInfoLabel.ForeColor = Theme.Muted;
@@ -639,6 +673,24 @@ namespace ElectroForge.Desktop
                 Color.FromRgb(top.R, top.G, top.B),
                 Color.FromRgb(bot.R, bot.G, bot.B),
                 new Point(0, 0), new Point(0, 1));
+            Theme.ApplyDarkScrollBarTree(this);
+        }
+
+        private void SyncSidePanelWrapWidth()
+        {
+            var hostWidth = sideScrollHost != null ? sideScrollHost.ViewportWidth : sidePanel.ClientSize.Width;
+            var avail = Math.Max(180, hostWidth - sidePanel.Padding.Horizontal - 4);
+            if (avail == lastSideWrapWidth) return;
+            lastSideWrapWidth = avail;
+            var wrap = new System.Drawing.Size(avail, 0);
+            summaryLabel.MaximumSize = wrap;
+            warningsLabel.MaximumSize = wrap;
+            partInfoLabel.MaximumSize = wrap;
+            arenaInfoLabel.MaximumSize = wrap;
+            helpLabel.MaximumSize = wrap;
+            aiLogLabel.MaximumSize = wrap;
+            propSelectedLabel.MaximumSize = new System.Drawing.Size(Math.Max(172, avail - 4), 0);
+            if (sideScrollHost != null) sideScrollHost.SyncScrollMetrics();
         }
 
         internal void EnsureStarterCarIfEmpty()
@@ -1318,6 +1370,7 @@ namespace ElectroForge.Desktop
         {
             wireStartBlockId = null;
             wireStartTerminal = null;
+            lastHoveredPin = null;
             if (rubberWireVisual != null) { viewport.Children.Remove(rubberWireVisual); rubberWireVisual = null; }
             if (hoverPinHighlight != null) { viewport.Children.Remove(hoverPinHighlight); hoverPinHighlight = null; }
         }
@@ -1325,32 +1378,53 @@ namespace ElectroForge.Desktop
         private void UpdateWireHover(Point mousePos)
         {
             var pin = FindNearestPinAtCursor(mousePos);
-            if (hoverPinHighlight != null) { viewport.Children.Remove(hoverPinHighlight); hoverPinHighlight = null; }
-
-            if (pin != null)
+            var pinChanged = !ReferenceEquals(pin, lastHoveredPin);
+            if (pinChanged)
             {
-                hoverPinHighlight = new SphereVisual3D
+                lastHoveredPin = pin;
+                if (pin == null)
                 {
-                    Center = pin.Position,
-                    Radius = 0.0072,
-                    Fill = new SolidColorBrush(ToWpfColor(Theme.Success))
-                };
-                viewport.Children.Add(hoverPinHighlight);
-
-                var bName = BlockCatalog.Get(pin.Block.Type).Name;
-                if (wireStartBlockId == null)
-                {
-                    statusLabel.Text = "瞄准端子：" + bName + " [" + pin.Terminal + "] · 左键单击设为起点";
+                    if (hoverPinHighlight != null)
+                    {
+                        viewport.Children.Remove(hoverPinHighlight);
+                        hoverPinHighlight = null;
+                    }
                 }
                 else
                 {
-                    var startBlock = assembly.Instances.FirstOrDefault(b => b.Id == wireStartBlockId);
-                    var startName = startBlock != null ? BlockCatalog.Get(startBlock.Type).Name : "起点";
-                    statusLabel.Text = "左键完成连线：" + startName + " [" + wireStartTerminal + "] ──▶ " + bName + " [" + pin.Terminal + "]";
-                    UpdateRubberWire(wireStartPoint, pin.Position);
+                    if (hoverPinHighlight == null)
+                    {
+                        hoverPinHighlight = new SphereVisual3D
+                        {
+                            Center = pin.Position,
+                            Radius = 0.0072,
+                            Fill = new SolidColorBrush(ToWpfColor(Theme.Success))
+                        };
+                        viewport.Children.Add(hoverPinHighlight);
+                    }
+                    else
+                    {
+                        hoverPinHighlight.Center = pin.Position;
+                    }
+                    var bName = BlockCatalog.Get(pin.Block.Type).Name;
+                    if (wireStartBlockId == null)
+                    {
+                        statusLabel.Text = "瞄准端子：" + bName + " [" + pin.Terminal + "] · 左键单击设为起点";
+                    }
+                    else
+                    {
+                        var startBlock = assembly.Instances.FirstOrDefault(b => b.Id == wireStartBlockId);
+                        var startName = startBlock != null ? BlockCatalog.Get(startBlock.Type).Name : "起点";
+                        statusLabel.Text = "左键完成连线：" + startName + " [" + wireStartTerminal + "] ──▶ " + bName + " [" + pin.Terminal + "]";
+                    }
                 }
             }
-            else if (wireStartBlockId != null)
+
+            if (pin != null && wireStartBlockId != null)
+            {
+                UpdateRubberWire(wireStartPoint, pin.Position);
+            }
+            else if (pin == null && wireStartBlockId != null)
             {
                 var ray = Viewport3DHelper.Point2DtoRay3D(viewport.Viewport, mousePos);
                 if (ray != null)
@@ -1363,15 +1437,21 @@ namespace ElectroForge.Desktop
 
         private void UpdateRubberWire(Point3D p1, Point3D p2)
         {
-            if (rubberWireVisual != null) viewport.Children.Remove(rubberWireVisual);
             var mid = new Point3D((p1.X + p2.X) * 0.5, (p1.Y + p2.Y) * 0.5, Math.Max(p1.Z, p2.Z) + 0.018);
-            rubberWireVisual = new LinesVisual3D
+            if (rubberWireVisual == null)
             {
-                Color = ToWpfColor(Theme.Accent),
-                Thickness = 3.2,
-                Points = new Point3DCollection { p1, mid, mid, p2 }
-            };
-            viewport.Children.Add(rubberWireVisual);
+                rubberWireVisual = new LinesVisual3D
+                {
+                    Color = ToWpfColor(Theme.Accent),
+                    Thickness = 3.2,
+                    Points = new Point3DCollection { p1, mid, mid, p2 }
+                };
+                viewport.Children.Add(rubberWireVisual);
+            }
+            else
+            {
+                rubberWireVisual.Points = new Point3DCollection { p1, mid, mid, p2 };
+            }
         }
 
         private void HandleTerminalPinClicked(TerminalPinTag pin)
@@ -1543,6 +1623,7 @@ namespace ElectroForge.Desktop
             Control[] jointAndInspectionControls;
             BuildJointAndInspectionPanels(out jointAndInspectionControls);
 
+            sidePanel.Controls.Add(helpLabel);
             sidePanel.Controls.Add(aiLogLabel);
             sidePanel.Controls.Add(aiPanel);
             sidePanel.Controls.Add(aiSection);
@@ -1561,7 +1642,6 @@ namespace ElectroForge.Desktop
             sidePanel.Controls.Add(warningsLabel);
             sidePanel.Controls.Add(summaryLabel);
             sidePanel.Controls.Add(secSummary);
-            sidePanel.Controls.Add(helpLabel);
         }
 
         private void ExportSelectionComponent()
@@ -2232,35 +2312,41 @@ namespace ElectroForge.Desktop
 
         private void BuildPalette()
         {
-            palette.Controls.Clear();
-            paletteButtons.Clear();
-
-            var cats = new[] { "全部", "结构件", "驱动与关节", "电气与控制" };
-            foreach (var cat in cats)
+            palette.SuspendLayout();
+            try
             {
-                var c = cat;
-                var btn = Workspace.Button(c, null, delegate { activeCategory = c; BuildPalette(); }, activeCategory == c);
-                btn.Margin = new Padding(2, 2, 4, 4);
-                palette.Controls.Add(btn);
-            }
+                palette.Controls.Clear();
+                paletteButtons.Clear();
 
-            var quickIdx = 1;
-            foreach (var def in BlockCatalog.All)
-            {
-                if (activeCategory != "全部" && def.Category != activeCategory) continue;
-                var d = def;
-                var massLabel = d.MassKg >= 0.1
-                    ? d.MassKg.ToString("0.00", CultureInfo.InvariantCulture) + "kg"
-                    : (d.MassKg * 1000).ToString("0", CultureInfo.InvariantCulture) + "g";
-                var prefix = quickIdx <= 9 ? (quickIdx + ". ") : "";
-                quickIdx++;
-                var label = prefix + d.Name + " [" + d.SizeX + "×" + d.SizeY + "×" + d.SizeZ + " · " + massLabel + "]";
-                var btn = Workspace.Button(label, null, delegate { SelectBlockType(d.Type); },
-                    placeMode && string.Equals(selectedType, d.Type, StringComparison.OrdinalIgnoreCase));
-                btn.Margin = new Padding(2, 2, 4, 4);
-                paletteButtons[d.Type] = btn;
-                palette.Controls.Add(btn);
+                var cats = new[] { "全部", "结构件", "驱动与关节", "电气与控制" };
+                foreach (var cat in cats)
+                {
+                    var c = cat;
+                    var btn = Workspace.Button(c, null, delegate { activeCategory = c; BuildPalette(); }, activeCategory == c);
+                    btn.Margin = new Padding(2, 2, 4, 4);
+                    palette.Controls.Add(btn);
+                }
+
+                var quickIdx = 1;
+                foreach (var def in BlockCatalog.All)
+                {
+                    if (activeCategory != "全部" && def.Category != activeCategory) continue;
+                    var d = def;
+                    var massLabel = d.MassKg >= 0.1
+                        ? d.MassKg.ToString("0.00", CultureInfo.InvariantCulture) + "kg"
+                        : (d.MassKg * 1000).ToString("0", CultureInfo.InvariantCulture) + "g";
+                    var prefix = quickIdx <= 9 ? (quickIdx + ". ") : "";
+                    quickIdx++;
+                    var label = prefix + d.Name + " [" + d.SizeX + "×" + d.SizeY + "×" + d.SizeZ + " · " + massLabel + "]";
+                    var btn = Workspace.Button(label, null, delegate { SelectBlockType(d.Type); },
+                        placeMode && string.Equals(selectedType, d.Type, StringComparison.OrdinalIgnoreCase));
+                    btn.Margin = new Padding(2, 2, 4, 4);
+                    paletteButtons[d.Type] = btn;
+                    palette.Controls.Add(btn);
+                }
             }
+            finally { palette.ResumeLayout(true); }
+            if (paletteScrollHost != null) paletteScrollHost.SyncScrollMetrics();
             UpdatePartInfo();
         }
 
@@ -2351,24 +2437,73 @@ namespace ElectroForge.Desktop
             partInfoLabel.Text =
                 "当前零件：" + d.Name + "\n" +
                 "分类：" + d.Category + " · 质量：" + (d.MassKg * 1000).ToString("0.#", CultureInfo.InvariantCulture) + " g\n" +
-                "占用格数：" + sz[0] + "×" + sz[1] + "×" + sz[2] + "（朝向 #" + currentOrient +
-                (snapOffsetNudge != 0 ? "，偏移 " + (snapOffsetNudge > 0 ? "+" : "") + snapOffsetNudge : "") + "）\n" +
+                "占用格数：" + sz[0] + "×" + sz[1] + "×" + sz[2] + " · 朝向 #" + currentOrient +
+                (snapOffsetNudge != 0 ? " · 偏移 " + (snapOffsetNudge > 0 ? "+" : "") + snapOffsetNudge : "") + "\n" +
                 "电气端子：" + terms;
+        }
+
+        private static string ComputeBlocksFingerprint(string name, string benchKey, BlockAssembly blocks)
+        {
+            var sb = new StringBuilder(256);
+            sb.Append(name ?? "").Append('|').Append(benchKey ?? "").Append('|');
+            if (blocks == null) return sb.Append("null").ToString();
+            sb.Append(blocks.GridMeters.ToString("R", CultureInfo.InvariantCulture)).Append('|');
+            if (blocks.Environment != null)
+            {
+                sb.Append(blocks.Environment.Preset ?? "").Append(',')
+                  .Append(blocks.Environment.SlopeDegrees.ToString("R", CultureInfo.InvariantCulture)).Append(',')
+                  .Append(blocks.Environment.GroundFriction.ToString("R", CultureInfo.InvariantCulture)).Append(',');
+                if (blocks.Environment.Obstacles != null)
+                    foreach (var o in blocks.Environment.Obstacles)
+                        sb.Append(o.Id).Append(':').Append(o.Kind).Append(':').Append(o.X).Append(',').Append(o.Y).Append(',').Append(o.HeightZ).Append(';');
+            }
+            sb.Append('|');
+            if (blocks.Instances != null)
+                foreach (var b in blocks.Instances)
+                {
+                    sb.Append(b.Id).Append(':').Append(b.Type).Append(':')
+                      .Append(b.X).Append(',').Append(b.Y).Append(',').Append(b.Z).Append(',').Append(b.Orient)
+                      .Append(',').Append(b.MaterialId ?? "").Append(',').Append(b.Label ?? "")
+                      .Append(',').Append(b.Designator ?? "")
+                      .Append(',').Append(b.VisualMesh != null ? (b.VisualMesh.Indices != null ? b.VisualMesh.Indices.Length : 1) : 0).Append(';');
+                    if (b.Params != null)
+                        foreach (var kv in b.Params.OrderBy(p => p.Key, StringComparer.Ordinal))
+                            sb.Append(kv.Key).Append('=').Append(kv.Value.ToString("R", CultureInfo.InvariantCulture)).Append(',');
+                }
+            sb.Append('|');
+            if (blocks.Wires != null)
+                foreach (var w in blocks.Wires)
+                    sb.Append(w.Id).Append(':').Append(w.FromBlockId).Append('.').Append(w.FromTerminal)
+                      .Append('>').Append(w.ToBlockId).Append('.').Append(w.ToTerminal).Append(';');
+            sb.Append('|');
+            if (blocks.Constraints != null)
+                foreach (var c in blocks.Constraints)
+                    sb.Append(c.Id).Append(':').Append(c.Kind).Append(':').Append(c.ParentBlockId)
+                      .Append('>').Append(c.ChildBlockId).Append(':').Append(c.Enabled).Append(';');
+            return sb.ToString();
         }
 
         public void Render(Project project)
         {
+            var nextName = project == null || string.IsNullOrWhiteSpace(project.Name) ? "electroforge_machine" : project.Name;
+            var nextBenchKey = EngineeringBenchmarks.ResolveBenchmarkKey(project);
+            var incoming = project != null && project.Blocks != null ? project.Blocks : null;
+            var fp = ComputeBlocksFingerprint(nextName, nextBenchKey, incoming ?? BlockAssembly.Create());
+            if (hasRenderedOnce && !runMode && transformDraft == null && string.Equals(fp, lastRenderedFingerprint, StringComparison.Ordinal))
+            {
+                return;
+            }
             if (transformDraft != null) FinishTransform(false);
             selectedBlocks.Clear();
             if (runMode) ToggleRunMode();
-            projectName = project == null || string.IsNullOrWhiteSpace(project.Name) ? "electroforge_machine" : project.Name;
-            benchmarkKey = EngineeringBenchmarks.ResolveBenchmarkKey(project);
+            projectName = nextName;
+            benchmarkKey = nextBenchKey;
             benchmarkRuleVersion = !string.IsNullOrEmpty(benchmarkKey) ? EngineeringBenchmarks.ResolveRuleVersion(project) : 0;
             // A stage refresh can re-render the same assembly. Keep its photo only while block IDs overlap.
             if (lastPhotoDraft != null && (project == null || project.Blocks == null ||
                 !project.Blocks.Instances.Select(b => b.Id).Intersect(assembly.Instances.Select(b => b.Id)).Any()))
                 lastPhotoDraft = null;
-            assembly = project != null && project.Blocks != null ? project.Blocks.Copy() : BlockAssembly.Create();
+            assembly = incoming != null ? incoming.Copy() : BlockAssembly.Create();
             SyncArenaPickerFromEnvironment();
             undoStack.Clear();
             redoStack.Clear();
@@ -2591,7 +2726,7 @@ namespace ElectroForge.Desktop
                 if (liveSession != null) { liveSession.Dispose(); liveSession = null; }
                 runControlBar.Visible = false;
                 telemetryChart.Visible = false;
-                palette.Visible = true;
+                paletteScrollHost.Visible = true;
                 mujocoBtn.Text = "试跑 (F5)";
                 RebuildScene(true);
                 host.Focus();
@@ -2617,7 +2752,7 @@ namespace ElectroForge.Desktop
                 SetBuildToolsEnabled(false);
                 simPaused = false;
                 UpdateDriveLabels();
-                palette.Visible = false;
+                paletteScrollHost.Visible = false;
                 telemetryChart.Bind(liveSession.RecordedFrames, -1);
                 telemetryChart.Visible = true;
                 runControlBar.Visible = true;
@@ -2646,7 +2781,7 @@ namespace ElectroForge.Desktop
                 liveTimer.Stop();
                 runMode = false;
                 SetBuildToolsEnabled(true);
-                palette.Visible = true;
+                paletteScrollHost.Visible = true;
                 runControlBar.Visible = telemetryChart.Visible = false;
                 mujocoBtn.Text = "试跑 (F5)";
                 RebuildScene(true);
@@ -2665,7 +2800,7 @@ namespace ElectroForge.Desktop
                 else tool.Visible = driveTools.Contains(tool) ? !enabled : enabled;
             }
             foreach (var tool in transformTools) tool.Visible = false;
-            sidePanel.Visible = enabled;
+            sideScrollHost.Visible = enabled;
             if (enabled) UpdateUndoButtons();
         }
 
@@ -2733,6 +2868,8 @@ namespace ElectroForge.Desktop
             snapFaceVisual = null;
             rubberWireVisual = null;
             hoverPinHighlight = null;
+            lastHoveredPin = null;
+            lastGhostActive = false;
 
             viewport.Children.Add(new DefaultLights());
             RenderTerrainEnvironment(true);
@@ -3089,6 +3226,8 @@ namespace ElectroForge.Desktop
             snapFaceVisual = null;
             rubberWireVisual = null;
             hoverPinHighlight = null;
+            lastHoveredPin = null;
+            lastGhostActive = false;
 
             viewport.Children.Add(new DefaultLights());
             RenderTerrainEnvironment(false);
@@ -3207,6 +3346,9 @@ namespace ElectroForge.Desktop
             {
                 FocusCameraOnAssembly(true);
             }
+            hasRenderedOnce = true;
+            lastRenderedFingerprint = ComputeBlocksFingerprint(projectName, benchmarkKey, assembly);
+            if (sideScrollHost != null) sideScrollHost.SyncScrollMetrics();
         }
 
         private void RenderConstraintVisuals()
@@ -3696,10 +3838,27 @@ namespace ElectroForge.Desktop
                 viewport.Children.Remove(snapFaceVisual);
                 snapFaceVisual = null;
             }
+            lastGhostActive = false;
         }
 
         private void UpdateGhost(int x, int y, int z, SnapFaceHighlight snapFace)
         {
+            if (lastGhostActive && ghostVisual != null &&
+                lastGhostX == x && lastGhostY == y && lastGhostZ == z &&
+                lastGhostOrient == currentOrient && lastGhostMirror == mirrorY &&
+                lastGhostNudge == snapOffsetNudge &&
+                string.Equals(lastGhostType, selectedType, StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
+            lastGhostActive = true;
+            lastGhostX = x;
+            lastGhostY = y;
+            lastGhostZ = z;
+            lastGhostOrient = currentOrient;
+            lastGhostType = selectedType;
+            lastGhostMirror = mirrorY;
+            lastGhostNudge = snapOffsetNudge;
             ghostValid = CanPlaceHere(x, y, z, out ghostReason);
 
             if (ghostVisual != null) viewport.Children.Remove(ghostVisual);

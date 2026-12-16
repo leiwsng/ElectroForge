@@ -11,6 +11,7 @@ namespace ElectroForge.Desktop
         private readonly UiTree explorer = new UiTree { Dock = DockStyle.Fill, AccessibleName = "工程树与元件库" };
         private readonly TreeNode projectNode = new TreeNode("当前工程");
         private readonly ToolTip tips = Theme.Tip();
+        private readonly UiStageLoader stageLoader = new UiStageLoader();
         private ColumnStyle agentColumn;
         private bool agentVisible;
 
@@ -26,7 +27,7 @@ namespace ElectroForge.Desktop
             shell.ColumnStyles.Add(agentColumn);
 
             designLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, BackColor = Theme.AppBg, Margin = Padding.Empty };
-            designLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 256));
+            designLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 272));
             designLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             explorerPanel = Explorer();
             designLayout.Controls.Add(explorerPanel, 0, 0);
@@ -37,6 +38,7 @@ namespace ElectroForge.Desktop
             shell.Controls.Add(designLayout, 0, 0);
             shell.Controls.Add(agentPanel, 1, 0);
             agentPanel.Visible = false;
+            benchShell.Controls.Add(stageLoader);
             benchShell.Controls.Add(shell);
             benchShell.Controls.Add(workflowBar);
             return benchShell;
@@ -106,7 +108,7 @@ namespace ElectroForge.Desktop
             explorer.ShowNodeToolTips = true;
             explorer.Nodes.Add(instrumentsNode);
             explorer.Nodes.Add(kiCadNode);
-            CanvasCommand(LoadBundledLibrary);
+            if (!deferredStartup) CanvasCommand(LoadBundledLibrary);
             var library = new TreeNode("内置仿真元件");
             explorer.Nodes.Insert(2, library);
             var sources = new TreeNode("电源与接地");
@@ -163,8 +165,8 @@ namespace ElectroForge.Desktop
             libraryDetail.FavoriteRequested += ToggleFavorite;
             libraryDetail.Opened += delegate { ShowLibraryBrowser(librarySymbols.Values, includeBuiltIns: true); };
             panel.Controls.Add(libraryDetail, 0, 4);
-            var hint = new Label { Dock = DockStyle.Fill, Text = "拖入画布，或单击速取卡落位", ForeColor = Theme.Faint,
-                Font = Theme.Small, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(12, 0, 0, 0), BackColor = Theme.SurfaceAlt };
+            var hint = new Label { Dock = DockStyle.Fill, Text = "拖入画布或单击速取卡放置", ForeColor = Theme.Faint,
+                Font = Theme.Small, AutoEllipsis = true, TextAlign = ContentAlignment.MiddleLeft, Padding = new Padding(8, 0, 6, 0), BackColor = Theme.SurfaceAlt };
             hint.Paint += delegate(object sender, PaintEventArgs e)
             {
                 using (var pen = new Pen(Theme.Border)) e.Graphics.DrawLine(pen, 0, 0, hint.Width, 0);

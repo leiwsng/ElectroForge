@@ -13,8 +13,8 @@ namespace ElectroForge.Desktop
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             if (args.Length == 2 && args[0] == "--ui-smoke")
-                using (var workspace = new Workspace()) return workspace.RunUiSmoke(args[1]);
-            Application.Run(new Workspace());
+                using (var workspace = new Workspace(false)) return workspace.RunUiSmoke(args[1]);
+            Application.Run(new Workspace(true));
             return 0;
         }
     }

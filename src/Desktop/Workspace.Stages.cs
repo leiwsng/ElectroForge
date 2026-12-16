@@ -26,7 +26,12 @@ namespace ElectroForge.Desktop
         private ContextMenuStrip toolsMenu;
         private ContextMenuStrip projectMenu;
         private ContextMenuStrip deliverMenu;
-        private readonly bool mujocoAvailable = MuJoCoRuntime.Probe().Available;
+        private bool? mujocoAvailableCache;
+        private bool IsMuJoCoAvailable()
+        {
+            if (!mujocoAvailableCache.HasValue) mujocoAvailableCache = MuJoCoRuntime.Probe().Available;
+            return mujocoAvailableCache.Value;
+        }
 
         private static readonly string[] StageHints =
         {
@@ -59,6 +64,8 @@ namespace ElectroForge.Desktop
 
         internal int CurrentStage { get { return currentStage; } }
 
+        private bool switchingStage;
+
         internal void SetStage(int stage)
         {
             stage = Math.Max(0, Math.Min(1, stage));
@@ -69,68 +76,97 @@ namespace ElectroForge.Desktop
             }
             if (benchShell == null) { currentStage = stage; return; }
             if (stage != 0) view.CancelPlacement();
+
+            var needHeavy3D = stage == 1 && (modelView == null || !modelView.IsForgeActive || modelStale ||
+                (project != null && (project.Blocks == null || project.Blocks.Instances == null || project.Blocks.Instances.Count == 0)));
+            var firstInit3D = stage == 1 && (modelView == null || !modelView.IsForgeActive);
+
             currentStage = stage;
-            SuspendLayout();
-            designLayout.SuspendLayout();
-            try
-            {
-                var bench = stage == 0;
-                var column = designLayout.ColumnStyles[0];
-                if (bench)
-                {
-                    if (savedExplorerWidth > 0) column.Width = savedExplorerWidth;
-                }
-                else if (column.Width > 0)
-                {
-                    savedExplorerWidth = column.Width;
-                    column.Width = 0;
-                }
-                explorerPanel.Visible = bench;
-                actions.Visible = bench;
-                aiBar.Visible = bench;
-                if (!bench) detailsWindow.Hide();
-            }
-            finally
-            {
-                designLayout.ResumeLayout(true);
-                ResumeLayout(true);
-                designLayout.PerformLayout();
-                PerformLayout();
-            }
-
-            if (stage == 1)
-            {
-                if (project != null)
-                {
-                    if ((project.Blocks == null || project.Blocks.Instances == null || project.Blocks.Instances.Count == 0) &&
-                        project.Parts != null && project.Parts.Count > 0)
-                    {
-                        project.Blocks = BlockCircuitSync.SyncFromProject(Snapshot(false));
-                        modelStale = true;
-                    }
-                    else if (project.Blocks != null && BlockCircuitSync.SyncParametersFromProject(project, project.Blocks))
-                    {
-                        modelStale = true;
-                    }
-                }
-                if (tabs.SelectedTab != modelTab) tabs.SelectedTab = modelTab;
-                else Refresh3D();
-                if (modelView != null) modelView.OpenForge3D(SafeSnapshot(), project == null || project.Blocks == null);
-            }
-            else if (stage == 0)
-            {
-                if (tabs.SelectedIndex != 0) tabs.SelectedIndex = 0;
-                view.FitAll();
-            }
-            PerformLayout();
-            Invalidate(true);
-            Update();
-
             header.ActiveStage = stage;
             header.PhysicsRunning = modelView != null && modelView.IsForgeRunMode;
             header.Invalidate();
             status.Hint = StageHints[stage];
             status.Invalidate();
+
+            if (needHeavy3D && Visible)
+            {
+                header.Update();
+                stageLoader.ShowMessage(
+                    firstInit3D ? "正在初始化 3D 机电沙盒…" : "正在同步 3D 装配场景…",
+                    firstInit3D ? "首次进入需加载三维视口与物理工作台" : "正在更新三维零件、接线与地形视图",
+                    "cube");
+            }
+
+            switchingStage = true;
+            using (new RedrawScope(this))
+            {
+                SuspendLayout();
+                designLayout.SuspendLayout();
+                try
+                {
+                    var bench = stage == 0;
+                    var column = designLayout.ColumnStyles[0];
+                    if (bench)
+                    {
+                        if (savedExplorerWidth > 0) column.Width = savedExplorerWidth;
+                    }
+                    else if (column.Width > 0)
+                    {
+                        savedExplorerWidth = column.Width;
+                        column.Width = 0;
+                    }
+                    explorerPanel.Visible = bench;
+                    actions.Visible = bench;
+                    aiBar.Visible = bench;
+                    if (!bench) detailsWindow.Hide();
+
+                    if (stage == 1)
+                    {
+                        var needRender = modelStale;
+                        if (project != null)
+                        {
+                            if ((project.Blocks == null || project.Blocks.Instances == null || project.Blocks.Instances.Count == 0) &&
+                                project.Parts != null && project.Parts.Count > 0)
+                            {
+                                project.Blocks = BlockCircuitSync.SyncFromProject(ReadOnlySnapshot());
+                                needRender = true;
+                            }
+                            else if (project.Blocks != null && BlockCircuitSync.SyncParametersFromProject(project, project.Blocks))
+                            {
+                                needRender = true;
+                            }
+                        }
+                        EnsureModelView();
+                        if (tabs.SelectedTab != modelTab) tabs.SelectedTab = modelTab;
+                        if (modelView != null)
+                        {
+                            if (needRender || !modelView.IsForgeActive)
+                            {
+                                modelView.OpenForge3D(SafeSnapshot(), project == null || project.Blocks == null);
+                                modelStale = false;
+                            }
+                            else
+                            {
+                                modelView.ResumeForge3D();
+                            }
+                        }
+                    }
+                    else if (stage == 0)
+                    {
+                        if (tabs.SelectedIndex != 0) tabs.SelectedIndex = 0;
+                    }
+                    stageLoader.Visible = false;
+                }
+                finally
+                {
+                    designLayout.ResumeLayout(true);
+                    ResumeLayout(true);
+                    switchingStage = false;
+                }
+            }
+
+            header.PhysicsRunning = modelView != null && modelView.IsForgeRunMode;
+            header.Invalidate();
             RefreshWorkflowGuide();
         }
 
@@ -147,12 +183,12 @@ namespace ElectroForge.Desktop
                     var synced = modelView != null && modelView.HasForgeElectricalSync;
                     var runningPhys = modelView != null && modelView.IsForgeRunMode;
                     var frames = modelView != null ? modelView.ForgeRecordedFrames : 0;
-                    workflowBar.UpdateSummary(WorkflowGuide.Evaluate3D(blocks, synced, mujocoAvailable, runningPhys, frames, dirty, !string.IsNullOrEmpty(path)));
+                    workflowBar.UpdateSummary(WorkflowGuide.Evaluate3D(blocks, synced, IsMuJoCoAvailable(), runningPhys, frames, dirty, !string.IsNullOrEmpty(path)));
                 }
                 else
                 {
                     var snap = project;
-                    try { if (!loading && circuit.Rows.Count > 0) snap = Snapshot(false); }
+                    try { if (!loading && circuit.Rows.Count > 0) snap = ReadOnlySnapshot(); }
                     catch (Exception) { snap = project; }
                     var fresh = lastSolvedRevision > 0 && lastSolvedRevision == revision;
                     workflowBar.UpdateSummary(WorkflowGuide.Evaluate2D(snap, fresh, lastSolveMs, lastSignalCount, dirty, !string.IsNullOrEmpty(path)));

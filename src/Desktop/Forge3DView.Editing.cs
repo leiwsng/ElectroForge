@@ -140,7 +140,7 @@ namespace ElectroForge.Desktop
             foreach (Control c in topBar.Controls)
                 if (!driveTools.Contains(c)) c.Visible = transformTools.Contains(c) == editing;
             topBar.ResumeLayout(true);
-            sidePanel.Enabled = palette.Enabled = !editing;
+            sideScrollHost.Enabled = paletteScrollHost.Enabled = !editing;
         }
 
         private void FinishTransform(bool apply)

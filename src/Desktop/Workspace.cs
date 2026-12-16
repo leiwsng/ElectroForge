@@ -56,9 +56,13 @@ namespace ElectroForge.Desktop
         private int agentAppliedRevision;
         private ToolStripItem undoAgent;
 
-        internal Workspace()
+        private readonly bool deferredStartup;
+        private StartupOverlay startupOverlay;
+
+        internal Workspace(bool deferredStartup = false)
         {
-            if (BlenderPlugin.Find() != null) plugins.Register(new BlenderPlugin());
+            this.deferredStartup = deferredStartup;
+            if (!deferredStartup && BlenderPlugin.Find() != null) plugins.Register(new BlenderPlugin());
             Text = "ElectroForge";
             AccessibleName = "ElectroForge 中文电路工作台";
             StartPosition = FormStartPosition.CenterScreen;
@@ -162,7 +166,7 @@ namespace ElectroForge.Desktop
             tabs.SelectedIndexChanged += delegate
             {
                 if (tabs.SelectedTab != connections) view.CancelPlacement();
-                if (tabs.SelectedTab == modelTab) Refresh3D();
+                if (!switchingStage && tabs.SelectedTab == modelTab && currentStage == 1) Refresh3D();
                 OnBenchTabChanged();
             };
             root.Controls.Add(Workbench(), 0, 2);
@@ -175,8 +179,45 @@ namespace ElectroForge.Desktop
             agentPanel.Revision = () => revision;
             agentPanel.Analysis = CurrentAnalysis;
             agentPanel.UseResult = ApplyAgentResult;
-            SetProject(CreateWorkspaceSample(Samples.Divider), null);
-            SetStage(0);
+            if (deferredStartup)
+            {
+                startupOverlay = new StartupOverlay();
+                Controls.Add(startupOverlay);
+                startupOverlay.Start();
+                Shown += async delegate
+                {
+                    if (startupOverlay == null || IsDisposed) return;
+                    try
+                    {
+                        startupOverlay.SetProgress(0.22, "正在解析 KiCad 9.0 符号库…");
+                        var preloaded = await Task.Run(() => ReadBundledLibraryFiles());
+                        if (IsDisposed) return;
+                        startupOverlay.SetProgress(0.62, "正在检测本地扩展与渲染后端…");
+                        var hasBlender = await Task.Run(() => BlenderPlugin.Find() != null);
+                        if (IsDisposed) return;
+                        if (hasBlender) plugins.Register(new BlenderPlugin());
+                        startupOverlay.SetProgress(0.78, "正在构建元件库与默认工程…");
+                        CanvasCommand(() => ApplyBundledLibrary(preloaded));
+                        SetProject(CreateWorkspaceSample(Samples.Divider), null);
+                        SetStage(0);
+                        startupOverlay.SetProgress(1.0, "工作台已就绪");
+                        await Task.Delay(180);
+                    }
+                    finally
+                    {
+                        if (startupOverlay != null && !startupOverlay.IsDisposed)
+                        {
+                            startupOverlay.StopAndHide();
+                            startupOverlay = null;
+                        }
+                    }
+                };
+            }
+            else
+            {
+                SetProject(CreateWorkspaceSample(Samples.Divider), null);
+                SetStage(0);
+            }
             name.TextChanged += delegate { Changed(); RefreshExplorer(); };
             circuit.CellBeginEdit += BeginPartHistory;
             circuit.CellEndEdit += EndPartHistory;
@@ -401,14 +442,14 @@ namespace ElectroForge.Desktop
             duration.Enabled = interval.Enabled = !running && analysis.SelectedIndex == 1;
         }
 
-        private void Changed()
+        private void Changed(bool keepModelFresh = false)
         {
             if (loading) return;
             if (!schematicHistoryChange) ClearSchematicHistory();
             dirty = true;
             revision++;
             UpdateAgentActions();
-            modelStale = true;
+            if (!keepModelFresh) modelStale = true;
             Text = "ElectroForge · " + name.Text.Trim() + " *";
             if (!simPaused)
             {
@@ -582,10 +623,15 @@ namespace ElectroForge.Desktop
         private Project Snapshot(bool validate = true)
         {
             if (!circuit.EndEdit()) throw new InvalidDataException("请先结束当前单元格编辑。");
-            return ReadProject(validate);
+            return ReadProject(validate, true);
         }
 
-        private Project ReadProject(bool validate)
+        private Project ReadOnlySnapshot()
+        {
+            return ReadProject(false, false);
+        }
+
+        private Project ReadProject(bool validate, bool deepCopy = true)
         {
             var snapshot = Project.Create(name.Text.Trim());
             snapshot.Id = project.Id;
@@ -627,7 +673,7 @@ namespace ElectroForge.Desktop
                     ImportedSymbol = source.ImportedSymbol });
             }
             if (validate) Circuit.Validate(snapshot, false);
-            return ProjectStore.Copy(snapshot);
+            return deepCopy ? ProjectStore.Copy(snapshot) : snapshot;
         }
 
         private void RefreshConnections()

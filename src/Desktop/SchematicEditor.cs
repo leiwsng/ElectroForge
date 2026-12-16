@@ -505,6 +505,20 @@ namespace ElectroForge.Desktop
             private int gridTileStep;
             private Color gridTileCanvas;
             private Color gridTileDot;
+            private Bitmap ambientOverlay;
+            private Size ambientOverlaySize;
+            private Color ambientOverlayCanvas;
+            private Color ambientOverlayTeal;
+            private bool routeCacheDirty = true;
+            private List<Tuple<SchematicWire, PointF[], string>> cachedExplicitWires;
+            private List<Tuple<PointF[], string>> cachedMstWires;
+            private Dictionary<string, List<PointF[]>> cachedNetPaths;
+            private HashSet<SchematicTerminal> cachedWiredTerminals;
+            private Dictionary<string, Tuple<LayoutItem, int>[]> cachedNetGroups;
+            private List<Tuple<PointF, string>> cachedJunctionDots;
+            private float lastDragDx = float.NaN;
+            private float lastDragDy = float.NaN;
+            private PointF lastWireMouse;
             internal bool ShowLiveReadouts = true;
             private Dictionary<string, string> liveNodeVoltages;
             private Dictionary<string, string> livePartCurrents;
@@ -611,6 +625,7 @@ namespace ElectroForge.Desktop
                     menu.Dispose();
                     if (gridBrush != null) gridBrush.Dispose();
                     if (gridTile != null) gridTile.Dispose();
+                    if (ambientOverlay != null) ambientOverlay.Dispose();
                 }
                 base.Dispose(disposing);
             }
@@ -631,6 +646,7 @@ namespace ElectroForge.Desktop
                 pin = null;
                 probeStart = hoverPin = null;
                 hoverPart = null;
+                routeCacheDirty = true;
                 Invalidate();
             }
 
@@ -653,6 +669,7 @@ namespace ElectroForge.Desktop
                 routeSelection = null;
                 routeHandle = -1;
                 routePreview = null;
+                routeCacheDirty = true;
                 if (moving == null) Capture = false;
                 Invalidate();
                 return true;
@@ -828,7 +845,7 @@ namespace ElectroForge.Desktop
                     }
                     probeStart = null;
                     if (pin != null && !pin.Equals(target)) Connect(target);
-                    else { pin = target; mouse = location; Capture = true; Invalidate(); }
+                    else { pin = target; mouse = location; lastWireMouse = location; Capture = true; Invalidate(); }
                     return;
                 }
                 if (pin != null && ConnectToWire(location)) return;
@@ -866,6 +883,8 @@ namespace ElectroForge.Desktop
                 moving = body;
                 dragGroup = parts.Where(item => Selection.Contains(item.Id)).ToDictionary(item => item, item => item.Center);
                 moveStart = body.Center;
+                lastDragDx = 0f;
+                lastDragDy = 0f;
                 delta = new PointF(body.Center.X - location.X, body.Center.Y - location.Y);
                 Capture = true;
             }
@@ -1008,9 +1027,14 @@ namespace ElectroForge.Desktop
                 {
                     Cursor = Cursors.Cross;
                     var position = PlacementPoint(e.Location);
-                    var changed = !placementPointer.HasValue || PlacementPoint(placementPointer.Value) != position;
+                    var oldPos = placementPointer.HasValue ? (PointF?)PlacementPoint(placementPointer.Value) : null;
+                    var changed = !oldPos.HasValue || oldPos.Value != position;
                     placementPointer = e.Location;
-                    if (changed) Invalidate();
+                    if (changed)
+                    {
+                        if (oldPos.HasValue) InvalidateDocumentArea(PlacementBounds(oldPos.Value));
+                        InvalidateDocumentArea(PlacementBounds(position));
+                    }
                     return;
                 }
                 mouse = DocumentPoint(e.Location);
@@ -1018,17 +1042,28 @@ namespace ElectroForge.Desktop
                 var previousPin = hoverPin;
                 if (routeHandle >= 0 && routePreview != null)
                 {
-                    routePreview[routeHandle].X = Snap(mouse.X);
-                    routePreview[routeHandle].Y = Snap(mouse.Y);
-                    Invalidate();
+                    var nx = Snap(mouse.X);
+                    var ny = Snap(mouse.Y);
+                    if (routePreview[routeHandle].X != nx || routePreview[routeHandle].Y != ny)
+                    {
+                        routePreview[routeHandle].X = nx;
+                        routePreview[routeHandle].Y = ny;
+                        routeCacheDirty = true;
+                        Invalidate();
+                    }
                     return;
                 }
                 if (boxStart.HasValue)
                 {
                     var first = boxStart.Value;
+                    var prevBox = selectionBox;
                     selectionBox = Rectangle.FromLTRB(Math.Min(first.X, (int)mouse.X), Math.Min(first.Y, (int)mouse.Y),
                         Math.Max(first.X, (int)mouse.X), Math.Max(first.Y, (int)mouse.Y));
-                    Invalidate();
+                    if (selectionBox != prevBox)
+                    {
+                        if (!prevBox.IsEmpty) InvalidateDocumentArea(RectangleF.Inflate(prevBox, 6, 6));
+                        if (!selectionBox.IsEmpty) InvalidateDocumentArea(RectangleF.Inflate(selectionBox, 6, 6));
+                    }
                     return;
                 }
                 hoverPin = moving == null ? HitPin(Point.Round(mouse)) : null;
@@ -1038,11 +1073,33 @@ namespace ElectroForge.Desktop
                 {
                     var dx = Snap(mouse.X + delta.X - moveStart.X);
                     var dy = Snap(mouse.Y + delta.Y - moveStart.Y);
-                    foreach (var item in dragGroup)
-                        item.Key.Center = new PointF(item.Value.X + dx, item.Value.Y + dy);
+                    if (dx != lastDragDx || dy != lastDragDy)
+                    {
+                        lastDragDx = dx;
+                        lastDragDy = dy;
+                        foreach (var item in dragGroup)
+                            item.Key.Center = new PointF(item.Value.X + dx, item.Value.Y + dy);
+                        routeCacheDirty = true;
+                        Invalidate();
+                    }
+                    return;
                 }
-                if (moving != null || pin != null) Invalidate();
-                else
+                if (pin != null)
+                {
+                    var origin = pin.Item1.Pin(pin.Item2);
+                    var minX = Math.Min(origin.X, Math.Min(lastWireMouse.X, mouse.X)) - 22f;
+                    var minY = Math.Min(origin.Y, Math.Min(lastWireMouse.Y, mouse.Y)) - 22f;
+                    var maxX = Math.Max(origin.X, Math.Max(lastWireMouse.X, mouse.X)) + 22f;
+                    var maxY = Math.Max(origin.Y, Math.Max(lastWireMouse.Y, mouse.Y)) + 22f;
+                    lastWireMouse = mouse;
+                    InvalidateDocumentArea(RectangleF.FromLTRB(minX, minY, maxX, maxY));
+                    if (!Equals(previousPin, hoverPin))
+                    {
+                        InvalidateHover(null, previousPin);
+                        InvalidateHover(null, hoverPin);
+                    }
+                    return;
+                }
                 {
                     if (previousPart != hoverPart)
                     {
@@ -1128,6 +1185,7 @@ namespace ElectroForge.Desktop
                     var points = routePreview;
                     routePreview = null;
                     routeHandle = -1;
+                    routeCacheDirty = true;
                     if (EditRoute != null) EditRoute(routeSelection, points);
                     Invalidate();
                     return;
@@ -1223,9 +1281,11 @@ namespace ElectroForge.Desktop
             private SchematicWire HitWire(Point location, out PointF tap)
             {
                 tap = PointF.Empty;
-                for (var index = wires.Count - 1; index >= 0; index--)
+                EnsureRouteCache();
+                for (var index = cachedExplicitWires.Count - 1; index >= 0; index--)
                 {
-                    var path = WirePath(wires[index], index);
+                    var entry = cachedExplicitWires[index];
+                    var path = entry.Item2;
                     for (var i = 1; i < path.Length; i++)
                         if (location.X >= Math.Min(path[i - 1].X, path[i].X) - 5 &&
                             location.X <= Math.Max(path[i - 1].X, path[i].X) + 5 &&
@@ -1235,10 +1295,82 @@ namespace ElectroForge.Desktop
                             tap = path[i - 1].X == path[i].X ?
                                 new PointF(path[i].X, Math.Max(Math.Min(path[i - 1].Y, path[i].Y), Math.Min(location.Y, Math.Max(path[i - 1].Y, path[i].Y)))) :
                                 new PointF(Math.Max(Math.Min(path[i - 1].X, path[i].X), Math.Min(location.X, Math.Max(path[i - 1].X, path[i].X))), path[i].Y);
-                            return wires[index];
+                            return entry.Item1;
                         }
                 }
                 return null;
+            }
+
+            private void EnsureRouteCache()
+            {
+                if (!routeCacheDirty && cachedExplicitWires != null) return;
+                routeCacheDirty = false;
+                var terminals = parts.SelectMany(item => Enumerable.Range(0, item.Nets.Length)
+                    .Select(index => Tuple.Create(item, index))).ToList();
+                cachedNetGroups = terminals.GroupBy(terminal => terminal.Item1.Nets[terminal.Item2])
+                    .ToDictionary(group => group.Key, group => group.ToArray());
+                var drawnSegments = new List<Tuple<PointF, PointF, string>>();
+                cachedNetPaths = new Dictionary<string, List<PointF[]>>(StringComparer.OrdinalIgnoreCase);
+                cachedWiredTerminals = new HashSet<SchematicTerminal>();
+                cachedExplicitWires = new List<Tuple<SchematicWire, PointF[], string>>(wires.Count);
+                cachedMstWires = new List<Tuple<PointF[], string>>();
+                var wireParent = new Dictionary<SchematicTerminal, SchematicTerminal>();
+                Func<SchematicTerminal, SchematicTerminal> findWireRoot = null;
+                findWireRoot = term =>
+                {
+                    SchematicTerminal parent;
+                    if (!wireParent.TryGetValue(term, out parent) || parent.Equals(term)) return term;
+                    return wireParent[term] = findWireRoot(parent);
+                };
+                for (var index = 0; index < wires.Count; index++)
+                {
+                    var wire = wires[index];
+                    cachedWiredTerminals.Add(wire.From);
+                    cachedWiredTerminals.Add(wire.To);
+                    var ra = findWireRoot(wire.From);
+                    var rb = findWireRoot(wire.To);
+                    if (!ra.Equals(rb)) wireParent[ra] = rb;
+                    var segPath = WirePath(wire, index);
+                    var netKey = byId[wire.From.Id].Nets[wire.From.Pin];
+                    cachedExplicitWires.Add(Tuple.Create(wire, segPath, netKey));
+                    for (var k = 1; k < segPath.Length; k++)
+                        drawnSegments.Add(Tuple.Create(segPath[k - 1], segPath[k], netKey));
+                    if (!string.IsNullOrEmpty(netKey) && netKey != "0" && !IsAutomaticNet(netKey))
+                    {
+                        List<PointF[]> list;
+                        if (!cachedNetPaths.TryGetValue(netKey, out list))
+                        {
+                            list = new List<PointF[]>();
+                            cachedNetPaths[netKey] = list;
+                        }
+                        list.Add(segPath);
+                    }
+                }
+                var lane = 0;
+                foreach (var group in terminals.GroupBy(terminal => terminal.Item1.NamedNets[terminal.Item2])
+                    .Where(group => group.Key != null && group.Key != "0" && group.Count() > 1))
+                {
+                    var pins = group.ToArray();
+                    var edges = BuildMinimumSpanningTree(pins, term => findWireRoot(new SchematicTerminal(term.Item1.Id, term.Item2)));
+                    if (edges.Count == 0) continue;
+                    List<PointF[]> pathsForNet;
+                    if (!cachedNetPaths.TryGetValue(group.Key, out pathsForNet))
+                    {
+                        pathsForNet = new List<PointF[]>();
+                        cachedNetPaths[group.Key] = pathsForNet;
+                    }
+                    foreach (var edge in edges)
+                    {
+                        var segPath = RouteConnection(edge.Item1, edge.Item2, lane);
+                        var netKey = edge.Item1.Item1.Nets[edge.Item1.Item2];
+                        cachedMstWires.Add(Tuple.Create(segPath, netKey));
+                        pathsForNet.Add(segPath);
+                        for (var k = 1; k < segPath.Length; k++)
+                            drawnSegments.Add(Tuple.Create(segPath[k - 1], segPath[k], netKey));
+                    }
+                    lane++;
+                }
+                cachedJunctionDots = ComputeJunctionDots(parts, drawnSegments);
             }
 
             protected override void OnPaint(PaintEventArgs e)
@@ -1275,82 +1407,40 @@ namespace ElectroForge.Desktop
                         g.DrawString("拖拽或双击左侧元件开始搭建电路", font, muted, 16 * dpiScale, 14 * dpiScale);
                         g.Restore(world);
                     }
-                    var terminals = parts.SelectMany(item => Enumerable.Range(0, item.Nets.Length)
-                        .Select(index => Tuple.Create(item, index))).ToList();
-                    var groups = terminals.GroupBy(terminal => terminal.Item1.Nets[terminal.Item2])
-                        .ToDictionary(group => group.Key, group => group.ToArray());
-                    var drawnSegments = new List<Tuple<PointF, PointF, string>>();
-                    var netPaths = new Dictionary<string, List<PointF[]>>(StringComparer.OrdinalIgnoreCase);
-                    var wiredTerminals = new HashSet<SchematicTerminal>();
-                    var wireParent = new Dictionary<SchematicTerminal, SchematicTerminal>();
-                    Func<SchematicTerminal, SchematicTerminal> findWireRoot = null;
-                    findWireRoot = term =>
+                    EnsureRouteCache();
+                    var groups = cachedNetGroups;
+                    var netPaths = cachedNetPaths;
+                    var wiredTerminals = cachedWiredTerminals;
+                    foreach (var entry in cachedExplicitWires)
                     {
-                        SchematicTerminal parent;
-                        if (!wireParent.TryGetValue(term, out parent) || parent.Equals(term)) return term;
-                        return wireParent[term] = findWireRoot(parent);
-                    };
-                    for (var index = 0; index < wires.Count; index++)
-                    {
-                        var wire = wires[index];
-                        wiredTerminals.Add(wire.From);
-                        wiredTerminals.Add(wire.To);
-                        var ra = findWireRoot(wire.From);
-                        var rb = findWireRoot(wire.To);
-                        if (!ra.Equals(rb)) wireParent[ra] = rb;
-                        var segPath = WirePath(wire, index);
-                        var netKey = byId[wire.From.Id].Nets[wire.From.Pin];
+                        var wire = entry.Item1;
+                        var segPath = entry.Item2;
+                        var netKey = entry.Item3;
                         g.DrawLines(wire.Id == routeSelection || netKey == highlightedNet
                             ? highlight : wire.Bus == null ? lead : busLine, segPath);
-                        for (var k = 1; k < segPath.Length; k++)
-                            drawnSegments.Add(Tuple.Create(segPath[k - 1], segPath[k], netKey));
-                        if (!string.IsNullOrEmpty(netKey) && netKey != "0" && !IsAutomaticNet(netKey))
-                        {
-                            List<PointF[]> list;
-                            if (!netPaths.TryGetValue(netKey, out list))
-                            {
-                                list = new List<PointF[]>();
-                                netPaths[netKey] = list;
-                            }
-                            list.Add(segPath);
-                        }
                     }
-                    var lane = 0;
-                    foreach (var group in terminals.GroupBy(terminal => terminal.Item1.NamedNets[terminal.Item2])
-                        .Where(group => group.Key != null && group.Key != "0" && group.Count() > 1))
+                    foreach (var entry in cachedMstWires)
                     {
-                        var pins = group.ToArray();
-                        var edges = BuildMinimumSpanningTree(pins, term => findWireRoot(new SchematicTerminal(term.Item1.Id, term.Item2)));
-                        if (edges.Count == 0) continue;
-                        List<PointF[]> pathsForNet;
-                        if (!netPaths.TryGetValue(group.Key, out pathsForNet))
+                        var segPath = entry.Item1;
+                        var netKey = entry.Item2;
+                        var wirePen = netKey == highlightedNet ? highlight : lead;
+                        if (!Theme.IsLight && segPath.Length >= 2)
                         {
-                            pathsForNet = new List<PointF[]>();
-                            netPaths[group.Key] = pathsForNet;
-                        }
-                        foreach (var edge in edges)
-                        {
-                            var segPath = RouteConnection(edge.Item1, edge.Item2, lane);
-                            var netKey = edge.Item1.Item1.Nets[edge.Item1.Item2];
-                            var wirePen = netKey == highlightedNet ? highlight : lead;
-                            if (!Theme.IsLight && segPath.Length >= 2)
+                            using (var glow = new Pen(Color.FromArgb(netKey == highlightedNet ? 68 : 34, wirePen.Color), wirePen.Width + 3.4f)
                             {
-                                using (var glow = new Pen(Color.FromArgb(netKey == highlightedNet ? 68 : 34, wirePen.Color), wirePen.Width + 3.4f)
-                                {
-                                    StartCap = LineCap.Round,
-                                    EndCap = LineCap.Round,
-                                    LineJoin = LineJoin.Round
-                                })
-                                    g.DrawLines(glow, segPath);
-                            }
-                            g.DrawLines(wirePen, segPath);
-                            pathsForNet.Add(segPath);
-                            for (var k = 1; k < segPath.Length; k++)
-                                drawnSegments.Add(Tuple.Create(segPath[k - 1], segPath[k], netKey));
+                                StartCap = LineCap.Round,
+                                EndCap = LineCap.Round,
+                                LineJoin = LineJoin.Round
+                            })
+                                g.DrawLines(glow, segPath);
                         }
-                        lane++;
+                        g.DrawLines(wirePen, segPath);
                     }
-                    DrawJunctionDots(g, node, highlight.Brush, highlightedNet, parts, drawnSegments);
+                    foreach (var dot in cachedJunctionDots)
+                    {
+                        var brush = string.Equals(dot.Item2, highlightedNet, StringComparison.OrdinalIgnoreCase) ? highlight.Brush : node;
+                        g.FillEllipse(brush, dot.Item1.X - 3.2f, dot.Item1.Y - 3.2f, 6.4f, 6.4f);
+                    }
                     var selected = wires.Find(wire => wire.Id == routeSelection);
                     if (selected != null && selected.Route != null)
                         foreach (var point in routePreview ?? selected.Route)
@@ -1666,20 +1756,25 @@ namespace ElectroForge.Desktop
                 g.FillRectangle(gridBrush, clip);
                 if (!Theme.IsLight && ClientSize.Width > 80 && ClientSize.Height > 80)
                 {
-                    using (var spotlightPath = new GraphicsPath())
+                    if (ambientOverlay == null || ambientOverlaySize != ClientSize ||
+                        ambientOverlayCanvas != Theme.Canvas || ambientOverlayTeal != Theme.Teal)
                     {
-                        spotlightPath.AddEllipse(-ClientSize.Width * 0.15f, -ClientSize.Height * 0.2f, ClientSize.Width * 1.3f, ClientSize.Height * 1.35f);
-                        using (var pgb = new PathGradientBrush(spotlightPath))
+                        if (ambientOverlay != null) ambientOverlay.Dispose();
+                        ambientOverlay = new Bitmap(ClientSize.Width, 24, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+                        using (var ag = Graphics.FromImage(ambientOverlay))
                         {
-                            pgb.CenterPoint = new PointF(ClientSize.Width * 0.5f, ClientSize.Height * 0.45f);
-                            pgb.CenterColor = Color.FromArgb(16, Theme.Teal);
-                            pgb.SurroundColors = new[] { Color.FromArgb(0, Theme.Canvas) };
-                            g.FillRectangle(pgb, clip);
+                            ag.Clear(Color.Transparent);
+                            var topFade = new Rectangle(0, 0, ClientSize.Width, 24);
+                            using (var fade = new LinearGradientBrush(topFade, Color.FromArgb(64, 0, 0, 0), Color.FromArgb(0, 0, 0, 0), LinearGradientMode.Vertical))
+                                ag.FillRectangle(fade, topFade);
                         }
+                        ambientOverlaySize = ClientSize;
+                        ambientOverlayCanvas = Theme.Canvas;
+                        ambientOverlayTeal = Theme.Teal;
                     }
-                    var topFade = new Rectangle(0, 0, ClientSize.Width, 24);
-                    using (var fade = new LinearGradientBrush(topFade, Color.FromArgb(72, 0, 0, 0), Color.FromArgb(0, 0, 0, 0), LinearGradientMode.Vertical))
-                        g.FillRectangle(fade, topFade);
+                    var fadeClip = Rectangle.Intersect(clip, new Rectangle(0, 0, ClientSize.Width, 24));
+                    if (!fadeClip.IsEmpty)
+                        g.DrawImage(ambientOverlay, fadeClip, fadeClip, GraphicsUnit.Pixel);
                 }
                 g.Restore(saved);
             }
@@ -2023,7 +2118,17 @@ namespace ElectroForge.Desktop
                 var bodyObstacles = new List<RectangleF>();
                 foreach (var item in parts)
                 {
-                    if (item.Junction || item.Ground) continue;
+                    if (item.Junction) continue;
+                    if (item.Ground)
+                    {
+                        // Keep wires from cutting through the ground stem/bars or "GND" label
+                        var isGndEnd = item == start.Item1 || item == end.Item1;
+                        var leftPad = isGndEnd ? 10f : 12f;
+                        var rightPad = isGndEnd ? 34f : 38f;
+                        var topOffset = isGndEnd ? 3f : -4f;
+                        bodyObstacles.Add(new RectangleF(item.Center.X - leftPad, item.Center.Y + topOffset, leftPad + rightPad, 23f - topOffset));
+                        continue;
+                    }
                     var isEndpoint = item == start.Item1 || item == end.Item1;
                     bodyObstacles.Add(RectangleF.Inflate(item.Body, isEndpoint ? 2f : 6f, isEndpoint ? 2f : 6f));
                 }
@@ -2071,13 +2176,25 @@ namespace ElectroForge.Desktop
                     body.Left <= Math.Max(exit.X, entry.X) + 16).ToArray();
                 var alongY = looseObs.Where(body => body.Bottom >= Math.Min(exit.Y, entry.Y) - 16 &&
                     body.Top <= Math.Max(exit.Y, entry.Y) + 16).ToArray();
+                var extraRows = new List<float> { exit.Y, entry.Y, (exit.Y + entry.Y) * 0.5f };
+                var extraCols = new List<float> { exit.X, entry.X, (exit.X + entry.X) * 0.5f };
+                if (start.Item1.Ground) { extraRows.Add(first.Y - 14f); extraCols.Add(first.X - 20f); extraCols.Add(first.X + 42f); }
+                if (end.Item1.Ground) { extraRows.Add(last.Y - 14f); extraCols.Add(last.X - 20f); extraCols.Add(last.X + 42f); }
                 var rows = nearby.SelectMany(body => new[] { body.Top - laneOffset, body.Bottom + laneOffset })
-                    .Concat(new[] { exit.Y, entry.Y, (exit.Y + entry.Y) * 0.5f });
+                    .Concat(extraRows);
                 var columns = alongY.SelectMany(body => new[] { body.Left - laneOffset, body.Right + laneOffset })
-                    .Concat(new[] { exit.X, entry.X, (exit.X + entry.X) * 0.5f });
+                    .Concat(extraCols);
                 var candidates = rows.Select(y => new[] { first, exit, new PointF(exit.X, y), new PointF(entry.X, y), entry, last })
                     .Concat(columns.Select(x => new[] { first, exit, new PointF(x, exit.Y), new PointF(x, entry.Y), entry, last }))
                     .ToList();
+                // Also allow clean 2-bend / 3-bend routes directly from ground pins (above or beside the ground bars)
+                if (start.Item1.Ground || end.Item1.Ground)
+                {
+                    foreach (var x in columns)
+                        candidates.Add(new[] { first, new PointF(x, first.Y), new PointF(x, last.Y), last });
+                    foreach (var y in rows)
+                        candidates.Add(new[] { first, new PointF(first.X, y), new PointF(last.X, y), last });
+                }
                 var bestStrict = candidates.Where(candidate => !HitsBody(candidate, strictObs))
                     .OrderBy(candidate => candidate.Zip(candidate.Skip(1),
                         (a, b) => Math.Abs(a.X - b.X) + Math.Abs(a.Y - b.Y)).Sum())
@@ -2116,7 +2233,7 @@ namespace ElectroForge.Desktop
                 return clean.ToArray();
             }
 
-            private static void DrawJunctionDots(Graphics g, Brush normalBrush, Brush hiBrush, string highlightedNet,
+            private static List<Tuple<PointF, string>> ComputeJunctionDots(
                 List<LayoutItem> items, List<Tuple<PointF, PointF, string>> segments)
             {
                 var degree = new Dictionary<Tuple<int, int, string>, int>();
@@ -2142,21 +2259,23 @@ namespace ElectroForge.Desktop
                     foreach (var other in segments)
                     {
                         if (!string.Equals(seg.Item3, other.Item3, StringComparison.OrdinalIgnoreCase)) continue;
-                        foreach (var pt in new[] { other.Item1, other.Item2 })
+                        if (PointStrictlyOnSegment(other.Item1, a, b))
                         {
-                            if (PointStrictlyOnSegment(pt, a, b))
-                            {
-                                var key = Tuple.Create((int)Math.Round(pt.X), (int)Math.Round(pt.Y), seg.Item3 ?? "");
-                                degree[key] = Math.Max(degree.ContainsKey(key) ? degree[key] : 0, 3);
-                            }
+                            var key = Tuple.Create((int)Math.Round(other.Item1.X), (int)Math.Round(other.Item1.Y), seg.Item3 ?? "");
+                            degree[key] = Math.Max(degree.ContainsKey(key) ? degree[key] : 0, 3);
+                        }
+                        if (PointStrictlyOnSegment(other.Item2, a, b))
+                        {
+                            var key = Tuple.Create((int)Math.Round(other.Item2.X), (int)Math.Round(other.Item2.Y), seg.Item3 ?? "");
+                            degree[key] = Math.Max(degree.ContainsKey(key) ? degree[key] : 0, 3);
                         }
                     }
                 }
-                foreach (var kv in degree.Where(item => item.Value >= 3))
-                {
-                    var brush = string.Equals(kv.Key.Item3, highlightedNet, StringComparison.OrdinalIgnoreCase) ? hiBrush : normalBrush;
-                    g.FillEllipse(brush, kv.Key.Item1 - 3.2f, kv.Key.Item2 - 3.2f, 6.4f, 6.4f);
-                }
+                var dots = new List<Tuple<PointF, string>>();
+                foreach (var kv in degree)
+                    if (kv.Value >= 3)
+                        dots.Add(Tuple.Create(new PointF(kv.Key.Item1, kv.Key.Item2), kv.Key.Item3));
+                return dots;
             }
 
             private static bool PointStrictlyOnSegment(PointF pt, PointF a, PointF b)
@@ -2182,8 +2301,14 @@ namespace ElectroForge.Desktop
             {
                 var first = start.Item1.Pin(start.Item2);
                 var last = end.Item1.Pin(end.Item2);
-                if (start.Item1.Vertical && end.Item1.Ground) return new[] { first, new PointF(first.X, last.Y), last };
-                if (end.Item1.Vertical && start.Item1.Ground) return new[] { first, new PointF(last.X, first.Y), last };
+                if (start.Item1.Vertical && end.Item1.Ground)
+                    return first.Y <= last.Y
+                        ? new[] { first, new PointF(first.X, last.Y), last }
+                        : new[] { first, new PointF(last.X + (first.X >= last.X ? 20f : -20f), first.Y), new PointF(last.X + (first.X >= last.X ? 20f : -20f), last.Y), last };
+                if (end.Item1.Vertical && start.Item1.Ground)
+                    return last.Y <= first.Y
+                        ? new[] { first, new PointF(last.X, first.Y), last }
+                        : new[] { first, new PointF(first.X + (last.X >= first.X ? 20f : -20f), first.Y), new PointF(first.X + (last.X >= first.X ? 20f : -20f), last.Y), last };
                 if (start.Item1.Junction && end.Item1.Junction) return OrthogonalPath(first, last);
                 if (start.Item1.Junction) return new[] { first, new PointF(first.X, last.Y), last };
                 if (end.Item1.Junction) return new[] { first, new PointF(last.X, first.Y), last };

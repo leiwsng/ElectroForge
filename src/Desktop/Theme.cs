@@ -823,17 +823,34 @@ namespace ElectroForge.Desktop
         [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
         private static extern int SetWindowTheme(IntPtr hwnd, string subAppName, string subIdList);
 
+        private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<Control, object> ScrollBarHooked =
+            new System.Runtime.CompilerServices.ConditionalWeakTable<Control, object>();
+
+        private static void ApplyDarkScrollBarNow(Control control)
+        {
+            if (control == null || control.IsDisposed || !control.IsHandleCreated) return;
+            try { SetWindowTheme(control.Handle, IsLight ? "Explorer" : "DarkMode_Explorer", null); }
+            catch { }
+        }
+
         public static void ApplyDarkScrollBar(Control control)
         {
             if (control == null) return;
-            Action apply = delegate
+            if (control.IsHandleCreated) ApplyDarkScrollBarNow(control);
+            object marker;
+            if (!ScrollBarHooked.TryGetValue(control, out marker))
             {
-                if (!control.IsHandleCreated) return;
-                try { SetWindowTheme(control.Handle, IsLight ? "Explorer" : "DarkMode_Explorer", null); }
-                catch { }
-            };
-            if (control.IsHandleCreated) apply();
-            control.HandleCreated += delegate { apply(); };
+                ScrollBarHooked.Add(control, new object());
+                control.HandleCreated += delegate { ApplyDarkScrollBarNow(control); };
+            }
+        }
+
+        public static void ApplyDarkScrollBarTree(Control root)
+        {
+            if (root == null) return;
+            ApplyDarkScrollBar(root);
+            foreach (Control child in root.Controls)
+                ApplyDarkScrollBarTree(child);
         }
 
         private static Icon cachedAppIcon;
