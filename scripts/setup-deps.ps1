@@ -40,6 +40,18 @@ function Assert-Sha256([string]$FilePath, [string]$ExpectedHash, [string]$Label)
     Write-Host "[OK] $Label SHA-256 校验通过 ($actual)" -ForegroundColor Green
 }
 
+function Download-VerifiedFile([string]$Url, [string]$OutFile, [string]$UserAgent = 'Wget/1.21.4') {
+    $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+    if ($curl) {
+        & $curl.Source -fsSL --retry 3 --retry-delay 2 -A $UserAgent -o $OutFile $Url
+        if ($LASTEXITCODE -eq 0 -and (Test-Path -LiteralPath $OutFile) -and (Get-Item -LiteralPath $OutFile).Length -gt 0) {
+            return
+        }
+        Remove-Item -Force -LiteralPath $OutFile -ErrorAction SilentlyContinue
+    }
+    Invoke-WebRequest -Uri $Url -OutFile $OutFile -UserAgent $UserAgent -UseBasicParsing
+}
+
 if (-not $SkipNgspice) {
     $existingExe = Join-Path $ngspiceDest 'bin\ngspice_con.exe'
     $existingCopy = Join-Path $ngspiceDest 'docs\COPYING'
@@ -49,7 +61,7 @@ if (-not $SkipNgspice) {
         $archive = if ($LocalNgspiceArchive) { $LocalNgspiceArchive } else { Join-Path $cacheDir 'ngspice-47_64.7z' }
         if (-not (Test-Path -LiteralPath $archive)) {
             Write-Host "[DL] 正在下载官方 ngspice 47 Windows x64..."
-            Invoke-WebRequest -Uri $ngspiceUrl -OutFile $archive -UseBasicParsing
+            Download-VerifiedFile $ngspiceUrl $archive 'Wget/1.21.4'
         }
         Assert-Sha256 $archive $ngspiceSha256 'ngspice-47_64.7z'
 
@@ -84,7 +96,7 @@ if (-not $SkipMuJoCo) {
         $archive = if ($LocalMuJoCoArchive) { $LocalMuJoCoArchive } else { Join-Path $cacheDir 'mujoco-4.1.0-windows-x86_64.zip' }
         if (-not (Test-Path -LiteralPath $archive)) {
             Write-Host "[DL] 正在下载官方 MuJoCo 4.1.0 Windows x64..."
-            Invoke-WebRequest -Uri $mujocoUrl -OutFile $archive -UseBasicParsing
+            Download-VerifiedFile $mujocoUrl $archive 'ElectroForge-Setup/1.0'
         }
         $tmpMj = Join-Path $cacheDir 'mujoco-extract'
         if (Test-Path -LiteralPath $tmpMj) { Remove-Item -Recurse -Force -LiteralPath $tmpMj }
