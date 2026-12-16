@@ -91,6 +91,8 @@ try {
 const cliExe = resolve(process.env.ELECTROFORGE_CLI ?? "outputs/agent-skills-check/tools/ElectroForge.Cli.exe")
 const tmpDir = mkdtempSync(join(tmpdir(), "ef-forge3d-ai-"))
 const seedProj = join(tmpDir, "seed.efproj")
+const photoPng = join(tmpDir, "photo.png")
+writeFileSync(photoPng, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64"))
 await run(cliExe, ["sample", "divider", seedProj], { env: { ...process.env, ELECTROFORGE_NGSPICE: solver }, windowsHide: true })
 
 for (const provider of ["openai", "gemini", "claude"]) {
@@ -98,6 +100,8 @@ for (const provider of ["openai", "gemini", "claude"]) {
   let batId = ""
   let wheelId = ""
   let robotMode = false
+  const checkBlender = provider === "openai" && process.env.ELECTROFORGE_BLENDER &&
+    JSON.parse((await run(cliExe, ["blender-status"])).stdout).available
   const aiServer = createServer(async (req, res) => {
     try {
       let raw = ""
@@ -129,6 +133,17 @@ for (const provider of ["openai", "gemini", "claude"]) {
         { name: "compile_and_check", args: {} },
       ]
       res.setHeader("Content-Type", "application/json")
+      if (checkBlender && !robotMode) {
+        assert.ok(parsed.tools.some(t => t.function.name === "blender_model"))
+        if (step === 0) {
+          const initialUser = parsed.messages.find(m => m.role === "user")
+          assert.match(initialUser.content.find(c => c.type === "image_url").image_url.url, /^data:image\/png;base64,iVBOR/)
+        }
+        for (const shape of ["box", "sphere"]) plan.push({ name: "blender_model", args: {
+          blockId: batId, partsJson: JSON.stringify([{ shape, size: [0.04, 0.02, 0.02], center: [0, 0, 0] }])
+        } })
+        if (step >= 7) assert.match(parsed.messages.at(-1).content.find(c => c.type === "image_url").image_url.url, /^data:image\/png;base64,iVBOR/)
+      }
       if (step < plan.length) {
         const tc = plan[step++]
         if (provider === "openai") {
@@ -158,17 +173,22 @@ for (const provider of ["openai", "gemini", "claude"]) {
   await once(aiServer, "listening")
   try {
     const outProj = join(tmpDir, `ai-${provider}.efproj`)
-    const { stdout: aiOut } = await run(cliExe, [
+    const aiArgs = [
       "ai-build-blocks", seedProj, outProj, provider,
       `http://127.0.0.1:${aiServer.address().port}/mock`, `mock-${provider}-model`,
       "搭建一台带电池和驱动轮的测试机架并接线",
-    ], { env: { ...process.env, ELECTROFORGE_NGSPICE: solver }, encoding: "utf8", timeout: 20000, windowsHide: true })
+    ]
+    if (checkBlender) aiArgs.push("-", photoPng)
+    const { stdout: aiOut } = await run(cliExe, aiArgs, {
+      env: { ...process.env, ELECTROFORGE_NGSPICE: solver }, encoding: "utf8", timeout: checkBlender ? 60000 : 20000, windowsHide: true,
+    })
     const runResult = JSON.parse(aiOut)
     assert.equal(runResult.finished, true)
     assert.equal(runResult.provider, provider)
     assert.equal(runResult.summary.blockCount, 3)
     assert.equal(runResult.summary.wireCount, 1)
     assert.equal(runResult.summary.actuatorCount, 1)
+    if (checkBlender) assert.equal(runResult.draft.instances.find(b => b.id === batId).visualMesh.parts[0].shape, "sphere")
     robotMode = true
     step = 0
     const { stdout: robotOut } = await run(cliExe, [

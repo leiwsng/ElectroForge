@@ -1,0 +1,311 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ElectroForge 使用指南</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f6f8;color:#172e40;font:16px/1.8 "Microsoft YaHei",sans-serif}a{color:#006e68;text-decoration:none}a:hover{text-decoration:underline}button,input{font:inherit}button{cursor:pointer;color:inherit;border:1px solid #c8d3dc;background:white;border-radius:7px;padding:4px 13px}button:hover{background:#ebf6f4}header{background:#10293e;color:white;padding:14px 4vw;display:flex;align-items:center;gap:16px}header a{font:bold 21px system-ui;color:white}header b{color:#61dfc8}header button{margin-left:auto;color:#164359;font-size:14px}
+.wrap{max-width:1280px;margin:auto;display:grid;grid-template-columns:235px minmax(0,1fr);gap:36px;padding:26px}aside{position:sticky;top:12px;max-height:96vh;overflow:auto;padding-right:10px;align-self:start}input[type=search]{width:100%;padding:8px 12px;border-radius:7px;border:1px solid #abbfcb;background:white}nav strong{display:block;margin:15px 9px 4px;color:#506678;font-size:13px}
+nav a{display:block;padding:5px 10px;border-radius:6px;font-size:15px;color:#264155}nav a:hover,nav a[aria-current]{color:#00655d;background:#d7eee9;font-weight:700;text-decoration:none}nav i{font:12px monospace;margin-right:12px;color:#506879}
+main{min-width:0}article{background:white;border:1px solid #dce3ea;border-radius:14px;padding:clamp(18px,4vw,44px);margin-bottom:28px;scroll-margin-top:18px}h1,h2{line-height:1.35;letter-spacing:-.03em;margin:6px 0 12px}h1{font-size:34px}h2{font-size:28px}small{color:#006e68;font-weight:bold}p{margin:8px 0 18px;color:#455d70}.path{display:flex;gap:9px;flex-wrap:wrap;margin:10px 0 22px}.path a{padding:5px 12px;background:#e9f4f2;border-radius:6px;font-weight:bold;font-size:14px}.path a:hover{background:#ceebe5}
+label{cursor:pointer;display:flex;gap:14px;padding:16px 0;border-top:1px solid #e4ebf0}label b{display:block;color:#173a51;font-size:17px}label span{color:#344c60}input[type=checkbox]{accent-color:#007e70;width:19px;height:19px;flex:none;margin:6px 0}input:checked+span b{color:#00746a}section{padding:14px 18px;margin:12px 0;border-radius:6px;background:#e9f6ef;color:#195d48}section.warn{background:#fff4dc;color:#764716}section b{margin-right:15px}
+footer,.progress{display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:14px;margin:20px 0 0;flex-wrap:wrap}.progress{margin-bottom:10px;color:#536c7c}.progress button{padding:1px 9px}progress{accent-color:#008578;flex:1;max-width:220px;height:9px}pre{background:#112e43;color:#e6f7fc;white-space:pre-wrap;overflow-wrap:anywhere;padding:18px;border-radius:8px;font-size:14px}svg{width:100%;height:auto;display:block;margin:18px 0;background:#f2f7fa;border-radius:10px}#matches a{display:block;padding:13px 16px;border-bottom:1px solid #d6dfe4;background:white}#matches a span{display:block;color:#466075;font-size:14px}
+@media(max-width:780px){.wrap{display:block;padding:12px}aside{position:static;max-height:none;padding:0 0 12px}nav{display:flex;overflow:auto;white-space:nowrap;padding-top:6px}nav strong,nav i,header span{display:none}header{padding:12px}h1,h2{font-size:24px}article{padding:19px}}
+@media print{header,aside,footer,.progress,.path,#matches,button,input{display:none!important}.wrap{display:block;padding:0}article,article[hidden]{display:block!important;border:0;break-before:page;margin:0;padding:0}article:first-of-type{break-before:auto}body{font-size:11pt;background:white}section,label,pre{break-inside:avoid}pre{color:black}}
+</style>
+<header><a href="#start">Electro<b>Forge</b></a><span>使用指南　/　离线版</span><button onclick="print()">打印全册</button></header>
+<div class="wrap"><aside><input type="search" id="query" aria-label="搜索整本指南" placeholder="搜索步骤、故障或快捷键"><nav><strong>入门</strong><a href="#start"><i>01</i>开始使用</a>
+<a href="#setup"><i>02</i>环境与文件</a>
+<strong>电路仿真 · 2D</strong><a href="#circuit"><i>03</i>2D 画电路</a>
+<a href="#erc"><i>04</i>电气检查</a>
+<a href="#analysis"><i>05</i>选择仿真类型</a>
+<a href="#scope"><i>06</i>测量与波形</a>
+<a href="#meters"><i>06b</i>实时仪器与独立窗口</a>
+<a href="#lab"><i>07</i>实验与电气诊断</a>
+<strong>机电装配 · 3D</strong><a href="#build"><i>08</i>3D 搭建与改装</a>
+<a href="#wire"><i>09</i>关节、接线与体检</a>
+<a href="#drive"><i>10</i>造场与驾驶</a>
+<a href="#photo"><i>11</i>照片与 Blender</a>
+<a href="#diagnose"><i>12</i>机电 CSV 诊断</a>
+<strong>工具与交付</strong><a href="#agent"><i>13</i>AI、CLI 与 MCP</a>
+<a href="#deliver"><i>14</i>保存与交付</a>
+<a href="#help"><i>15</i>排错与快捷键</a></nav></aside>
+<main><div id="matches" aria-live="polite"></div>
+<article id="start">
+<small>启动台 · Ctrl+Shift+H</small><h1>第一次打开，先跑通一个例子</h1><p>保留完整程序文件夹，双击 ElectroForge.exe。先选一种目标，跑完默认值再修改。打开已有工程用 Ctrl+O。</p>
+<b>只做 2D 仿真 · 从画图到交付</b>
+<div class="path"><a href="#circuit">01 搭建接线</a><a href="#erc">02 电气检查</a><a href="#analysis">03 仿真求解</a><a href="#scope">04 测量分析</a><a href="#meters">实时仪器与独立窗口</a><a href="#deliver">05 保存交付</a></div>
+<b>搭建 3D 机器 · 从实物到试跑</b>
+<div class="path"><a href="#build">拼装改装</a><a href="#photo">照片建模</a><a href="#wire">关节与接线</a><a href="#drive">造场试跑</a><a href="#diagnose">故障诊断</a></div>
+
+<div class="progress"><span></span><progress aria-label="本节进度"></progress><button>重置本节</button></div>
+<label><input type="checkbox"><span><b>看懂电路</b>选「5 V 电阻分压」，按 F5。找到 v(out)，核对 2.5 V。再去「测量与波形」学会放探针。</span></label>
+<label><input type="checkbox"><span><b>让机器动起来</b>选「3D 小车改装」，按 F5 试跑。检查电源，轻按 W，看车是否向前。先导出 CSV，再按 Esc 返回搭建。</span></label>
+<label><input type="checkbox"><span><b>自己做一台机器</b>选「空白机电沙盒」。先放结构件，再加驱动、电源与控制件。接线后做装配体检，在平地低速试跑。</span></label>
+<label><input type="checkbox"><span><b>从实物出发</b>先将照片复制到本地工程资料夹。进入 3D，选「照片匹配装配…」。先确认零件，再决定是否让 Blender 修改外观。</span></label>
+<label><input type="checkbox"><span><b>交接给别人</b>按 Ctrl+S 保存 .efproj，重新打开验证。按用途附上原理图、物料清单、测量结果和原始资料。</span></label>
+
+<section><b>完成检查</b>只做电路就沿 2D 五步走到底，无需打开 3D、配置模型服务或安装 Blender 和 MuJoCo。</section><section class="warn"><b>请留意</b>Ctrl+1 打开电路，Ctrl+2 打开机电。进入 3D 时软件可能根据电路生成积木或同步参数。要从 3D 更新原理图，请先保存再同步。</section>
+<footer><a href="#start">返回首页</a><a href="#setup">下一步　环境与文件 →</a></footer></article>
+<article id="setup">
+<small>工程菜单 → 打开工程… / 保存</small><h2>准备运行环境，先留一份原件</h2><p>桌面基础功能可离线使用。根据任务准备对应的运行库，先用自带示例确认环境。</p>
+
+
+<div class="progress"><span></span><progress aria-label="本节进度"></progress><button>重置本节</button></div>
+<label><input type="checkbox"><span><b>程序</b>在 Windows x64 上保留 EXE、DLL、solver、examples 和 docs 的目录结构。项目测试环境为 .NET Framework 4.8.1。不要只把 EXE 拖到桌面，可创建快捷方式。</span></label>
+<label><input type="checkbox"><span><b>电路</b>运行分压示例检查 ngspice。找不到求解器时检查 solver 下的 bin、share 和模型文件是否完整。</span></label>
+<label><input type="checkbox"><span><b>机械</b>试跑与预测需要 MuJoCo 4.1.0 Windows x64。将 mujoco.dll 放在程序旁，或将 ELECTROFORGE_MUJOCO 指向 DLL 后重新启动。缺少时仍可搭建。</span></label>
+<label><input type="checkbox"><span><b>可选服务</b>Blender 只用于外观建模。调用在线模型需要配置服务，可能产生费用。用本地示例、手工建模或 CLI 时无需内置模型密钥。</span></label>
+<label><input type="checkbox"><span><b>工程副本</b>开始改装前保存并在资源管理器复制 .efproj，例如 小车-平地.efproj 和 小车-爬坡.efproj。用 Ctrl+O 打开副本再操作。</span></label>
+
+<section><b>完成检查</b>能够保存、关闭并重新打开工程，目录中能找到 .efproj。</section><section class="warn"><b>请留意</b>覆盖保存保留上一版 .efproj.bak。用工程菜单「恢复上次保存的版本…」，选择原件或备份并另存。备份不能找回从未保存的操作。</section>
+<footer><a href="#start">返回首页</a><a href="#circuit">下一步　2D 画电路 →</a></footer></article>
+<article id="circuit">
+<small>启动台 → 新建 2D 电路工程</small><h2>从空白画布搭出 5 V 分压器</h2><p>目标是把 5 V 分成两半。只需要一个直流电压源、两个电阻和一个 GND。</p>
+
+<svg viewBox="0 0 620 235" role="img" aria-label="5 V 电源接两个串联的 1 千欧电阻，中点 2.5 V，电源负端接地"><g fill="none" stroke="#27435c" stroke-width="3"><path d="M110 88V26H315V49M315 89V144M315 184V202H110V144M110 202v8m-17 0h34m-28 7h22m-15 7h8"/><circle cx="110" cy="116" r="28"/><path d="M102 104h16m-8 -8v16m-8 17h16"/><rect x="304" y="49" width="22" height="40"/><rect x="304" y="144" width="22" height="40"/><path stroke="#007968" d="M315 116H440"/></g><circle cx="315" cy="116" r="5" fill="#007968"/><g font-size="18" fill="#193750"><text x="26" y="122">5 V</text><text x="345" y="76">R1　1 kΩ</text><text x="345" y="170">R2　1 kΩ</text><text x="452" y="122" fill="#007968">输出　2.5 V</text><text x="151" y="226">GND　0 V</text></g></svg>
+<div class="progress"><span></span><progress aria-label="本节进度"></progress><button>重置本节</button></div>
+<label><input type="checkbox"><span><b>放置</b>Ctrl+F 搜索「直流电压源」，拖入画布。同样放置两个电阻和 GND。也可双击库条目再单击画布。Esc 结束连续放置。</span></label>
+<label><input type="checkbox"><span><b>设值</b>双击电压源设为 5 V。双击 R1、R2，分别输入 1000 Ω。电源正端放在上方，负端与地靠近。</span></label>
+<label><input type="checkbox"><span><b>接成闭环</b>依次点两个端子完成一根线。连电源正端到 R1，R1 另一端到 R2，R2 剩余端回到电源负端。把 GND 接到回线。两电阻的共用节点就是输出。</span></label>
+<label><input type="checkbox"><span><b>检查连接</b>从端子拖到回线中段可建分支。仅让两条线交叉不足以确认相连，检查接点与网络高亮。右键端子可断开，右键导线可删除。</span></label>
+<label><input type="checkbox"><span><b>运行</b>在「仿真设置」选工作点，按 F5。Ctrl+单击中点端子测对地电压。自建电路的节点名可能与示例 out 不同。</span></label>
+<label><input type="checkbox"><span><b>做一次改动</b>将接地侧 R2 改成 2000 Ω，重新运行。输出应从 2.5 V 上升到约 3.33 V，电流从 2.5 mA 降到约 1.67 mA。</span></label>
+
+<section><b>完成检查</b>按 5 × R2 ÷ (R1 + R2) 核对中点电压。结果与公式一致后 Ctrl+S 保存。</section><section class="warn"><b>请留意</b>出现悬空或缺少直流参考通路时，从电源正端沿回路检查到负端。独立放在旁边的 GND 不起作用。多个 GND 共用节点 0。</section>
+<footer><a href="#start">返回首页</a><a href="#erc">下一步　电气检查 →</a></footer></article>
+<article id="erc">
+<small>2D → 搭建接线 → 电气检查</small><h2>排查未接端、浮空网与短接</h2><p>手绘、导入网表、复制模块后都做一次检查。先处理错误，再逐项判断警告。</p>
+
+
+<div class="progress"><span></span><progress aria-label="本节进度"></progress><button>重置本节</button></div>
+<label><input type="checkbox"><span><b>找元件</b>Ctrl+W 打开选择器，或 Ctrl+F 搜索型号。优先使用内置仿真元件。KiCad 符号只有图形时需要映射仿真模型，核对引脚顺序。</span></label>
+<label><input type="checkbox"><span><b>整理图纸</b>中键拖动平移，滚轮缩放。空白处框选，Shift+点击增减选区，Ctrl+D 复制，Delete 删除，Ctrl+Z 撤销。右键导线调整路径点。移动后复核端子。</span></label>
+<label><input type="checkbox"><span><b>定位问题</b>点「电气检查」。双击带网络的检查结果跳回高亮位置，Esc 清除高亮。先查未接端，再核对地线和节点。</span></label>
+<label><input type="checkbox"><span><b>缺地或浮空</b>确认 GND 实际接进回路。直流工作点下电容相当于开路，检查隔离节点是否有符合电路意图的直流参考通路。</span></label>
+<label><input type="checkbox"><span><b>短接或理想源闭环</b>检查元件两端是否误接同一网络，排除绕过负载的导线，检查电源是否互相矛盾。修改求解步长不能修复接线问题。</span></label>
+<label><input type="checkbox"><span><b>复查</b>每修好一组错误重新检查。处理完阻断错误再点「仿真求解」。仍须对照预期电压和电流。</span></label>
+
+<section><b>完成检查</b>每只元件的端子都有明确用途，参考地接入回路，没有未解释的短接。</section><section class="warn"><b>请留意</b>模块端口与总线逐位连接会影响其他回路。核对端口映射，不能仅凭图上距离判断。</section>
+<footer><a href="#start">返回首页</a><a href="#analysis">下一步　选择仿真类型 →</a></footer></article>
+<article id="analysis">
+<small>2D → 设置 / Ctrl+K 搜索「仿真设置」</small><h2>按问题选择分析与参数</h2><p>从工作点开始，记录当前参数后再改变输入。选好模式按 F5，直接做瞬态可按 Shift+F5。</p>
+
+
+<div class="progress"><span></span><progress aria-label="本节进度"></progress><button>重置本节</button></div>
+<label><input type="checkbox"><span><b>稳态是多少？</b>工作点 OP。分压器测输出与电源电流。查看支路功率用「直流功率报告」，负吸收功率表示该支路向外供电。</span></label>
+<label><input type="checkbox"><span><b>多久稳定？</b>瞬态 TRAN。1 kΩ 与 1 µF 的时间常数为 1 ms，可先取总时长 5 ms、采样间隔 0.01 ms。10 µs 等于 0.01 ms。减小间隔复算，比较关键读数。</span></label>
+<label><input type="checkbox"><span><b>输入升高会怎样？</b>直流扫描 DC。分压示例选 V1，从 0 V 到 5 V，步长 0.5 V。两只等值电阻时输出约为输入的一半。横轴是输入电压。</span></label>
+<label><input type="checkbox"><span><b>哪些频率能通过？</b>交流扫频 AC。选激励源和频率范围。跨度大时按十倍频程取样，查看输出幅度和相位。起始频率应大于零。</span></label>
+<label><input type="checkbox"><span><b>改器件会怎样？</b>用「元件参数扫描」选 R2，从 1 kΩ 扫至 2 kΩ，观察 v(out)。温度扫描适合比较温敏元件。看电阻容差分布用「蒙特卡洛容差分析」并记下种子。</span></label>
+<label><input type="checkbox"><span><b>反复调参</b>打开实时仿真后暂停输入，等结果更新。复杂电路可关闭实时，集中修改后手动 F5。改过元件、扫描范围或分析方式后，以新一轮结果为准。</span></label>
+
+<section><b>完成检查</b>能说出横轴和单位，再读曲线。工作点只有一组稳态结果。</section><section class="warn"><b>请留意</b>想扫电阻值请用元件参数扫描，直流扫描用于改变源。测数字波形可用逻辑分析仪，将瞬态节点电压按阈值转换为高低电平。</section>
+<footer><a href="#start">返回首页</a><a href="#scope">下一步　测量与波形 →</a></footer></article>
+<article id="scope">
+<small>2D → 仿真设置 → F5</small><h2>选对分析方式，读懂一次测量</h2><p>稳态值用工作点，随时间变化用瞬态，改变直流源看输出用直流扫描，按频率观察增益和相位用交流扫频。</p>
+
+
+<div class="progress"><span></span><progress aria-label="本节进度"></progress><button>重置本节</button></div>
+<label><input type="checkbox"><span><b>测电压与电流</b>打开「5 V 电阻分压」。右键 out 连接万用表电压端，测量工作点得到 2.5 V。右键 R1 测支路电流，幅值约 2.5 mA。负号先查参考方向。</span></label>
+<label><input type="checkbox"><span><b>测两点压差</b>按住 Ctrl+Shift，依次点正端与参考端。交换点选顺序，符号应反转。对地电压与跨元件压差可能不同。</span></label>
+<label><input type="checkbox"><span><b>看充电过程</b>打开「RC 电容充电」。右键 vin 接示波器 A，out 接 B。选择运行瞬态，设时间范围覆盖 1 ms；两路都以节点 0 为参考。</span></label>
+<label><input type="checkbox"><span><b>读取游标</b>把时间游标移到 1 ms。A 约 5 V，B 约 3.16 V。若波形挤在边缘，分开调整各通道量程。</span></label>
+<label><input type="checkbox"><span><b>看截止频率</b>同一 RC 示例切换交流扫频，选 V1，范围可设 10 Hz 至 10 kHz。查看 v(out) 的幅相曲线。159 Hz 附近应接近 −3 dBV 和 −45°。</span></label>
+<label><input type="checkbox"><span><b>留存</b>导出 CSV，保留本次信号和采样。记录分析类型、参考点和单位。再改一个量重算，用相同时间或频率比较。</span></label>
+<label><input type="checkbox"><span><b>判断是否可用</b>查看求解器名称、用时和求解提示。打开「模型与求解说明」核对警告。工作点表中 0.0025 A 与工程读数 2.5 mA 是同一个值。更换参考端前先记下方向。</span></label>
+
+<section><b>完成检查</b>能解释每个读数测的是哪两个点、对应哪个时间或频率。</section><section class="warn"><b>请留意</b>只有一个数值时检查分析类型。工作点没有时间轴。交流扫频使用 1 V、0° 小信号激励，不能把幅值直接当成时域峰值。</section>
+<footer><a href="#start">返回首页</a><a href="#meters">下一步　实时仪器与独立窗口 →</a></footer></article>
+<article id="meters">
+<small>2D → 虚拟仪器 → 实时联动</small>
+<h2>边改电路，边看多台仪器</h2>
+<p>以 5 V 分压为例，先用探针核对理想值，再接表观察内阻造成的差异。想保留整张图纸就关掉仪器面板，打开「就地读数」。想对比两组波形，打开第一台示波器，在窗口底部点「并排对比」选择第二台。</p>
+<svg viewBox="0 0 660 254" role="img" aria-label="电流表串接在电源正端与上方电阻之间，电压表并接下方电阻两端，示波器测分压节点与地之间的电压">
+<g stroke="#234358" stroke-width="2.5" fill="none"><path d="M64 100V40H124M176 40H282V65M282 103V157M282 195V219H64V152M64 219V232M51 232H77M55 238H73M60 244H68"/><circle cx="64" cy="126" r="26"/><path d="M56 115H72M64 107V123M56 138H72"/><circle cx="150" cy="40" r="26"/><rect x="272" y="65" width="20" height="38"/><rect x="272" y="157" width="20" height="38"/><path d="M282 128H453V150M453 202V219H282" stroke="#00796b"/><circle cx="453" cy="176" r="26" stroke="#00796b"/><path d="M453 128H556V93M556 219V179H592V93" stroke="#3c61a2"/><rect x="517" y="26" width="120" height="67" rx="8" stroke="#3c61a2"/></g>
+<g font-size="17" fill="#193750"><text x="13" y="131">5 V</text><text x="144" y="46">A</text><text x="96" y="32">I+</text><text x="184" y="32">I−</text><text x="113" y="92">2.50 mA</text><text x="304" y="90">R1  1 kΩ</text><text x="304" y="183">R2  1 kΩ</text><text x="447" y="182">V</text><text x="416" y="149">V+</text><text x="416" y="213">V−</text><text x="485" y="169">≈ 2.50 V</text><text x="548" y="53">示波器</text><text x="541" y="82">A+　A−</text><text x="103" y="242">GND</text></g><circle cx="282" cy="128" r="5" fill="#00796b"/><circle cx="453" cy="128" r="4" fill="#00796b"/></svg>
+<div class="progress"><span></span><progress aria-label="本节进度"></progress><button>重置本节</button></div>
+<label><input type="checkbox"><span><b>先用主窗口 F5 看基准</b>Ctrl+Shift+H 打开「5 V 电阻分压」。选择工作点，按 F5。独立窗口「仿真结果」显示 v(out) = 2.5 V，i(r1) = 0.0025 A。电源电流为负表示参考方向相反。拖动标题栏移到第二屏，或点回主窗口继续编辑。</span></label>
+<label><input type="checkbox"><span><b>分清三个入口</b>主窗口与结果窗口的 F5 都按主分析设置重算，Shift+F5 做瞬态。仪器窗口中的 F5 按那台仪器所需的模式测量。只想再看上次结果，点「仿真结果」或「测量分析」，不用重新求解。结果窗口的三个标签可切换元件参数、仿真结果、测量与诊断。</span></label>
+<label><input type="checkbox"><span><b>先选用途，再选仪器</b>左侧展开「虚拟仪器」。看稳态和功率选「表计与功率」，看随时间或频率变化的信号选「波形与时序」，需要产生激励选「信号源」。选中具体条目后左下角显示用途和放置入口。选回分类，预览收起。KiCad 符号还可预览引脚、收藏与映射模型。</span></label>
+<label><input type="checkbox"><span><b>找到已放置的表计</b>打开「已放置」，按编号和接线状态定位，双击名称打开独立窗口。「切换仪器」收起上一台的窗口，保留仪器和接线。「并排对比」让当前仪器和另一台同时显示。电表中央显示读数，点「接线说明」查看内阻与方向。</span></label>
+<label><input type="checkbox"><span><b>电压表并联</b>从左侧「虚拟仪器」拖入电压表。V+ 接 R1 和 R2 的中点，V− 接负端回线。双击表身，选直流工作点，按 F5。单独接表约为 2.499875 V，10 MΩ 内阻与 R2 并联会使电压略降。</span></label>
+<label><input type="checkbox"><span><b>电流表串联</b>删除电源正端到 R1 的原导线。放置电流表，电源正端接 I+，I− 接 R1 上端。不要留一根绕过表计的线。电流表会引入 100 mΩ 采样电阻。读数约 2.50 mA，若为负先核对方向。</span></label>
+<label><input type="checkbox"><span><b>打开实时联动，做一次可复现的改动</b>打开工具栏「实时」和「就地读数」。仪器底部的「实时联动」与「实时」是同一个开关。把 R2 从 1000 Ω 改到 2000 Ω 并确认。停止编辑约 350 ms 后开始重算，等求解完成，电压应升至约 3.33 V，电流应降至约 1.67 mA。自动更新不会弹出总结果窗口。</span></label>
+<label><input type="checkbox"><span><b>示波器同时看输入与输出</b>放入示波器。A+ 接输入、B+ 接输出，A− 与 B− 接参考地。双击打开面板，按 F5。先用自动量程和全程时基。两路都为自动量程时共用电压刻度，手动设置后按左右刻度分别读数。纯直流出现水平线符合预期。想直接看周期波形，可用 Ctrl+O 打开 examples/rectifier-scope.efproj，双击示波器，按 F5。A 为正弦输入，B 为半波整流输出。切换「RC 电容充电」示例前保存工程，在新示例重新接线观察充电曲线。</span></label>
+<label><input type="checkbox"><span><b>读数要带时间</b>把 A、B 游标都放到 1 ms 再比较两通道。RC 示例应读到约 5 V 和 3.16 V。仪器卡片上的 A、B 显示各自的游标读数。在独立面板看 @ 后面的仿真时刻，打开「通道统计」查看峰值、峰峰值、有效值和频率。交流表 RMS 表示有效值，与某一时刻的电压不同。频率显示「周期不足」时增加瞬态时长。</span></label>
+<label><input type="checkbox"><span><b>冻结、继续与关闭</b>暂停后可检查当前结果。若再改电路，旧仪表读数清空，冻结波形不可导出。点「继续」恢复实时联动，或手动 F5。停止会关闭实时。点窗口 × 仅收起面板，要去掉表内阻还需移除仪器并恢复原接线。</span></label>
+<section><b>完成检查</b>关闭所有仪表窗口后，再把 R2 改回 1000 Ω。画布上的两块表应回到约 2.50 V、2.50 mA。需要明细时双击表身。</section>
+<section class="warn"><b>没有示数时</b>先检查两个开关、仪表接线和模式，再看求解提示。横线代表还没有有效结果，不能当作零。实时联动会根据改动重新求解有限时段内的模型，不会持续采集外部硬件信号。</section>
+<footer><a href="#scope">测量与波形</a><a href="#deliver">下一步　保存与交付 →</a></footer></article>
+<article id="lab">
+<small>启动台 → 电路实验 10 例 / 实测 CSV 故障诊断</small><h2>按理论值验算，再排查实测偏差</h2><p>课程实验用于核对公式，故障诊断用于比较实测与模型。先把两类数据分开保存。</p>
+
+
+<div class="progress"><span></span><progress aria-label="本节进度"></progress><button>重置本节</button></div>
+<label><input type="checkbox"><span><b>选实验</b>从电路实验入口选择 KCL、KVL、RC 或三相案例，记录给定元件值和待测量。先算理论值，再运行对应分析。</span></label>
+<label><input type="checkbox"><span><b>检查误差</b>把单位统一到 V、A、s。核对测量方向、参考地和采样点。保存原理图 PNG、波形 CSV 与 Markdown 实验报告。</span></label>
+<label><input type="checkbox"><span><b>打开诊断示例</b>回到启动台选「实测 CSV 故障诊断」。在测量与诊断区运行诊断。如关联丢失，选「导入 CSV」重新指定 examples 里的 monitor.csv。</span></label>
+<label><input type="checkbox"><span><b>读候选</b>分压示例基准为 2.5 V，合成读数为 1.01 V，容差 0.02 V。R1 增大到四倍、R2 减小到四分之一都可能导致相似输出。</span></label>
+<label><input type="checkbox"><span><b>缩小范围</b>增加输入电流等独立观测，或在副本中分别修改 R1、R2 再测。并列候选不能直接当成故障结论。</span></label>
+
+<section><b>完成检查</b>报告中能分清理论值、仿真值、实测值和候选原因。</section><section class="warn"><b>请留意</b>想查小车母线电压、车速或扭矩时，进入 3D 的「CSV 故障诊断…」，使用机电信号表。</section>
+<footer><a href="#start">返回首页</a><a href="#deliver">下一步　保存与交付 →</a></footer></article>
+<article id="build">
+<small>Ctrl+2 → 预制机构 / 启动台 → 空白机电沙盒</small><h2>搭好结构，再给各部件分工</h2><p>第一次建议先拆看「3D 小车改装」。从空白搭建时按底架、传动、供电、控制的顺序放置。</p>
+
+
+<div class="progress"><span></span><progress aria-label="本节进度"></progress><button>重置本节</button></div>
+<label><input type="checkbox"><span><b>定位</b>按 H 聚焦整机。用俯视检查左右对称，侧视检查轮子离地高度，仰视检查底盘。先放一根结构梁作为基准。</span></label>
+<label><input type="checkbox"><span><b>放置</b>从底部选零件，指向已有表面，观察预览再单击。R 水平旋转，F 俯仰，M 镜像，Q/E 调偏移。Esc 放下工具。自由网格允许独立结构，试跑前检查它们是否真的相连。</span></label>
+<label><input type="checkbox"><span><b>调整</b>Ctrl+单击多选。G 移动，Ctrl+D 复制选区与内部接线。预览时方向键平移、Q/E 调高度、Enter 落位、Esc 放弃。复制后重新检查跨选区连接。</span></label>
+<label><input type="checkbox"><span><b>设参数</b>选中零件，在属性区核对材料、质量和可用参数，点击「应用参数」。检查单位，500 g 应填 0.5 kg。一次只改一项。</span></label>
+<label><input type="checkbox"><span><b>复用</b>选好子装配，打开「更多 → 将选区另存为可复用组件…」。在目标工程用「从其他工程导入组件…」，查看兼容性提示后再接外部端子。</span></label>
+
+<section><b>完成检查</b>从不同视角能看清支撑点、驱动方向和安装位置。保存一个尚未通电的结构版本。</section><section class="warn"><b>请留意</b>想载入其他预制机构前先保存。替换装配会更换零件，追加组件应使用导入组件入口。</section>
+<footer><a href="#start">返回首页</a><a href="#wire">下一步　关节、接线与体检 →</a></footer></article>
+<article id="wire">
+<small>3D → 约束与手动接线 → 仿真前检查</small><h2>把能看见的结构变成能运行的装配</h2><p>机械约束决定能怎样动，导线决定能否供电。两项都要检查。机械关节编辑器、装配体检、基准模板、恢复默认外观和整机 OBJ 导出属于扩展功能，仅在提供对应入口的版本中可用。</p>
+
+
+<div class="progress"><span></span><progress aria-label="本节进度"></progress><button>重置本节</button></div>
+<label><input type="checkbox"><span><b>选连接件</b>Ctrl+单击两个零件。先用「自动识别约束」查看已有连接，没有需要的约束再创建。转轴用转动副，滑轨用移动副。</span></label>
+<label><input type="checkbox"><span><b>设关节</b>检查局部轴，例如 0,1,0 表示局部 Y 方向。按需要启用限位。转动限位以 rad 输入，±90° 约为 ±1.5708；移动 20 mm 填 0.02 m。创建后修改要点「保存修改」。</span></label>
+<label><input type="checkbox"><span><b>接线</b>W 进入手动接线。按端子标记从电源正端经过开关接驱动正端，再把回路接回负端。也可在属性区选端子后点「连接端子」。智能接线完成后逐根核对极性。</span></label>
+<label><input type="checkbox"><span><b>做体检</b>点「重新体检」，双击问题或选中后点「定位选中项」。先处理供电冲突和悬空，再检查重复约束、失稳和轴向。改完重新体检。</span></label>
+<label><input type="checkbox"><span><b>核对电路</b>保存原工程后点「同步原理图 & 测电流」。等状态栏报告结果，Ctrl+1 查看同步电路。检查电源、开关、负载和回路，Ctrl+2 回到装配。</span></label>
+
+<section><b>完成检查</b>确认状态栏同时报告同步和求解成功。已同步但求解失败时，电流仍未得到验证。</section><section class="warn"><b>请留意</b>同步会更新工程电路。已有独立 2D 设计时先留副本。3D 试跑与 2D 求解的输入条件不同，比较时统一电源、开关和负载。</section>
+<footer><a href="#start">返回首页</a><a href="#drive">下一步　造场与驾驶 →</a></footer></article>
+<article id="drive">
+<small>3D → 自由造场 → 应用并驾驶</small><h2>用两次试跑比较改装效果</h2><p>先在平地跑通。保持油门、初始位置、时间和电源一致，再改变坡度或载荷。</p>
+
+
+<div class="progress"><span></span><progress aria-label="本节进度"></progress><button>重置本节</button></div>
+<label><input type="checkbox"><span><b>准备基准</b>打开「3D 小车改装」或预制机构。控制器里核对油门轴、转向轴和是否反向。自定义键位优先于下列默认操作。</span></label>
+<label><input type="checkbox"><span><b>预览</b>自由造场中先点「预测轨迹 · 2 秒」，再放挡墙并重算。实线是本次，虚线是上次。轨迹只表示主刚体参考点，车身边缘可能提前接触。</span></label>
+<label><input type="checkbox"><span><b>修改场地</b>拖动障碍，默认吸附到 10 mm 网格。R 旋转 15°，Ctrl+D 复制，右键拖动平移，滚轮缩放。正坡沿 +X 上升。取消会丢弃本次场地草稿。</span></label>
+<label><input type="checkbox"><span><b>试跑</b>应用并驾驶或按 F5。空格切换电源，W/S 调油门，A/D 调转向，X 归零，P 暂停。先小幅加油，观察方向、母线电压与电流。</span></label>
+<label><input type="checkbox"><span><b>记录</b>先导出 CSV，再按 R 重置或 Esc 返回搭建。记录载荷、坡度、速度和异常，改变一个条件后查看前后指标。慢放改变显示速度。</span></label>
+<label><input type="checkbox"><span><b>验证</b>用启动台基准模板测试爬坡、丝杆升降或机械臂。看侧栏达标项，检查方向、行程和支撑条件。异常时返回定位，修正后按同一工况复跑。</span></label>
+
+<section><b>完成检查</b>有两份能在相同时间点对比的记录，能说出改变的参数和观察到的差异。</section><section class="warn"><b>请留意</b>车不动先看暂停、电源、油门和接线，再看执行器绑定、关节和碰撞。出现供电冲突时先修正拓扑。</section>
+<footer><a href="#start">返回首页</a><a href="#diagnose">下一步　机电 CSV 诊断 →</a></footer></article>
+<article id="photo">
+<small>3D → 照片匹配装配…</small><h2>从实物照片生成可编辑装配</h2><p>准备清晰的侧视或斜视照片及一个已知尺寸。导入会更换装配，先保存；含隐私、机密的照片请先裁剪脱敏。</p>
+
+
+<div class="progress"><span></span><progress aria-label="本节进度"></progress><button>重置本节</button></div>
+<label><input type="checkbox"><span><b>选择识别方式</b>没配置模型时可手填可见零件，用逗号分隔，如「电池，开关，电机，车轮，车轮」。已配置外部多模态服务时，选图可能直接发送照片用于识别。先确认服务与授权。</span></label>
+<label><input type="checkbox"><span><b>人工核对</b>逐项核对名称、数量和未知项。匹配错误选「否」取消，修正后重来。确认后检查装配位置、自动接线、约束和极性。</span></label>
+<label><input type="checkbox"><span><b>启用外观建模</b>「更多 → 设置 Blender 路径…」选择可信的 blender.exe，免安装版可直接选择。环境变量 ELECTROFORGE_BLENDER 优先于手动配置。只做标准件装配可略过。</span></label>
+<label><input type="checkbox"><span><b>生成草稿</b>在 3D AI 需求输入「根据照片用 Blender 调整电池外壳，长 60 mm、宽 30 mm、高 20 mm，保留现有接线，检查渲染图后修正」。点击「AI 生成草稿」，核对发送照片的提示。</span></label>
+<label><input type="checkbox"><span><b>决定是否应用</b>对比轮廓、尺寸和连接方向。错误就放弃并补充依据。点击「应用草稿」后保存。选中零件可「恢复默认外观」。换模板或重开工程后，核对照片是否仍有关联。</span></label>
+<label><input type="checkbox"><span><b>回到工程验证</b>外观网格随工程保存。碰撞体、质量和电气参数仍取自工程零件。按实测尺寸校核参数，重新体检和试跑。</span></label>
+
+<section><b>完成检查</b>模型在三维工作区可见，原有零件仍可选择和接线。需要给他人查看外观时用「更多 → 导出当前装配外观 OBJ…」。</section><section class="warn"><b>请留意</b>单张照片无法确定遮挡关系和真实尺度。内置建模需要能看图和调用工具的模型。没有此服务可走 CLI / MCP 路线。</section>
+<footer><a href="#start">返回首页</a><a href="#wire">下一步　关节、接线与体检 →</a></footer></article>
+<article id="diagnose">
+<small>3D → CSV 故障诊断…</small><h2>把实测值与试跑结果对齐</h2><p>使用同一装配、工况和时间起点。先统一单位，再解释偏差。</p>
+
+
+<div class="progress"><span></span><progress aria-label="本节进度"></progress><button>重置本节</button></div>
+<label><input type="checkbox"><span><b>准备文件</b>可使用软件导出的标准遥测 CSV，或下面的五列信号表。首行列名保持原样，使用英文逗号和小数点。示例仅说明格式。</span></label>
+<label><input type="checkbox"><span><b>选择信号</b>vbus_v 是母线电压，current_a 是总电流，speed_m_s 是速度，wheel_rad_s 是轮速。把毫秒换成秒，毫安换成安培。容差按仪器精度填写。</span></label>
+<label><input type="checkbox"><span><b>导入</b>载入对应装配，点「CSV 故障诊断…」，选文件，按提示保存报告。检查对比时刻是否落在试跑范围内。</span></label>
+<label><input type="checkbox"><span><b>复核</b>先排查电源与采样时间，再查电机方向、负载和摩擦。一次只调整一个原因，保留原始 CSV 和复跑报告。</span></label>
+<pre>signal,time_s,value,unit,tolerance
+vbus_v,0.50,11.10,V,0.10
+current_a,0.50,1.20,A,0.05</pre>
+<section><b>完成检查</b>每条异常都能追溯到信号、时刻、单位与容差。</section><section class="warn"><b>请留意</b>实测值超出仿真时间范围时，边界取样可能掩盖差异。先截取共同时间段。</section>
+<footer><a href="#start">返回首页</a><a href="#deliver">下一步　保存与交付 →</a></footer></article>
+<article id="agent">
+<small>Ctrl+J / 3D AI 副驾 / tools 目录</small><h2>选用本地工具或外部助手</h2><p>只需常规仿真时直接 F5。助手适合重复任务、探索参数或生成草稿，最终以工程和求解结果为准。</p>
+
+
+<div class="progress"><span></span><progress aria-label="本节进度"></progress><button>重置本节</button></div>
+<label><input type="checkbox"><span><b>2D 助手</b>Ctrl+J 打开工程助手。先用离线「检查与仿真」。使用模型时说明目标、可改范围和验收值，例如「只改 R2，使 5 V 等值分压输出接近 3 V，返回修改前后工作点」。</span></label>
+<label><input type="checkbox"><span><b>审阅</b>检查位号、单位、网络和测量条件。应用前保存原件。应用后在工作台重新运行并核对电流。不要把模型推断当成实际测量。</span></label>
+<label><input type="checkbox"><span><b>命令行</b>在发布目录用 PowerShell 执行下方示例。请使用尚未存在的文件名。先创建示例再运行 op，查看 v(out)。最后一行仅检查 Blender 配置。</span></label>
+<label><input type="checkbox"><span><b>外部助手</b>为 Codex、Gemini 等 MCP 客户端配置 Node.js 和 tools/mcp/server.mjs，传入允许读写的工程根目录。需预先备好 MCP 依赖。工程路径用根目录内的相对路径，无需配置内置模型。</span></label>
+<label><input type="checkbox"><span><b>建模工具</b>先 blender_status，再 inspect_block_assembly 取 blockId。blender_render 独立预览，blender_model 将外观写入新工程。检查 PNG 后重送修正参数，最终打开生成的 model.efproj。</span></label>
+<pre>$ef = '.\tools\ElectroForge.Cli.exe'
+&amp; $ef sample divider .\divider-check.efproj
+&amp; $ef simulate .\divider-check.efproj op
+&amp; $ef blender-status</pre>
+<section><b>完成检查</b>核对输入工程仍在，输出副本能重开。外部助手的工具执行结果可用 CLI 独立复算。</section><section class="warn"><b>请留意</b>不要把 API 密钥写入工程、图片或共享命令。未授权时不要向外部模型发送资料。</section>
+<footer><a href="#start">返回首页</a><a href="#deliver">下一步　保存与交付 →</a></footer></article>
+<article id="deliver">
+<small>Ctrl+S → 2D 保存交付 / 3D 导出与保存</small><h2>按接收人的需要选择文件</h2><p>只做电路时，到此即可结束。建议把工程、设置说明、原始数据和图表放在同一个实验文件夹。</p>
+
+
+<div class="progress"><span></span><progress aria-label="本节进度"></progress><button>重置本节</button></div>
+<label><input type="checkbox"><span><b>继续编辑</b>保存 .efproj。保留关联照片、固件和实测文件。重新打开验证元件值、接线和参数，重新运行确认结果。</span></label>
+<label><input type="checkbox"><span><b>复核电路</b>2D 按 F5 后点「保存交付 → 导出仿真结果与探针 (CSV)…」。工作点记录数值与单位，瞬态检查 time_s，直流扫描检查 sweep_V，交流检查 frequency_Hz。</span></label>
+<label><input type="checkbox"><span><b>做报告</b>选中曲线后导出波形 PNG；工作点使用表格 CSV。另存高清原理图 PNG、Markdown 实验报告。注明电源、元件值、环境、求解方式和误差来源。</span></label>
+<label><input type="checkbox"><span><b>换工具</b>SPICE 网表 .cir 用于电气交换，Multisim 子集需要重设分析。KiCad 原理图需要核对封装、引脚和仿真模型。保留原 .efproj。</span></label>
+<label><input type="checkbox"><span><b>交付机械</b>3D 保存工程并附 BOM、MJCF 和遥测 CSV。OBJ 传递外观，MJCF 描述物理模型。两者都不能单独恢复完整电路。</span></label>
+<label><input type="checkbox"><span><b>交付前检查</b>在副本上复跑一个已知工况。核对单位、测量参考点、信号名和结果是否来自最后一次修改。若有警告，附上「模型与求解说明」。</span></label>
+
+<section><b>完成检查</b>另一位使用者能打开工程，用相同设置复现关键读数。</section><section class="warn"><b>请留意</b>导出灰色时先确认求解已结束、结果有效且没有再改动工程。波形 PNG 需要瞬态或扫描结果。</section>
+<footer><a href="#start">返回首页</a><a href="#start">下一步　开始使用 →</a></footer></article>
+<article id="help">
+<small>F1 使用指南 · Ctrl+K 命令箱</small><h2>按现象找下一步</h2><p>快捷键随工作区和当前模式变化。输入框正在编辑时先点回画布。</p>
+
+
+<div class="progress"><span></span><progress aria-label="本节进度"></progress><button>重置本节</button></div>
+<label><input type="checkbox"><span><b>找不到入口</b>Ctrl+Shift+H 启动台，Ctrl+N 新建 2D，Ctrl+O 打开，Ctrl+S 保存，Ctrl+K 搜索命令，Ctrl+J 助手。Ctrl+1 电路，Ctrl+2 机电。</span></label>
+<label><input type="checkbox"><span><b>仿真没有读数</b>先跑分压示例区分环境与工程问题。示例也失败就检查求解器路径。只有当前工程失败则做电气检查，核对 GND、端子和元件参数。</span></label>
+<label><input type="checkbox"><span><b>改完还看到旧波形</b>查看是否已暂停。冻结结果只能用于对照，继续并重新按 F5。提示求解失败时先修复错误，再读结果。</span></label>
+<label><input type="checkbox"><span><b>差了 1000 倍</b>对照原始单位列和工程读数，0.0025 A 等于 2.5 mA。确认 ms 和 s、µF 和 F。负电流先核对探针方向。</span></label>
+<label><input type="checkbox"><span><b>没看到尖峰</b>缩小求解步长，在相同时间范围复算。屏幕只能显示已采集的点，放大图像无法补回没有采样的事件。对照 CSV 原始样本。</span></label>
+<label><input type="checkbox"><span><b>按键含义变了</b>3D 搭建时 W 接线、R 旋转。驾驶时 W 加油、R 重置、P 暂停、Esc 返回。造场时 R 每次转 15°。2D 按 F5 求解，3D 按 F5 切换试跑。</span></label>
+<label><input type="checkbox"><span><b>装配找不到</b>按 H 聚焦，换俯视或侧视。导入外观后没有改变动力学时，检查标准件质量、关节和碰撞参数。</span></label>
+
+<section><b>完成检查</b>能够给出最小复现步骤、输入工程、错误信息、期望值与实测值。</section><section class="warn"><b>请留意</b>只分享已脱敏的工程副本和必要数据。不要附带密钥。</section>
+<footer><a href="#start">返回首页</a><a href="#start">下一步　开始使用 →</a></footer></article>
+</main></div>
+<script>
+const chapters = Array.from(document.querySelectorAll('article'))
+const query = document.getElementById('query'), matches = document.getElementById('matches')
+for(const page of chapters){
+  const checks = Array.from(page.querySelectorAll('input'))
+  const bar = page.querySelector('progress')
+  function update(){
+    bar.max = checks.length
+    bar.value = checks.filter(box => box.checked).length
+    page.querySelector('.progress span').textContent = '本节已勾选 '+bar.value+' / '+bar.max
+  }
+  page.onchange = update
+  page.querySelector('button').onclick = () => {checks.forEach(box => box.checked=false);update()}
+  update()
+}
+function show(){
+  const term = query.value.trim().toLowerCase()
+  const current = chapters.find(page => '#'+page.id === location.hash) || chapters[0]
+  matches.replaceChildren()
+  for(const page of chapters){
+    page.hidden = !!term || page !== current
+    const link = document.querySelector('nav a[href="#'+page.id+'"]')
+    if(!term && current===page) link.setAttribute('aria-current','page')
+    else link.removeAttribute('aria-current')
+    if(!term) continue
+    const hit = Array.from(page.querySelectorAll('small,h1,h2,p,label,section,pre')).find(el => el.textContent.toLowerCase().includes(term))
+    if(hit){
+      const result = document.createElement('a'), snippet = document.createElement('span')
+      result.href = '#'+page.id
+      result.textContent = page.querySelector('h1,h2').textContent
+      snippet.textContent = hit.textContent
+      result.append(snippet)
+      matches.append(result)
+    }
+  }
+  if(term && !matches.children.length) matches.textContent='没有找到相关步骤，请尝试「接地」「导出」「F5」或其他关键词。'
+}
+function navigate(){query.value='';show();window.scrollTo(0,0)}
+query.oninput=show
+window.onhashchange=navigate
+document.addEventListener('click',event=>{
+  const anchor=event.target.closest('a')
+  if(anchor && anchor.hash===location.hash) {event.preventDefault();navigate()}
+})
+navigate()
+</script></html>

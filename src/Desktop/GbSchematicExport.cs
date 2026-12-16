@@ -231,16 +231,37 @@ namespace ElectroForge.Desktop
             List<Tuple<PointF, PointF, string>> segments, List<PointF> extraGrounds)
         {
             var hasExplicitWires = project.Wires != null && project.Wires.Count > 0;
+            var wireParent = new Dictionary<SchematicTerminal, SchematicTerminal>();
+            Func<SchematicTerminal, SchematicTerminal> findWireRoot = null;
+            findWireRoot = term =>
+            {
+                SchematicTerminal parent;
+                if (!wireParent.TryGetValue(term, out parent) || parent.Equals(term)) return term;
+                return wireParent[term] = findWireRoot(parent);
+            };
+            var wireIndex = 0;
             foreach (var wire in project.Wires ?? new List<SchematicWire>())
             {
                 NodeItem fromItem, toItem;
                 if (!byId.TryGetValue(wire.From.Id, out fromItem) || !byId.TryGetValue(wire.To.Id, out toItem)) continue;
-                var pts = new List<PointF> { fromItem.Pin(wire.From.Pin) };
-                if (wire.Route != null)
-                    foreach (var wp in wire.Route) pts.Add(new PointF((float)wp.X, (float)wp.Y));
-                pts.Add(toItem.Pin(wire.To.Pin));
+                var ra = findWireRoot(wire.From);
+                var rb = findWireRoot(wire.To);
+                if (!ra.Equals(rb)) wireParent[ra] = rb;
                 var netName = fromItem.Nets[wire.From.Pin];
-                AppendOrthogonalSegments(pts, netName, segments);
+                if (wire.Route != null && wire.Route.Count > 0)
+                {
+                    var pts = new List<PointF> { fromItem.Pin(wire.From.Pin) };
+                    foreach (var wp in wire.Route) pts.Add(new PointF((float)wp.X, (float)wp.Y));
+                    pts.Add(toItem.Pin(wire.To.Pin));
+                    AppendOrthogonalSegments(pts, netName, segments);
+                }
+                else
+                {
+                    var routed = RouteGbEdge(Tuple.Create(fromItem, wire.From.Pin), Tuple.Create(toItem, wire.To.Pin), items, wireIndex);
+                    for (var i = 1; i < routed.Length; i++)
+                        segments.Add(Tuple.Create(routed[i - 1], routed[i], netName));
+                }
+                wireIndex++;
             }
 
             var terminals = items.SelectMany(item => Enumerable.Range(0, item.Nets.Length)
@@ -258,7 +279,9 @@ namespace ElectroForge.Desktop
                     continue;
                 }
                 var pins = grp.ToArray();
-                foreach (var edge in BuildMst(pins))
+                var edges = BuildMst(pins, t => findWireRoot(new SchematicTerminal(t.Item1.Id, t.Item2)));
+                if (edges.Count == 0) continue;
+                foreach (var edge in edges)
                 {
                     var routed = RouteGbEdge(edge.Item1, edge.Item2, items, lane);
                     for (var i = 1; i < routed.Length; i++)
@@ -309,12 +332,21 @@ namespace ElectroForge.Desktop
             }
         }
 
-        private static List<Tuple<Tuple<NodeItem, int>, Tuple<NodeItem, int>>> BuildMst(Tuple<NodeItem, int>[] pins)
+        private static List<Tuple<Tuple<NodeItem, int>, Tuple<NodeItem, int>>> BuildMst(
+            Tuple<NodeItem, int>[] pins, Func<Tuple<NodeItem, int>, SchematicTerminal> componentOf = null)
         {
             var result = new List<Tuple<Tuple<NodeItem, int>, Tuple<NodeItem, int>>>();
             if (pins.Length < 2) return result;
+            var components = componentOf == null ? null : pins.Select(componentOf).ToArray();
             var used = new bool[pins.Length];
-            used[0] = true;
+            Action<int> markComponent = idx =>
+            {
+                if (components == null) { used[idx] = true; return; }
+                var root = components[idx];
+                for (var k = 0; k < pins.Length; k++)
+                    if (components[k].Equals(root)) used[k] = true;
+            };
+            markComponent(0);
             for (var step = 1; step < pins.Length; step++)
             {
                 int bestFrom = -1, bestTo = -1;
@@ -332,7 +364,7 @@ namespace ElectroForge.Desktop
                     }
                 }
                 if (bestTo < 0) break;
-                used[bestTo] = true;
+                markComponent(bestTo);
                 result.Add(Tuple.Create(pins[bestFrom], pins[bestTo]));
             }
             return result;
@@ -342,17 +374,32 @@ namespace ElectroForge.Desktop
         {
             var a = start.Item1.Pin(start.Item2);
             var b = end.Item1.Pin(end.Item2);
-            var obstacles = items.Where(i => i != start.Item1 && i != end.Item1 && !i.IsJunction && !i.IsGround)
-                .Select(i => RectangleF.Inflate(i.BodyRect(), 6f, 6f)).ToArray();
+            var wireNet = start.Item1.Nets[start.Item2];
+            var bodyObstacles = items.Where(i => !i.IsJunction && !i.IsGround)
+                .Select(i => RectangleF.Inflate(i.BodyRect(), (i == start.Item1 || i == end.Item1) ? 2f : 6f, (i == start.Item1 || i == end.Item1) ? 2f : 6f))
+                .ToList();
+            var strictList = new List<RectangleF>(bodyObstacles);
+            foreach (var item in items)
+            {
+                for (var p = 0; p < item.Nets.Length; p++)
+                {
+                    if ((item == start.Item1 && p == start.Item2) || (item == end.Item1 && p == end.Item2)) continue;
+                    if (string.Equals(item.Nets[p], wireNet, StringComparison.OrdinalIgnoreCase)) continue;
+                    var pt = item.Pin(p);
+                    strictList.Add(new RectangleF(pt.X - 4f, pt.Y - 4f, 8f, 8f));
+                }
+            }
+            var strictObs = strictList.ToArray();
+            var obstacles = bodyObstacles.ToArray();
 
             if (Math.Abs(a.X - b.X) < 1f || Math.Abs(a.Y - b.Y) < 1f)
             {
                 var straight = new[] { a, b };
-                if (!HitsAny(straight, obstacles)) return straight;
+                if (!HitsAny(straight, strictObs)) return straight;
             }
 
-            var d1 = start.Item1.Direction(start.Item2);
-            var d2 = end.Item1.Direction(end.Item2);
+            var d1 = (start.Item1.IsGround || start.Item1.IsJunction) ? PointF.Empty : start.Item1.Direction(start.Item2);
+            var d2 = (end.Item1.IsGround || end.Item1.IsJunction) ? PointF.Empty : end.Item1.Direction(end.Item2);
             var candidates = new List<PointF[]>();
             var cHv = new PointF(b.X, a.Y);
             if (d1.X * (cHv.X - a.X) >= 0 && d2.Y * (cHv.Y - b.Y) >= 0)
@@ -360,7 +407,7 @@ namespace ElectroForge.Desktop
             var cVh = new PointF(a.X, b.Y);
             if (d1.Y * (cVh.Y - a.Y) >= 0 && d2.X * (cVh.X - b.X) >= 0)
                 candidates.Add(new[] { a, cVh, b });
-            var cleanL = candidates.FirstOrDefault(c => !HitsAny(c, obstacles));
+            var cleanL = candidates.FirstOrDefault(c => !HitsAny(c, strictObs));
             if (cleanL != null) return cleanL;
 
             var exit = new PointF(a.X + d1.X * 14f, a.Y + d1.Y * 14f);
@@ -370,9 +417,14 @@ namespace ElectroForge.Desktop
                 .Concat(new[] { exit.Y, entry.Y, (exit.Y + entry.Y) * 0.5f });
             var cols = obstacles.SelectMany(o => new[] { o.Left - laneOffset, o.Right + laneOffset })
                 .Concat(new[] { exit.X, entry.X, (exit.X + entry.X) * 0.5f });
-            var zCandidates = rows.Select(y => new[] { a, exit, new PointF(exit.X, y), new PointF(entry.X, y), entry, b })
+            var zAll = rows.Select(y => new[] { a, exit, new PointF(exit.X, y), new PointF(entry.X, y), entry, b })
                 .Concat(cols.Select(x => new[] { a, exit, new PointF(x, exit.Y), new PointF(x, entry.Y), entry, b }))
-                .Where(c => !HitsAny(c, obstacles))
+                .ToList();
+            var zStrict = zAll.Where(c => !HitsAny(c, strictObs))
+                .OrderBy(c => Enumerable.Range(1, c.Length - 1).Sum(k => Math.Abs(c[k].X - c[k - 1].X) + Math.Abs(c[k].Y - c[k - 1].Y)))
+                .FirstOrDefault();
+            if (zStrict != null) return zStrict;
+            var zCandidates = zAll.Where(c => !HitsAny(c, obstacles))
                 .OrderBy(c => Enumerable.Range(1, c.Length - 1).Sum(k => Math.Abs(c[k].X - c[k - 1].X) + Math.Abs(c[k].Y - c[k - 1].Y)))
                 .FirstOrDefault();
             return zCandidates ?? new[] { a, cHv, b };

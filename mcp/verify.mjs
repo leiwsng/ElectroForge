@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process"
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -20,7 +20,7 @@ try {
     env: { ...process.env, ELECTROFORGE_CLI: cli }, stderr: "pipe" })
   await client.connect(transport)
   const tools = new Set((await client.listTools()).tools.map(item => item.name))
-  for (const name of ["connect_wire", "list_modules", "assemble_thermal_fan", "read_multimeter", "read_oscilloscope", "ac_power_report", "list_course_cases", "verify_course_case", "generate_lab_report", "assemble_electric_car", "set_mechanical_property", "simulate_mechanical", "list_block_catalog", "create_blocks_demo", "place_block", "wire_blocks", "export_mjcf", "probe_mujoco"])
+  for (const name of ["blender_status", "blender_render", "blender_model", "export_block_component", "import_block_component", "connect_wire", "list_modules", "assemble_thermal_fan", "read_multimeter", "read_oscilloscope", "ac_power_report", "list_course_cases", "verify_course_case", "generate_lab_report", "assemble_electric_car", "set_mechanical_property", "simulate_mechanical", "list_block_catalog", "create_blocks_demo", "place_block", "wire_blocks", "export_mjcf", "probe_mujoco"])
     assert.ok(tools.has(name), name)
   const call = (name, args) => client.callTool({ name, arguments: args })
   const original = await call("simulate", { project: "base.efproj", analysis: "op" })
@@ -148,6 +148,26 @@ try {
   assert.equal(explicitCst.constraint.kind, "fixed")
   const placedBlock = (await call("place_block", { project: "forge-demo.efproj", output: "forge-plus.efproj", type: "ballast_500g", x: 4, y: 0, z: 2, orient: 0 })).structuredContent
   assert.equal(placedBlock.block.type, "ballast_500g")
+  const swBlock = inspected.instances.find(b => b.type === "switch_toggle")
+  const exportedComp = (await call("export_block_component", {
+    project: "forge-demo.efproj",
+    blockIds: [beamBlock.id, batBlock.id, swBlock.id],
+    output: "power-module.efproj",
+    name: "PowerModule",
+  })).structuredContent
+  assert.equal(exportedComp.summary.compatible, true)
+  assert.equal(exportedComp.summary.blockCount, 3)
+  assert.equal(exportedComp.summary.wireCount, 1)
+  assert.equal((await call("import_block_component", {
+    project: "forge-demo.efproj", component: "power-module.efproj", output: "forge-overlap.efproj", offsetX: 0, offsetY: 0, offsetZ: 1,
+  })).isError, true)
+  const importedComp = (await call("import_block_component", {
+    project: "forge-demo.efproj", component: "power-module.efproj", output: "forge-with-module.efproj", offsetX: 10, offsetY: 0, offsetZ: 0,
+  })).structuredContent
+  assert.equal(importedComp.importedIds.length, 3)
+  const withModule = (await call("inspect_block_assembly", { project: "forge-with-module.efproj" })).structuredContent
+  assert.equal(withModule.instances.length, 13)
+  assert.equal(withModule.wires.length, 6)
   const floatingErr = await call("place_block", { project: "forge-demo.efproj", output: "forge-bad.efproj", type: "cube_alu", x: 20, y: 20, z: 20 })
   assert.equal(floatingErr.isError, true)
   const mjcfOut = (await call("export_mjcf", { project: "forge-plus.efproj", output: "forge-plus.xml" })).structuredContent
@@ -158,6 +178,16 @@ try {
   assert.ok(synced.report.partCount >= 5)
   assert.ok(synced.report.suppliedWatts > 0.1)
   assert.ok(synced.report.bom.length >= 4)
+  const blenderState = (await call("blender_status", {})).structuredContent
+  assert.equal(typeof blenderState.available, "boolean")
+  assert.equal(typeof blenderState.source, "string")
+  assert.ok((await call("blender_render", { parts: [{ shape: "box", size: [-1, 1, 1], center: [0, 0, 0] }] })).isError)
+  if (blenderState.available) {
+    const standalone = await call("blender_render", { parts: [{ shape: "cylinder", size: [0.03, 0.03, 0.05], center: [0, 0, 0] }] })
+    assert.equal(standalone.content[1]?.mimeType, "image/png", standalone.content[0].text)
+    for (const key of ["model.obj", "model.blend", "parts.json", "preview.png"])
+      assert.ok(typeof standalone.structuredContent[key] === "string" && standalone.structuredContent[key].length > 0, key)
+  }
   const mjProbe = (await call("probe_mujoco", {})).structuredContent
   assert.equal(typeof mjProbe.available, "boolean")
   const coupled = (await call("verify_coupled_physics", { project: "forge-demo.efproj" })).structuredContent
@@ -196,6 +226,40 @@ try {
     assert.equal(assembled.file, "photo-car.efproj")
     const carInfo = (await call("inspect_block_assembly", { project: "photo-car.efproj" })).structuredContent
     const carBat = carInfo.instances.find(b => b.type.startsWith("battery_"))
+    const solid = { shape: "box", size: [0.04, 0.02, 0.02], center: [0, 0, 0] }
+    const model = { project: "photo-car.efproj", blockId: carBat.id, parts: [solid] }
+    assert.ok((await call("blender_model", { ...model, project: "../outside.efproj" })).isError)
+    assert.ok((await call("blender_model", { ...model, parts: [{ ...solid, size: [-1, 1, 1] }] })).isError)
+    if (blenderState.available) {
+      const render = await call("blender_model", model)
+      assert.equal(render.content[1]?.mimeType, "image/png", render.content[0].text)
+      const copy = render.structuredContent["model.efproj"]
+      const amended = await call("blender_model", { ...model, project: copy, parts: [{ ...solid, shape: "cylinder" }] })
+      assert.notEqual(amended.structuredContent["model.efproj"], copy)
+      const meshOf = file => JSON.parse(readFileSync(join(directory, file), "utf8")).blocks.instances.find(b => b.id === carBat.id).visualMesh
+      assert.equal(meshOf(model.project), undefined)
+      assert.equal(meshOf(copy).indices.length, 36)
+      assert.equal(meshOf(amended.structuredContent["model.efproj"]).parts[0].shape, "cylinder")
+
+      // Re-import Blender-modeled project into 3D workspace for subsequent assembly & coupled simulation
+      const reassembled = await call("place_block", {
+        project: amended.structuredContent["model.efproj"],
+        output: "photo-car-blender-assembled.efproj",
+        type: "ballast_500g", x: 1, y: 1, z: 3, orient: 0,
+      })
+      assert.equal(reassembled.isError, undefined, reassembled.content[0]?.text)
+      assert.equal(meshOf("photo-car-blender-assembled.efproj").parts[0].shape, "cylinder")
+      const resynced = (await call("sync_blocks_to_circuit", {
+        project: "photo-car-blender-assembled.efproj",
+        output: "photo-car-blender-synced.efproj",
+      })).structuredContent
+      assert.equal(resynced.report.solved, true)
+      const resim = (await call("run_blocks_simulation", {
+        project: "photo-car-blender-assembled.efproj",
+        durationSeconds: 0.6, throttle: 1.0, steer: 0.0,
+      })).structuredContent
+      assert.equal(resim.simulation.hasNaNOrDivergence, false)
+    }
     await call("set_block_param", { project: "photo-car.efproj", output: "photo-car-lowv.efproj", blockId: carBat.id, key: "voltageV", value: 6.66 })
     await call("run_blocks_simulation", { project: "photo-car-lowv.efproj", durationSeconds: 1.2, throttle: 1.0, steer: 0.0, csvOutput: "faulty-lowv.csv" })
     const emDiag = (await call("diagnose_electromechanical", {

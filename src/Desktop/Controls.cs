@@ -18,7 +18,7 @@ namespace ElectroForge.Desktop
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
             Cursor = Cursors.Hand;
-            Radius = 6;
+            Radius = 7;
             Font = Theme.Body;
             BackColor = Theme.Surface;
             ForeColor = Theme.Ink;
@@ -163,8 +163,27 @@ namespace ElectroForge.Desktop
                 ink = Theme.Ink;
             }
             if (on && (Focused || isDefault) && Kind != ButtonKind.Primary) line = Theme.Accent;
-            Theme.FillRounded(g, box, Radius, fill);
-            if (line != fill) Theme.StrokeRounded(g, box, Radius, line);
+            if (on && Kind == ButtonKind.Primary)
+            {
+                var top = Theme.Blend(fill, Color.White, pressed ? 0.02f : 0.14f);
+                var bottom = Theme.Blend(fill, Color.Black, pressed ? 0.12f : 0.08f);
+                Theme.FillRoundedGradient(g, box, Radius, top, bottom);
+                Theme.DrawTopBevel(g, box, Radius, pressed ? 16 : 56);
+                Theme.StrokeRounded(g, box, Radius, Theme.Blend(fill, Color.Black, 0.14f));
+            }
+            else if (on && (Kind == ButtonKind.Normal || Kind == ButtonKind.Tinted))
+            {
+                var top = Theme.Blend(fill, Color.White, Theme.IsLight ? (pressed ? 0.0f : 0.25f) : (pressed ? 0.0f : 0.07f));
+                var bottom = Theme.Blend(fill, Color.Black, Theme.IsLight ? 0.03f : 0.06f);
+                Theme.FillRoundedGradient(g, box, Radius, top, bottom);
+                if (!pressed) Theme.DrawTopBevel(g, box, Radius, Theme.IsLight ? 60 : 22);
+                if (line != fill) Theme.StrokeRounded(g, box, Radius, line);
+            }
+            else
+            {
+                Theme.FillRounded(g, box, Radius, fill);
+                if (line != fill) Theme.StrokeRounded(g, box, Radius, line);
+            }
 
             var glyph = Kind == ButtonKind.Tinted ? Theme.Accent : ink;
             var iconSize = Math.Max(16, (int)Math.Round(16 * g.DpiX / 96));
@@ -230,8 +249,19 @@ namespace ElectroForge.Desktop
             g.SmoothingMode = SmoothingMode.AntiAlias;
             var box = new Rectangle(0, 0, Width - 1, Height - 1);
             var on = Enabled;
-            Theme.FillRounded(g, box, 5, on ? Theme.Surface : Theme.SurfaceAlt);
-            Theme.StrokeRounded(g, box, 5, !on ? Theme.Border : Focused ? Theme.Accent : hover ? Theme.BorderStrong : Theme.Border);
+            var baseFill = on ? (hover ? Theme.SurfaceHover : Theme.Surface) : Theme.SurfaceAlt;
+            if (on)
+            {
+                Theme.FillRoundedGradient(g, box, 6,
+                    Theme.Blend(baseFill, Color.White, Theme.IsLight ? 0.25f : 0.06f),
+                    Theme.Blend(baseFill, Color.Black, Theme.IsLight ? 0.03f : 0.06f));
+                Theme.DrawTopBevel(g, box, 6, Theme.IsLight ? 55 : 22);
+            }
+            else
+            {
+                Theme.FillRounded(g, box, 6, baseFill);
+            }
+            Theme.StrokeRounded(g, box, 6, !on ? Theme.Border : Focused ? Theme.Accent : hover ? Theme.BorderStrong : Theme.Border);
             var text = SelectedItem == null ? string.Empty : GetItemText(SelectedItem);
             Theme.Label(g, text, Font, new Rectangle(9, 0, Width - 30, Height), on ? Theme.Ink : Theme.Faint,
                 TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
@@ -391,10 +421,28 @@ namespace ElectroForge.Desktop
         internal UiNumeric()
         {
             BorderStyle = BorderStyle.FixedSingle;
-            BackColor = Theme.Surface;
+            BackColor = Theme.SurfaceSunken;
             ForeColor = Theme.Ink;
-            Font = Theme.Body;
+            Font = Theme.Mono;
             TextAlign = HorizontalAlignment.Right;
+            SyncInnerColors();
+        }
+
+        private void SyncInnerColors()
+        {
+            BackColor = Theme.SurfaceSunken;
+            ForeColor = Theme.Ink;
+            foreach (Control child in Controls)
+            {
+                child.BackColor = Theme.SurfaceSunken;
+                child.ForeColor = Theme.Ink;
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            SyncInnerColors();
         }
 
         protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); focused = true; PaintLine(); }
@@ -466,7 +514,10 @@ namespace ElectroForge.Desktop
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
-            using (var strip = new SolidBrush(Theme.SurfaceAlt)) g.FillRectangle(strip, ClientRectangle);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var strip = new LinearGradientBrush(new Rectangle(0, 0, Math.Max(1, Width), Math.Max(2, Height)),
+                Theme.Blend(Theme.SurfaceAlt, Color.White, Theme.IsLight ? 0.18f : 0.03f), Theme.SurfaceAlt, LinearGradientMode.Vertical))
+                g.FillRectangle(strip, ClientRectangle);
             var bottom = TabCount > 0 ? GetTabRect(0).Bottom : 34;
             using (var border = new Pen(Theme.Border)) g.DrawLine(border, 0, bottom, Width, bottom);
             for (var i = 0; i < TabCount; i++)
@@ -474,15 +525,55 @@ namespace ElectroForge.Desktop
                 var rect = GetTabRect(i);
                 var selected = i == SelectedIndex;
                 var hot = i == hover && !selected;
-                using (var fill = new SolidBrush(selected ? Theme.Canvas : hot ? Theme.SurfaceHover : Theme.SurfaceAlt))
-                    g.FillRectangle(fill, rect);
-                Theme.Label(g, TabPages[i].Text, selected ? Theme.BodyBold : Theme.Body, rect,
+                var pill = new Rectangle(rect.Left + 4, rect.Top + 4, Math.Max(16, rect.Width - 8), Math.Max(16, rect.Height - 7));
+                if (selected)
+                {
+                    Theme.FillRoundedGradient(g, pill, 7,
+                        Theme.Blend(Theme.SurfaceHover, Color.White, Theme.IsLight ? 0.25f : 0.06f),
+                        Theme.Canvas);
+                    Theme.StrokeRounded(g, pill, 7, Theme.BorderStrong);
+                    Theme.DrawTopBevel(g, pill, 7, Theme.IsLight ? 60 : 28);
+                }
+                else if (hot)
+                {
+                    Theme.FillRounded(g, pill, 7, Theme.SurfaceHover);
+                }
+                Theme.Label(g, TabPages[i].Text, selected ? Theme.BodyBold : Theme.Body, pill,
                     selected ? Theme.Ink : hot ? Theme.Accent : Theme.Muted,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
                 if (selected)
+                {
+                    var bar = new Rectangle(rect.Left + 18, bottom - 2, Math.Max(12, rect.Width - 36), 2);
+                    using (var glow = new SolidBrush(Color.FromArgb(75, Theme.Accent)))
+                        g.FillRectangle(glow, bar.Left - 4, bar.Top - 1, bar.Width + 8, 3);
                     using (var fill = new SolidBrush(Theme.Accent))
-                        g.FillRectangle(fill, rect.Left + 14, rect.Bottom - 2, rect.Width - 28, 2);
+                        g.FillRectangle(fill, bar);
+                }
             }
+        }
+    }
+
+    /// <summary>Elevated rounded surface container with crisp 1px metallic border and subtle top bevel.</summary>
+    internal sealed class UiSurfaceCard : Panel
+    {
+        internal UiSurfaceCard()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            Padding = new Padding(1, 1, 1, 1);
+            BackColor = Theme.Surface;
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var bg = new SolidBrush(Parent != null ? Parent.BackColor : Theme.AppBg))
+                g.FillRectangle(bg, ClientRectangle);
+            var box = new Rectangle(0, 0, Math.Max(1, Width - 1), Math.Max(1, Height - 1));
+            Theme.FillRounded(g, box, 8, Theme.Surface);
+            Theme.StrokeRounded(g, box, 8, Theme.Border);
+            Theme.DrawTopBevel(g, box, 8, Theme.IsLight ? 65 : 22);
         }
     }
 
@@ -491,9 +582,20 @@ namespace ElectroForge.Desktop
     {
         private const int SetExtendedStyle = 0x112C;
         private const int NativeDoubleBuffer = 0x0004;
+        private const int TvsNoHScroll = 0x8000;
         [DllImport("user32.dll", CharSet = CharSet.Auto)]
         private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr mask, IntPtr style);
         private TreeNode hover;
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.Style |= TvsNoHScroll;
+                return cp;
+            }
+        }
 
         internal UiTree()
         {
@@ -505,7 +607,7 @@ namespace ElectroForge.Desktop
             ShowPlusMinus = false;
             FullRowSelect = true;
             ItemHeight = 28;
-            Indent = 18;
+            Indent = 14;
             BackColor = Theme.Surface;
             ForeColor = Theme.Ink;
             Font = Theme.Body;
@@ -523,7 +625,8 @@ namespace ElectroForge.Desktop
             var node = e.Node;
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            var row = new Rectangle(0, node.Bounds.Top, Width, node.Bounds.Height);
+            var drawWidth = Math.Max(1, ClientSize.Width);
+            var row = new Rectangle(0, node.Bounds.Top, drawWidth, node.Bounds.Height);
             var selected = node.IsSelected;
             var hot = node == hover && !selected;
             var group = node.Nodes.Count > 0;
@@ -532,10 +635,10 @@ namespace ElectroForge.Desktop
             if (selected)
                 using (var bar = new SolidBrush(Theme.Accent)) g.FillRectangle(bar, 0, row.Top + 7, 3, row.Height - 14);
             var middle = row.Top + row.Height / 2f;
-            var glyph = 6 + node.Level * Indent;
+            var glyph = 4 + node.Level * Indent;
             if (group)
                 Theme.DrawIcon(g, node.IsExpanded ? "chevron-down" : "chevron-right", new RectangleF(glyph, middle - 7, 14, 14), Theme.Muted);
-            var icon = new RectangleF(glyph + 18, middle - 9, 18, 18);
+            var icon = new RectangleF(glyph + 16, middle - 9, 18, 18);
             var symbol = node.Tag as ElectroForge.Core.KiCadLibrarySymbol;
             var instrumentNode = node.Tag as ElectroForge.Core.SchematicInstrument;
             var color = selected ? Theme.Accent : group ? Theme.InkSoft :
@@ -565,12 +668,12 @@ namespace ElectroForge.Desktop
                 finally { g.Restore(saved); }
             }
             else Theme.DrawIcon(g, "chip", icon, color);
-            var textLeft = (int)icon.Right + 8;
+            var textLeft = (int)icon.Right + 6;
             Theme.Label(g, node.Text, group ? Theme.BodyBold : Theme.Body,
-                new Rectangle(textLeft, row.Top, Math.Max(10, Width - textLeft - 6), row.Height),
+                new Rectangle(textLeft, row.Top, Math.Max(10, drawWidth - textLeft - 6), row.Height),
                 selected ? Theme.Accent : group ? Theme.Ink :
                     symbol != null && !symbol.HasSimulationModel ? Theme.Faint : Theme.InkSoft,
-                TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+                TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
             e.DrawDefault = false;
         }
 
@@ -605,8 +708,8 @@ namespace ElectroForge.Desktop
                 var node = NodeAt(e.Location);
                 if (node != null)
                 {
-                    var glyph = 6 + node.Level * Indent;
-                    if (node.Nodes.Count > 0 && e.X >= glyph - 4 && e.X <= glyph + 18) { node.Toggle(); return; }
+                    var glyph = 4 + node.Level * Indent;
+                    if (node.Nodes.Count > 0 && e.X >= glyph - 4 && e.X <= glyph + 16) { node.Toggle(); return; }
                     if (e.X < node.Bounds.Left) { SelectedNode = node; return; }
                 }
             }
@@ -752,22 +855,57 @@ namespace ElectroForge.Desktop
         private Rectangle runBtnRect;
         private int hoverStage = -1;
         private string hoverAction;
+        private bool busy;
+        private float busyPhase;
+        private readonly Timer busyTimer = new Timer { Interval = 33 };
 
         internal HeaderBar()
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             Dock = DockStyle.Fill;
-            Height = 52;
+            Height = 56;
             ActiveStage = 0;
+            busyTimer.Tick += delegate
+            {
+                busyPhase = (busyPhase + 0.055f) % 1.0f;
+                Invalidate();
+            };
         }
 
         public string ProjectName { get; set; }
         public bool Dirty { get; set; }
         public bool SolverReady { get; set; }
-        public bool Busy { get; set; }
+        public bool Busy
+        {
+            get { return busy; }
+            set
+            {
+                if (busy == value) return;
+                busy = value;
+                if (busy)
+                {
+                    if (!busyTimer.Enabled) busyTimer.Start();
+                }
+                else
+                {
+                    if (busyTimer.Enabled) busyTimer.Stop();
+                }
+                Invalidate();
+            }
+        }
         public bool PhysicsRunning { get; set; }
         public int ActiveStage { get; set; }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                busyTimer.Stop();
+                busyTimer.Dispose();
+            }
+            base.Dispose(disposing);
+        }
 
         public event Action<int> StageSelected;
         public event Action StartHubClicked;
@@ -835,8 +973,26 @@ namespace ElectroForge.Desktop
             g.SmoothingMode = SmoothingMode.AntiAlias;
             using (var chrome = new LinearGradientBrush(ClientRectangle, Theme.ChromeTop, Theme.ChromeBottom, LinearGradientMode.Vertical))
                 g.FillRectangle(chrome, ClientRectangle);
+            using (var topGlint = new Pen(Color.FromArgb(Theme.IsLight ? 90 : 18, 255, 255, 255), 1f))
+                g.DrawLine(topGlint, 0, 0, Width, 0);
             using (var rule = new LinearGradientBrush(new Rectangle(0, Height - 2, Math.Max(1, Width), 2), Theme.Accent, Theme.Teal, LinearGradientMode.Horizontal))
                 g.FillRectangle(rule, 0, Height - 2, Width, 2);
+            if (Busy && Width > 60)
+            {
+                var barW = Math.Max(110, Width / 4);
+                var sweepX = (int)((Width + barW) * busyPhase) - barW;
+                var sweepRect = new Rectangle(sweepX, Height - 3, barW, 3);
+                using (var glow = new LinearGradientBrush(sweepRect, Color.FromArgb(0, Theme.Accent), Color.FromArgb(240, Color.White), LinearGradientMode.Horizontal))
+                {
+                    var blend = new ColorBlend
+                    {
+                        Positions = new[] { 0f, 0.5f, 1f },
+                        Colors = new[] { Color.FromArgb(0, Theme.Accent), Color.FromArgb(235, Color.White), Color.FromArgb(0, Theme.Teal) }
+                    };
+                    glow.InterpolationColors = blend;
+                    g.FillRectangle(glow, sweepRect);
+                }
+            }
 
             var compact = Width < 1180;
             var ultraCompact = Width < 960;
@@ -844,9 +1000,13 @@ namespace ElectroForge.Desktop
 
             // 1. Left: ElectroForge Mark + Wordmark + Active Project Pill
             var mark = new Rectangle(12, midY - 14, 28, 28);
+            using (var auraPath = Theme.Rounded(new Rectangle(mark.X - 2, mark.Y - 2, mark.Width + 4, mark.Height + 4), 10))
+            using (var aura = new SolidBrush(Color.FromArgb(Theme.IsLight ? 28 : 42, Theme.Accent)))
+                g.FillPath(aura, auraPath);
             using (var path = Theme.Rounded(mark, 8))
-            using (var fill = new LinearGradientBrush(mark, Theme.AccentHover, Theme.Accent, LinearGradientMode.ForwardDiagonal))
+            using (var fill = new LinearGradientBrush(mark, Theme.Blend(Theme.AccentHover, Color.White, 0.14f), Theme.Accent, LinearGradientMode.ForwardDiagonal))
                 g.FillPath(fill, path);
+            Theme.DrawTopBevel(g, mark, 8, 64);
             Theme.DrawIcon(g, "bolt", new RectangleF(mark.X + 6, mark.Y + 6, 16, 16), Theme.AccentOnPrimary);
 
             var wordmarkWidth = Theme.Measure("ElectroForge", Theme.Title).Width;
@@ -897,17 +1057,39 @@ namespace ElectroForge.Desktop
                 runLabel = ultraCompact ? "运行 F5" : "运行仿真 F5";
                 runIcon = "play";
             }
+            if (Busy)
+            {
+                runLabel = ultraCompact ? "求解中…" : "正在求解…";
+            }
             var runW = Theme.Measure(runLabel, Theme.SmallBold).Width + 34;
             runBtnRect = new Rectangle(Width - runW - 12, midY - 15, runW, 30);
             var runFill = Busy
-                ? Theme.SurfaceAlt
+                ? Theme.AccentSoft
                 : (ActiveStage == 1 && PhysicsRunning)
                     ? (hoverAction == "run" ? Theme.Danger : Theme.Warning)
                     : (hoverAction == "run" ? Theme.AccentHover : Theme.Accent);
-            Theme.FillRounded(g, runBtnRect, 8, runFill);
-            Theme.DrawIcon(g, runIcon, new RectangleF(runBtnRect.X + 9, runBtnRect.Y + 8, 14, 14), Busy ? Theme.Muted : Theme.AccentOnPrimary);
-            Theme.Label(g, runLabel, Theme.SmallBold, new Rectangle(runBtnRect.X + 24, runBtnRect.Y, runBtnRect.Width - 28, runBtnRect.Height),
-                Busy ? Theme.Muted : Theme.AccentOnPrimary, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+            if (Busy)
+            {
+                Theme.FillRounded(g, runBtnRect, 8, runFill);
+                Theme.StrokeRounded(g, runBtnRect, 8, Theme.AccentBorder);
+                var spinRect = new RectangleF(runBtnRect.X + 9, runBtnRect.Y + 8, 13, 13);
+                using (var track = new Pen(Color.FromArgb(65, Theme.Accent), 2f))
+                using (var arc = new Pen(Theme.Accent, 2.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                {
+                    g.DrawEllipse(track, spinRect);
+                    g.DrawArc(arc, spinRect, busyPhase * 360f, 120f);
+                }
+                Theme.Label(g, runLabel, Theme.SmallBold, new Rectangle(runBtnRect.X + 25, runBtnRect.Y, runBtnRect.Width - 29, runBtnRect.Height),
+                    Theme.Accent, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+            }
+            else
+            {
+                Theme.FillRoundedGradient(g, runBtnRect, 8, Theme.Blend(runFill, Color.White, 0.14f), Theme.Blend(runFill, Color.Black, 0.08f));
+                Theme.DrawTopBevel(g, runBtnRect, 8, 56);
+                Theme.DrawIcon(g, runIcon, new RectangleF(runBtnRect.X + 9, runBtnRect.Y + 8, 14, 14), Theme.AccentOnPrimary);
+                Theme.Label(g, runLabel, Theme.SmallBold, new Rectangle(runBtnRect.X + 24, runBtnRect.Y, runBtnRect.Width - 28, runBtnRect.Height),
+                    Theme.AccentOnPrimary, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+            }
 
             var cmdLabel = ultraCompact ? "命令 Ctrl+K" : "命令箱 Ctrl+K";
             var cmdW = Theme.Measure(cmdLabel, Theme.Small).Width + 32;
@@ -965,7 +1147,10 @@ namespace ElectroForge.Desktop
                 var active = i == ActiveStage;
                 var hot = i == hoverStage && !active;
                 if (active)
-                    Theme.FillRounded(g, pill, 6, Theme.Accent);
+                {
+                    Theme.FillRoundedGradient(g, pill, 6, Theme.Blend(Theme.Accent, Color.White, 0.12f), Theme.Blend(Theme.Accent, Color.Black, 0.08f));
+                    Theme.DrawTopBevel(g, pill, 6, 52);
+                }
                 else if (hot)
                     Theme.FillRounded(g, pill, 6, Theme.SurfaceHover);
 
@@ -1063,6 +1248,391 @@ namespace ElectroForge.Desktop
         {
             using (var pen = new Pen(Theme.Border))
                 e.Graphics.DrawLine(pen, 10, e.Item.Height / 2, e.Item.Width - 10, e.Item.Height / 2);
+        }
+    }
+
+    /// <summary>Suppresses intermediate Win32 repaints during multi-control stage transitions.</summary>
+    internal sealed class RedrawScope : IDisposable
+    {
+        private const int WmSetRedraw = 0x000B;
+        private const uint RdwErase = 0x0004;
+        private const uint RdwFrame = 0x0400;
+        private const uint RdwInvalidate = 0x0001;
+        private const uint RdwAllChildren = 0x0080;
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+        [DllImport("user32.dll")]
+        private static extern bool RedrawWindow(IntPtr hWnd, IntPtr lprcUpdate, IntPtr hrgnUpdate, uint flags);
+
+        private readonly Control target;
+        private readonly bool locked;
+
+        internal RedrawScope(Control control)
+        {
+            target = control;
+            if (target != null && !target.IsDisposed && target.IsHandleCreated && target.Visible)
+            {
+                SendMessage(target.Handle, WmSetRedraw, IntPtr.Zero, IntPtr.Zero);
+                locked = true;
+            }
+        }
+
+        public void Dispose()
+        {
+            if (!locked || target == null || target.IsDisposed || !target.IsHandleCreated) return;
+            SendMessage(target.Handle, WmSetRedraw, new IntPtr(1), IntPtr.Zero);
+            RedrawWindow(target.Handle, IntPtr.Zero, IntPtr.Zero, RdwErase | RdwFrame | RdwInvalidate | RdwAllChildren);
+        }
+    }
+
+    /// <summary>Clean themed transition page shown immediately during heavy 3D initialization or sync.</summary>
+    internal sealed class UiStageLoader : Control
+    {
+        private string title = "正在切换工作区…";
+        private string subtitle = "请稍候";
+        private string icon = "cube";
+
+        internal UiStageLoader()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            Dock = DockStyle.Fill;
+            Visible = false;
+            BackColor = Theme.AppBg;
+        }
+
+        internal void ShowMessage(string heading, string detail, string iconName = "cube")
+        {
+            title = heading ?? "正在加载…";
+            subtitle = detail ?? "";
+            icon = iconName ?? "cube";
+            BackColor = Theme.AppBg;
+            Visible = true;
+            BringToFront();
+            Invalidate();
+            Update();
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var bg = new SolidBrush(Theme.AppBg))
+                g.FillRectangle(bg, ClientRectangle);
+
+            var cardW = Math.Min(Math.Max(260, ClientSize.Width - 48), 380);
+            var cardH = 116;
+            var card = new Rectangle((ClientSize.Width - cardW) / 2, (ClientSize.Height - cardH) / 2, cardW, cardH);
+            Theme.FillRounded(g, card, 12, Theme.Surface);
+            Theme.StrokeRounded(g, card, 12, Theme.BorderStrong);
+
+            var badge = new Rectangle(card.X + 20, card.Y + 24, 38, 38);
+            Theme.FillRounded(g, badge, 10, Theme.AccentSoft);
+            Theme.StrokeRounded(g, badge, 10, Theme.AccentBorder);
+            Theme.DrawIcon(g, icon, new RectangleF(badge.X + 9, badge.Y + 9, 20, 20), Theme.Accent);
+
+            Theme.Label(g, title, Theme.BodyBold, new Rectangle(badge.Right + 14, card.Y + 22, card.Right - badge.Right - 30, 24),
+                Theme.Ink, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            Theme.Label(g, subtitle, Theme.Small, new Rectangle(badge.Right + 14, card.Y + 46, card.Right - badge.Right - 30, 22),
+                Theme.Muted, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+
+            var track = new Rectangle(card.X + 20, card.Bottom - 20, card.Width - 40, 4);
+            Theme.FillRounded(g, track, 2, Theme.SurfaceHover);
+            var barW = Math.Max(48, track.Width * 2 / 5);
+            var bar = new Rectangle(track.X + (track.Width - barW) / 3, track.Y, barW, track.Height);
+            Theme.FillRounded(g, bar, 2, Theme.Accent);
+        }
+    }
+
+    /// <summary>Theme-aware vertical scroll container replacing WinForms' bright white native AutoScroll bars.</summary>
+    internal sealed class UiScrollHost : Panel, IMessageFilter
+    {
+        private const int WmMouseWheel = 0x020A;
+        private const int BarWidth = 10;
+
+        private sealed class ThinBar : Control
+        {
+            internal int ViewportHeight;
+            internal int ContentHeight;
+            internal int ScrollOffset;
+            internal event Action<int> ScrollRequested;
+            private bool hovered;
+            private bool dragging;
+            private int dragStartY;
+            private int dragStartOffset;
+
+            internal ThinBar()
+            {
+                SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                    ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+                Width = BarWidth;
+                Dock = DockStyle.Right;
+                Visible = false;
+                Cursor = Cursors.Hand;
+            }
+
+            private Rectangle ThumbRect()
+            {
+                var h = Math.Max(1, ClientSize.Height - 4);
+                var maxScroll = Math.Max(1, ContentHeight - ViewportHeight);
+                var thumbH = Math.Max(26, (int)Math.Round(h * (double)ViewportHeight / Math.Max(1, ContentHeight)));
+                thumbH = Math.Min(h, thumbH);
+                var track = Math.Max(1, h - thumbH);
+                var y = 2 + (int)Math.Round(track * (double)ScrollOffset / maxScroll);
+                return new Rectangle(2, y, Math.Max(4, ClientSize.Width - 4), thumbH);
+            }
+
+            protected override void OnMouseEnter(EventArgs e) { hovered = true; Invalidate(); base.OnMouseEnter(e); }
+            protected override void OnMouseLeave(EventArgs e) { hovered = false; Invalidate(); base.OnMouseLeave(e); }
+
+            protected override void OnMouseDown(MouseEventArgs e)
+            {
+                base.OnMouseDown(e);
+                if (e.Button != MouseButtons.Left) return;
+                var thumb = ThumbRect();
+                if (thumb.Contains(e.Location))
+                {
+                    dragging = true;
+                    dragStartY = e.Y;
+                    dragStartOffset = ScrollOffset;
+                    Capture = true;
+                }
+                else
+                {
+                    var maxScroll = Math.Max(1, ContentHeight - ViewportHeight);
+                    var track = Math.Max(1, ClientSize.Height - 4 - thumb.Height);
+                    var ratio = Math.Max(0.0, Math.Min(1.0, (e.Y - 2 - thumb.Height * 0.5) / track));
+                    if (ScrollRequested != null) ScrollRequested((int)Math.Round(ratio * maxScroll));
+                }
+            }
+
+            protected override void OnMouseMove(MouseEventArgs e)
+            {
+                base.OnMouseMove(e);
+                if (!dragging) return;
+                var thumb = ThumbRect();
+                var track = Math.Max(1, ClientSize.Height - 4 - thumb.Height);
+                var maxScroll = Math.Max(1, ContentHeight - ViewportHeight);
+                var next = dragStartOffset + (int)Math.Round((e.Y - dragStartY) * (double)maxScroll / track);
+                if (ScrollRequested != null) ScrollRequested(next);
+            }
+
+            protected override void OnMouseUp(MouseEventArgs e)
+            {
+                base.OnMouseUp(e);
+                if (dragging) { dragging = false; Capture = false; Invalidate(); }
+            }
+
+            protected override void OnPaint(PaintEventArgs e)
+            {
+                var g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                var trackBg = Parent != null ? Parent.BackColor : Theme.SurfaceAlt;
+                using (var bg = new SolidBrush(trackBg))
+                    g.FillRectangle(bg, ClientRectangle);
+                if (ContentHeight <= ViewportHeight) return;
+                var thumb = ThumbRect();
+                var color = dragging ? Theme.Accent :
+                    hovered ? Theme.Blend(Theme.Muted, Theme.Ink, 0.25f) :
+                    Theme.Blend(Theme.BorderStrong, Theme.Muted, 0.35f);
+                Theme.FillRounded(g, thumb, 3, color);
+            }
+        }
+
+        private readonly Panel viewport = new Panel { Dock = DockStyle.Fill, AutoScroll = false };
+        private readonly ThinBar bar = new ThinBar();
+        private readonly Control content;
+        private int scrollY;
+        private bool filterRegistered;
+        private bool updatingLayout;
+
+        internal Control Content { get { return content; } }
+        internal int ViewportWidth { get { return Math.Max(1, viewport.ClientSize.Width); } }
+
+        internal UiScrollHost(Control innerContent)
+        {
+            content = innerContent;
+            AutoScroll = false;
+            DoubleBuffered = true;
+            viewport.BackColor = BackColor;
+            content.Location = Point.Empty;
+            content.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+            viewport.Controls.Add(content);
+            Controls.Add(viewport);
+            Controls.Add(bar);
+
+            bar.ScrollRequested += SetScrollOffset;
+            viewport.SizeChanged += delegate { SyncScrollMetrics(); };
+            content.SizeChanged += delegate { SyncScrollMetrics(); };
+            content.Layout += delegate { SyncScrollMetrics(); };
+            BackColorChanged += delegate { viewport.BackColor = BackColor; bar.Invalidate(); };
+            Theme.Changed += OnThemeChanged;
+        }
+
+        private void OnThemeChanged()
+        {
+            viewport.BackColor = BackColor;
+            bar.Invalidate();
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            if (!filterRegistered)
+            {
+                Application.AddMessageFilter(this);
+                filterRegistered = true;
+            }
+            SyncScrollMetrics();
+        }
+
+        protected override void OnHandleDestroyed(EventArgs e)
+        {
+            if (filterRegistered)
+            {
+                Application.RemoveMessageFilter(this);
+                filterRegistered = false;
+            }
+            base.OnHandleDestroyed(e);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                Theme.Changed -= OnThemeChanged;
+                if (filterRegistered)
+                {
+                    Application.RemoveMessageFilter(this);
+                    filterRegistered = false;
+                }
+            }
+            base.Dispose(disposing);
+        }
+
+        internal void SyncScrollMetrics()
+        {
+            if (updatingLayout || IsDisposed || content == null) return;
+            updatingLayout = true;
+            try
+            {
+                var viewH = Math.Max(1, viewport.ClientSize.Height);
+                var baseW = Math.Max(1, ClientSize.Width - Padding.Horizontal);
+                var targetW = Math.Max(1, baseW - (bar.Visible ? BarWidth : 0));
+                UpdateContentWidthAndHeight(targetW);
+                var contentH = MeasureContentHeight();
+                var needBar = contentH > viewH + 1;
+                if (bar.Visible != needBar)
+                {
+                    bar.Visible = needBar;
+                    targetW = Math.Max(1, baseW - (needBar ? BarWidth : 0));
+                    UpdateContentWidthAndHeight(targetW);
+                    contentH = MeasureContentHeight();
+                }
+                var maxScroll = Math.Max(0, contentH - viewH);
+                if (scrollY > maxScroll) scrollY = maxScroll;
+                if (scrollY < 0) scrollY = 0;
+                content.Top = -scrollY;
+                bar.ViewportHeight = viewH;
+                bar.ContentHeight = contentH;
+                bar.ScrollOffset = scrollY;
+                bar.Invalidate();
+            }
+            finally { updatingLayout = false; }
+        }
+
+        private void UpdateContentWidthAndHeight(int targetW)
+        {
+            if (content is FlowLayoutPanel)
+            {
+                var pref = content.GetPreferredSize(new Size(targetW, 0));
+                var h = Math.Max(viewport.ClientSize.Height, pref.Height);
+                if (content.Width != targetW || content.Height != h)
+                    content.Size = new Size(targetW, h);
+            }
+            else
+            {
+                var h = Math.Max(viewport.ClientSize.Height, MeasureDockStackHeight(targetW));
+                if (content.Width != targetW || content.Height != h)
+                    content.Size = new Size(targetW, h);
+            }
+        }
+
+        private int MeasureDockStackHeight(int targetW)
+        {
+            if (content.Width != targetW) content.Width = targetW;
+            var total = content.Padding.Vertical;
+            foreach (Control child in content.Controls)
+            {
+                if (!child.Visible) continue;
+                total += child.Height + child.Margin.Vertical;
+            }
+            return total;
+        }
+
+        private int MeasureContentHeight()
+        {
+            if (content is FlowLayoutPanel)
+                return Math.Max(content.Height, content.GetPreferredSize(new Size(Math.Max(1, content.Width), 0)).Height);
+            var maxBottom = 0;
+            foreach (Control child in content.Controls)
+            {
+                if (!child.Visible) continue;
+                var b = child.Bottom + child.Margin.Bottom;
+                if (b > maxBottom) maxBottom = b;
+            }
+            return maxBottom + content.Padding.Bottom;
+        }
+
+        private void SetScrollOffset(int next)
+        {
+            var viewH = Math.Max(1, viewport.ClientSize.Height);
+            var contentH = MeasureContentHeight();
+            var maxScroll = Math.Max(0, contentH - viewH);
+            var clamped = Math.Max(0, Math.Min(maxScroll, next));
+            if (clamped == scrollY) return;
+            scrollY = clamped;
+            content.Top = -scrollY;
+            bar.ScrollOffset = scrollY;
+            bar.Invalidate();
+        }
+
+        public bool PreFilterMessage(ref Message m)
+        {
+            if (m.Msg != WmMouseWheel || !Visible || !Enabled || !bar.Visible) return false;
+            var form = FindForm();
+            if (form == null || Form.ActiveForm != form) return false;
+            var cursor = Cursor.Position;
+            var local = PointToClient(cursor);
+            if (!ClientRectangle.Contains(local)) return false;
+
+            // Let inner scrollable controls (TreeView / ListBox / ComboBox / multiline TextBox) scroll themselves
+            var hit = ChildAtScreenPoint(content, cursor);
+            for (var c = hit; c != null && c != content && c != this; c = c.Parent)
+            {
+                if (c is TreeView || c is ListBox || c is ComboBox) return false;
+                var tb = c as TextBoxBase;
+                if (tb != null && tb.Multiline) return false;
+            }
+
+            var delta = (short)((m.WParam.ToInt64() >> 16) & 0xFFFF);
+            if (delta == 0) return false;
+            SetScrollOffset(scrollY - (delta > 0 ? 48 : -48));
+            return true;
+        }
+
+        private static Control ChildAtScreenPoint(Control root, Point screenPoint)
+        {
+            var cur = root;
+            while (cur != null)
+            {
+                var next = cur.GetChildAtPoint(cur.PointToClient(screenPoint), GetChildAtPointSkip.Invisible);
+                if (next == null) break;
+                cur = next;
+            }
+            return cur;
         }
     }
 }

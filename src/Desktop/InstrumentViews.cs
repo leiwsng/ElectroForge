@@ -9,14 +9,6 @@ using ElectroForge.Core;
 
 namespace ElectroForge.Desktop
 {
-    internal sealed class InstrumentTerminal
-    {
-        internal readonly string Id;
-        internal readonly int Pin;
-
-        internal InstrumentTerminal(string id, int pin) { Id = id; Pin = pin; }
-    }
-
     internal static class InstrumentFormat
     {
         internal static string Reading(double reading, string unit)
@@ -57,6 +49,7 @@ namespace ElectroForge.Desktop
         private SchematicInstrument instrument;
         private readonly Action<SchematicInstrument> changed;
         private readonly Waveform chart = new Waveform { AccessibleName = "双通道示波器波形" };
+        private readonly UiBusyOverlay busyOverlay = new UiBusyOverlay { Visible = false };
         private readonly UiPicker timebase, rangeA, rangeB, cursorChoice;
         private readonly UiNumeric cursorA, cursorB;
         private readonly Label connectionA = Readout(Theme.TraceA, "A 通道连接");
@@ -65,7 +58,6 @@ namespace ElectroForge.Desktop
         private readonly Label statsA = Readout(Theme.TraceA, "A 通道统计");
         private readonly Label statsB = Readout(Theme.TraceB, "B 通道统计");
         private readonly Label source = Readout(Theme.Muted, "示波器求解状态");
-        private readonly Label note;
         private readonly UiButton run, settings, csv, png;
         private Simulation simulation;
         private Signal traceA, traceB;
@@ -111,7 +103,7 @@ namespace ElectroForge.Desktop
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             Controls.Add(layout);
 
             timebase = Workspace.Picker(new[] { "全程" }.Concat(MillisecondsPerDivision.Skip(1)
@@ -123,7 +115,8 @@ namespace ElectroForge.Desktop
             settings = Workspace.Button("瞬态设置…", "settings", delegate { configure(); });
             csv = Workspace.Button("导出 CSV", "export", delegate { Export(); });
             png = Workspace.Button("导出波形 PNG", "export", delegate { ExportImage(); });
-            layout.Controls.Add(Row(this.run, settings, csv, png, Workspace.BarLabel("时基"), timebase), 0, 0);
+            var toolbar = Row(this.run, settings, csv, png, Workspace.BarLabel("时基"), timebase);
+            layout.Controls.Add(toolbar, 0, 0);
 
             rangeA = RangePicker("A", instrument.RangeA);
             rangeB = RangePicker("B", instrument.RangeB);
@@ -131,25 +124,28 @@ namespace ElectroForge.Desktop
             layout.Controls.Add(Channel(connectionB, rangeB), 0, 2);
 
             cursorChoice = Workspace.Picker("游标 A", "游标 B");
-            cursorChoice.Width = 96;
+            cursorChoice.Width = 122;
             cursorChoice.AccessibleName = "当前游标";
             cursorA = CursorBox("游标 A（毫秒）", instrument.CursorSeconds);
             cursorB = CursorBox("游标 B（毫秒）", instrument.Cursor2Seconds);
             layout.Controls.Add(Row(Workspace.BarLabel("双游标"), cursorChoice,
                 Workspace.BarLabel("A"), cursorA, Workspace.BarLabel("B"), cursorB, delta), 0, 3);
 
-            layout.Controls.Add(chart, 0, 4);
+            var chartHost = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, BackColor = Theme.Surface };
+            chartHost.Controls.Add(chart);
+            chartHost.Controls.Add(busyOverlay);
+            busyOverlay.BringToFront();
+            layout.Controls.Add(chartHost, 0, 4);
             var measurements = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, AutoSize = true, Margin = Padding.Empty };
             measurements.Controls.Add(statsA, 0, 0);
             measurements.Controls.Add(statsB, 0, 1);
+            measurements.Visible = false;
+            var statistics = new UiCheck { Text = "通道统计", AutoSize = true, Switch = true };
+            statistics.CheckedChanged += delegate { measurements.Visible = statistics.Checked; };
+            toolbar.Controls.Add(statistics);
             layout.Controls.Add(measurements, 0, 5);
             source.Dock = DockStyle.Fill;
             layout.Controls.Add(source, 0, 6);
-            note = Readout(Theme.Muted, "示波器定义说明");
-            note.Text = "测量定义：V(A+) − V(A−)、V(B+) − V(B−)；有效值与频率在可见时间窗内按梯形积分与均值过零统计。";
-            note.Dock = DockStyle.Fill;
-            layout.Controls.Add(note, 0, 7);
-
             timebase.SelectedIndexChanged += delegate
             {
                 instrument.TimebaseMsPerDiv = MillisecondsPerDivision[Math.Max(0, timebase.SelectedIndex)];
@@ -207,10 +203,17 @@ namespace ElectroForge.Desktop
             return picker;
         }
 
-        internal void SetBusy(bool busy) { run.Enabled = settings.Enabled = !busy; }
-
-        internal void ShowResult(Simulation result, Signal a, Signal b, string aTarget, string bTarget, string message)
+        internal void SetBusy(bool busy)
         {
+            run.Enabled = settings.Enabled = !busy;
+            if (busy) busyOverlay.Start("正在运行瞬态仿真…", "ngspice 正在计算示波器通道波形");
+            else busyOverlay.Stop();
+        }
+
+        private Project sourceProject;
+        internal void ShowResult(Simulation result, Signal a, Signal b, string aTarget, string bTarget, string message, Project project = null)
+        {
+            sourceProject = project;
             simulation = result;
             traceA = a;
             traceB = b;
@@ -247,14 +250,6 @@ namespace ElectroForge.Desktop
             RefreshReadout();
         }
 
-        private double DisplayStart()
-        {
-            if (simulation == null || simulation.Time == null || simulation.Time.Count == 0) return 0;
-            var span = instrument.TimebaseMsPerDiv * 4 / 1000;
-            if (span <= 0) return simulation.Time[0];
-            return Math.Max(simulation.Time[0], simulation.Time[simulation.Time.Count - 1] - span);
-        }
-
         private void RefreshReadout()
         {
             quiet = true;
@@ -271,9 +266,13 @@ namespace ElectroForge.Desktop
                 var readingB = ReadingAt(traceB, secondsB);
                 CanvasReadingA = FormatAt(traceA, readingA);
                 CanvasReadingB = FormatAt(traceB, readingB);
+                connectionA.Text = traceA == null ? labelA : "A  " + CanvasReadingA + "  @ " +
+                    (secondsA * 1000).ToString("G5", CultureInfo.InvariantCulture) + " ms    " + labelA.Substring(4);
+                connectionB.Text = traceB == null ? labelB : "B  " + CanvasReadingB + "  @ " +
+                    (secondsB * 1000).ToString("G5", CultureInfo.InvariantCulture) + " ms    " + labelB.Substring(4);
                 var phaseDiff = simulation == null || traceA == null || traceB == null
                     ? double.NaN
-                    : SignalMetrics.PhaseDifferenceDegrees(simulation.Time, traceA, traceB, DisplayStart(), null);
+                    : SignalMetrics.PhaseDifferenceDegrees(simulation.Time, traceA, traceB, null, chart.ScopeEnd());
                 var phaseText = Circuit.Finite(phaseDiff)
                     ? " · 相位差(B−A) " + phaseDiff.ToString("+0.0;-0.0;0.0", CultureInfo.InvariantCulture) + "°" +
                       (Math.Abs(phaseDiff) < 0.5 ? "（同相）" : phaseDiff > 0 ? "（B超前）" : "（B滞后）")
@@ -283,8 +282,8 @@ namespace ElectroForge.Desktop
                         " ms · ΔV " + (readingB.Value - readingA.Value).ToString("G5", CultureInfo.InvariantCulture) + " V" + phaseText;
                 else
                     delta.Text = "双游标：在波形上单击设置选中的游标" + phaseText;
-                statsA.Text = Statistics(traceA, DisplayStart());
-                statsB.Text = Statistics(traceB, DisplayStart());
+                statsA.Text = Statistics(traceA);
+                statsB.Text = Statistics(traceB);
                 chart.SetScopeCursors(simulation == null ? (double?)null : secondsA,
                     simulation == null ? (double?)null : secondsB);
             }
@@ -307,12 +306,12 @@ namespace ElectroForge.Desktop
             return InstrumentFormat.Reading(value.Value, signal.Unit);
         }
 
-        private string Statistics(Signal signal, double from)
+        private string Statistics(Signal signal)
         {
             var prefix = signal == null ? "—" : signal == traceA ? "A" : "B";
             if (simulation == null) return prefix + "  统计待重算";
             if (signal == null) return prefix + "  未接线";
-            var stats = SignalMetrics.Analyze(simulation.Time, signal, from, null);
+            var stats = SignalMetrics.Analyze(simulation.Time, signal, null, chart.ScopeEnd());
             var frequency = Circuit.Finite(stats.FrequencyHz) ? InstrumentFormat.Compact(stats.FrequencyHz, "Hz") : "周期不足";
             var peak = Math.Max(Math.Abs(stats.Maximum), Math.Abs(stats.Minimum));
             return prefix + "  峰值 " + InstrumentFormat.Compact(peak, "V") +
@@ -328,7 +327,14 @@ namespace ElectroForge.Desktop
             var signals = new List<Signal>();
             if (traceA != null) signals.Add(new Signal { Name = labelA, Unit = traceA.Unit, Values = traceA.Values });
             if (traceB != null) signals.Add(new Signal { Name = labelB, Unit = traceB.Unit, Values = traceB.Values });
-            if (result != null && signals.Count > 0) Results.ExportCsv(this, result, signals, "electroforge-scope.csv");
+            if (result != null && signals.Count > 0)
+                Results.ExportCsv(this, result, signals, "electroforge-scope.csv",
+                    new MeasurementExportMetadata
+                    {
+                        Project = sourceProject,
+                        SourceLabel = "虚拟示波器",
+                        ReferenceSummary = labelA + "；" + labelB
+                    });
         }
 
         private void ExportImage()
@@ -343,6 +349,34 @@ namespace ElectroForge.Desktop
         {
             return new Label { AutoSize = true, ForeColor = color, Font = Theme.Small, AccessibleName = name,
                 Margin = new Padding(6, 8, 9, 2), TextAlign = ContentAlignment.MiddleLeft };
+        }
+
+        internal static void MeterLayout(Control host, Control toolbar, Label target, Label digits,
+            Label secondary, Label source, string wiring)
+        {
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5,
+                Padding = new Padding(16, 12, 16, 12), AutoScroll = true };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            for (var row = 0; row < 5; row++)
+                layout.RowStyles.Add(row == 2 ? new RowStyle(SizeType.Percent, 100) : new RowStyle(SizeType.AutoSize));
+            var help = Workspace.Button("接线说明", delegate {
+                MessageBox.Show(host, wiring, "接线说明", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            });
+            toolbar.Controls.Add(help);
+            layout.Controls.Add(toolbar, 0, 0);
+            target.Font = Theme.BodyBold;
+            layout.Controls.Add(target, 0, 1);
+            digits.AutoSize = false;
+            digits.MinimumSize = new Size(0, 72);
+            digits.Dock = DockStyle.Fill;
+            digits.TextAlign = ContentAlignment.MiddleCenter;
+            digits.BackColor = Theme.SurfaceAlt;
+            digits.Margin = new Padding(0, 10, 0, 4);
+            layout.Controls.Add(digits, 0, 2);
+            secondary.ForeColor = Theme.InkSoft;
+            layout.Controls.Add(secondary, 0, 3);
+            layout.Controls.Add(source, 0, 4);
+            host.Controls.Add(layout);
         }
 
         internal static FlowLayoutPanel Row(params Control[] items)
@@ -361,6 +395,7 @@ namespace ElectroForge.Desktop
             strip.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             strip.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             strip.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 140));
+            connection.Font = Theme.BodyBold;
             connection.AutoSize = false;
             connection.AutoEllipsis = true;
             connection.Dock = DockStyle.Fill;
@@ -382,7 +417,6 @@ namespace ElectroForge.Desktop
         private readonly Label target = ScopeViewReadout(Theme.InkSoft, "表计测量目标");
         private readonly Label value = ScopeViewReadout(Theme.Ink, "表计读数");
         private readonly Label secondary = ScopeViewReadout(Theme.Muted, "表计交流统计");
-        private readonly Label model = ScopeViewReadout(Theme.Muted, "表计模型");
         private readonly Label source = ScopeViewReadout(Theme.Muted, "表计求解状态");
         private readonly UiButton run;
         private readonly Action rerun;
@@ -402,52 +436,34 @@ namespace ElectroForge.Desktop
             rerun = run;
             Dock = DockStyle.Fill;
             BackColor = Theme.Surface;
-            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 7, Padding = new Padding(14, 10, 14, 8) };
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            Controls.Add(layout);
             mode = Workspace.Picker("直流工作点", "交流有效值");
-            mode.Width = 132;
+            mode.Width = 164;
             mode.AccessibleName = "表计测量模式";
             mode.SelectedIndex = instrument.AcMode ? 1 : 0;
             this.run = Workspace.Button("测量", "play", delegate { run(); }, true);
-            var settings = Workspace.Button(instrument.AcMode ? "瞬态设置…" : "工作点设置…", "settings", delegate { configure(); });
-            layout.Controls.Add(ScopePanel.Row(mode, this.run, settings,
-                Workspace.BarLabel("并联电压表以 V+ 为正端；串联电流表以 I+ → I− 为正方向")), 0, 0);
-            target.Dock = DockStyle.Fill;
-            layout.Controls.Add(target, 0, 1);
-            value.Font = Theme.Title;
+            var settings = Workspace.Button("仿真设置…", "settings", delegate { configure(); });
+            var digits = new Font("Consolas", 28f, FontStyle.Bold);
+            value.Font = digits;
+            value.Disposed += delegate { digits.Dispose(); };
+            value.ForeColor = Theme.Teal;
             value.Text = "—";
-            layout.Controls.Add(value, 0, 2);
-            layout.Controls.Add(secondary, 0, 3);
-            layout.Controls.Add(model, 0, 4);
-            layout.Controls.Add(new Label { Text = instrument.EffectiveKind == SchematicInstrument.Voltmeter
-                ? "接线：电压表与被测支路并联。表计内阻 10 MΩ 会并联进电路，读数即两端电压。\n" +
-                  "正方向：V+ 电位减 V− 电位；反接时读数为负。"
-                : "接线：电流表串入被测支路，断开原导线后串接 I+ 与 I−。表计 100 mΩ 采样电阻串入电路。\n" +
-                  "正方向：电流由 I+ 流入、I− 流出时读数为正。", ForeColor = Theme.Faint, Font = Theme.Small,
-                AutoSize = true, MaximumSize = new Size(760, 0), Margin = new Padding(2, 8, 2, 2) }, 0, 5);
-            source.Dock = DockStyle.Fill;
-            layout.Controls.Add(source, 0, 6);
+            ScopePanel.MeterLayout(this, ScopePanel.Row(mode, this.run, settings), target, value, secondary, source,
+                instrument.EffectiveKind == SchematicInstrument.Voltmeter
+                    ? "电压表并联在被测两点之间，内阻 10 MΩ。显示 V+ 相对 V− 的电压。"
+                    : "断开支路后串入电流表，采样电阻 100 mΩ。由 I+ 流向 I− 为正。");
             mode.SelectedIndexChanged += delegate
             {
                 instrument.AcMode = mode.SelectedIndex == 1;
                 if (changed != null) changed(instrument);
                 if (rerun != null) rerun();
             };
-            model.Text = SchematicInstrument.Model(instrument.EffectiveKind) + " · 由真实 ngspice 网表求解";
         }
 
         internal void SetBusy(bool busy) { run.Enabled = !busy; }
 
         internal void ShowResult(Simulation result, Signal signal, string destination, string message, string note, WaveformStatistics stats)
         {
-            target.Text = destination + (note == null ? "" : " · " + note);
+            target.Text = signal == null && note != null ? destination + " · " + note : destination;
             if (signal == null)
             {
                 value.Text = "—";
@@ -464,7 +480,7 @@ namespace ElectroForge.Desktop
             else
             {
                 value.Text = InstrumentFormat.Reading(SimulationProbes.ReadValue(result, signal), signal.Unit);
-                secondary.Text = "直流读数 · 符号为 V+ − V− 或 I+ → I−";
+                secondary.Text = instrument.EffectiveKind == SchematicInstrument.Voltmeter ? "直流电压 · V+ − V−" : "直流电流 · I+ → I−";
             }
             source.Text = message;
         }

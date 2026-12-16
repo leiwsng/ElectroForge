@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
 using System.IO;
@@ -55,20 +56,27 @@ namespace ElectroForge.Desktop
         private int agentAppliedRevision;
         private ToolStripItem undoAgent;
 
-        internal Workspace()
+        private readonly bool deferredStartup;
+        private StartupOverlay startupOverlay;
+
+        internal Workspace(bool deferredStartup = false)
         {
+            this.deferredStartup = deferredStartup;
+            if (!deferredStartup && BlenderPlugin.Find() != null) plugins.Register(new BlenderPlugin());
             Text = "ElectroForge";
             AccessibleName = "ElectroForge 中文电路工作台";
             StartPosition = FormStartPosition.CenterScreen;
             AutoScaleDimensions = new SizeF(96, 96);
             AutoScaleMode = AutoScaleMode.Dpi;
             MinimumSize = new Size(860, 575);
-            Size = new Size(1380, 900);
+            Size = new Size(1780, 1040);
             Load += delegate
             {
                 var area = Screen.FromControl(this).WorkingArea;
                 MinimumSize = new Size(Math.Min(MinimumSize.Width, area.Width), Math.Min(MinimumSize.Height, area.Height));
-                Size = new Size(Math.Min(Width, area.Width), Math.Min(Height, area.Height));
+                var targetW = Math.Min(1820, Math.Max(MinimumSize.Width, area.Width - 16));
+                var targetH = Math.Min(1080, Math.Max(MinimumSize.Height, area.Height - 16));
+                Size = new Size(Math.Min(targetW, area.Width), Math.Min(targetH, area.Height));
                 Location = new Point(area.Left + (area.Width - Width) / 2, area.Top + (area.Height - Height) / 2);
             };
             BackColor = Theme.AppBg;
@@ -103,14 +111,15 @@ namespace ElectroForge.Desktop
             runTransientButton = Button("瞬态", "scope", async delegate { await Run(true, "tran"); });
             pauseButton = Button("暂停", "pause", delegate { TogglePauseSimulation(); });
             stopButton = Button("停止", "stop", delegate { StopSimulation(); });
-            drawerToggle = Button("结果抽屉", "chevron-up", delegate { SetDrawer(!drawerOpen); });
+            var resultsButton = Button("仿真结果", "scope", delegate { ShowDetails(1); });
             var readoutsToggle = new UiCheck { Text = "就地读数", Switch = true, Checked = true, AutoSize = true, Margin = new Padding(2, 1, 8, 0) };
             readoutsToggle.CheckedChanged += delegate { view.ShowLiveReadouts = readoutsToggle.Checked; };
             tips.SetToolTip(runButton, "按当前分析模式运行仿真 (F5)");
             tips.SetToolTip(runTransientButton, "直接运行瞬态分析并刷新示波器波形 (Shift+F5)");
             tips.SetToolTip(pauseButton, "暂停/继续实时仿真，冻结当前波形与仪表读数");
             tips.SetToolTip(stopButton, "立即中止正在运行的仿真并关闭实时求解");
-            tips.SetToolTip(drawerToggle, "展开或收起底部内嵌波形与元件参数抽屉");
+            tips.SetToolTip(live, "停止编辑约 350 ms 后重算电路及各台仪器。关闭仪器窗口仍可在画布上查看读数。");
+            tips.SetToolTip(resultsButton, "打开独立结果窗口，查看仿真结果、元件参数和测量诊断");
             tips.SetToolTip(readoutsToggle, "在原理图命名节点与元件旁直接显示仿真电压与电流");
             var openBtn = Button("", "open", delegate { Open(); });
             var saveBtn = Button("", "save", delegate { Save(); });
@@ -126,7 +135,7 @@ namespace ElectroForge.Desktop
                 analysis, Button("设置", "settings", delegate { OpenSimulationSettings(); }),
                 runTransientButton, pauseButton, stopButton, live, readoutsToggle,
                 Separator(),
-                drawerToggle, MakeToolsButton()
+                resultsButton, MakeToolsButton()
             });
             UpdateTransportButtons();
             actions.Dock = DockStyle.Top;
@@ -157,7 +166,7 @@ namespace ElectroForge.Desktop
             tabs.SelectedIndexChanged += delegate
             {
                 if (tabs.SelectedTab != connections) view.CancelPlacement();
-                if (tabs.SelectedTab == modelTab) Refresh3D();
+                if (!switchingStage && tabs.SelectedTab == modelTab && currentStage == 1) Refresh3D();
                 OnBenchTabChanged();
             };
             root.Controls.Add(Workbench(), 0, 2);
@@ -170,8 +179,45 @@ namespace ElectroForge.Desktop
             agentPanel.Revision = () => revision;
             agentPanel.Analysis = CurrentAnalysis;
             agentPanel.UseResult = ApplyAgentResult;
-            SetProject(CreateWorkspaceSample(Samples.Divider), null);
-            SetStage(0);
+            if (deferredStartup)
+            {
+                startupOverlay = new StartupOverlay();
+                Controls.Add(startupOverlay);
+                startupOverlay.Start();
+                Shown += async delegate
+                {
+                    if (startupOverlay == null || IsDisposed) return;
+                    try
+                    {
+                        startupOverlay.SetProgress(0.22, "正在解析 KiCad 9.0 符号库…");
+                        var preloaded = await Task.Run(() => ReadBundledLibraryFiles());
+                        if (IsDisposed) return;
+                        startupOverlay.SetProgress(0.62, "正在检测本地扩展与渲染后端…");
+                        var hasBlender = await Task.Run(() => BlenderPlugin.Find() != null);
+                        if (IsDisposed) return;
+                        if (hasBlender) plugins.Register(new BlenderPlugin());
+                        startupOverlay.SetProgress(0.78, "正在构建元件库与默认工程…");
+                        CanvasCommand(() => ApplyBundledLibrary(preloaded));
+                        SetProject(CreateWorkspaceSample(Samples.Divider), null);
+                        SetStage(0);
+                        startupOverlay.SetProgress(1.0, "工作台已就绪");
+                        await Task.Delay(180);
+                    }
+                    finally
+                    {
+                        if (startupOverlay != null && !startupOverlay.IsDisposed)
+                        {
+                            startupOverlay.StopAndHide();
+                            startupOverlay = null;
+                        }
+                    }
+                };
+            }
+            else
+            {
+                SetProject(CreateWorkspaceSample(Samples.Divider), null);
+                SetStage(0);
+            }
             name.TextChanged += delegate { Changed(); RefreshExplorer(); };
             circuit.CellBeginEdit += BeginPartHistory;
             circuit.CellEndEdit += EndPartHistory;
@@ -194,7 +240,7 @@ namespace ElectroForge.Desktop
             {
                 if (running || instrumentRunning || simPaused) return;
                 rerun.Stop();
-                if (live.Checked) await Run(false);
+                if (live.Checked && currentStage == 0) await Run(false);
             };
             view.Wire += (from, to) => ChangeSchematic(() => SchematicConnections.Connect(Snapshot(), from, to));
             view.CanvasMenu += BuildCanvasMenu;
@@ -239,6 +285,7 @@ namespace ElectroForge.Desktop
             FormClosing += delegate(object _, FormClosingEventArgs e) { if (running || instrumentRunning || agentPanel.Running || !CanReplace()) e.Cancel = true; };
             KeyDown += async delegate(object _, KeyEventArgs e)
             {
+                if (e.KeyData == Keys.F1) { e.SuppressKeyPress = true; OpenUserGuide(); return; }
                 if (running) return;
                 if (currentStage == 1 && modelView != null && modelView.HandleDriveKey(e.KeyData))
                 { e.SuppressKeyPress = true; return; }
@@ -395,21 +442,21 @@ namespace ElectroForge.Desktop
             duration.Enabled = interval.Enabled = !running && analysis.SelectedIndex == 1;
         }
 
-        private void Changed()
+        private void Changed(bool keepModelFresh = false)
         {
             if (loading) return;
             if (!schematicHistoryChange) ClearSchematicHistory();
             dirty = true;
             revision++;
             UpdateAgentActions();
-            modelStale = true;
+            if (!keepModelFresh) modelStale = true;
             Text = "ElectroForge · " + name.Text.Trim() + " *";
             if (!simPaused)
             {
                 results.ShowResult(null);
                 InvalidateInstruments();
             }
-            else pendingAfterPause = true;
+            else { pendingAfterPause = true; results.MarkFrozen(); InvalidateInstruments(); }
             clearDiagnosis();
             ScheduleSimulation();
             RefreshChrome();
@@ -417,7 +464,7 @@ namespace ElectroForge.Desktop
 
         private void ScheduleSimulation()
         {
-            if (!live.Checked || loading || simPaused) return;
+            if (!live.Checked || loading || simPaused || currentStage != 0) return;
             rerun.Stop();
             rerun.Start();
         }
@@ -435,6 +482,11 @@ namespace ElectroForge.Desktop
                 pauseButton.Enabled = !busy;
             }
             if (stopButton != null) stopButton.Enabled = busy || live.Checked || simPaused;
+            foreach (var window in instrumentWindows.Values)
+            {
+                window.SetBusy(busy);
+                window.Form.Text = InstrumentWindowTitle(project, window.Instrument);
+            }
             if (header != null) { header.Busy = busy; header.Invalidate(); }
         }
 
@@ -479,7 +531,29 @@ namespace ElectroForge.Desktop
         private Simulation ExecuteSolver(ISolver solver, Project snapshot, string mode, CancellationToken token)
         {
             var spice = solver as SpiceSolver;
-            return spice != null ? spice.Run(snapshot, mode, token) : solver.Run(snapshot, mode);
+            var solution = spice != null ? spice.Run(snapshot, mode, token) : solver.Run(snapshot, mode);
+            ValidateReadings(solution, mode);
+            return solution;
+        }
+
+        private static void ValidateReadings(Simulation solution, string mode)
+        {
+            if (solution == null || solution.Analysis != mode || solution.Signals == null || solution.Signals.Count == 0)
+                throw new InvalidDataException("求解结果为空或分析类型不匹配。");
+            var axis = mode == "ac" ? solution.FrequencyHz : mode == "dc" ? solution.SweepVolts : solution.Time;
+            if (mode != "op")
+            {
+                if (axis == null || axis.Count == 0) throw new InvalidDataException("求解结果缺少采样坐标。");
+                for (var i = 0; i < axis.Count; i++)
+                    if (!Circuit.Finite(axis[i]) || (mode == "ac" && axis[i] <= 0) || (i > 0 && axis[i] < axis[i - 1]))
+                        throw new InvalidDataException("采样坐标无效或顺序错误。");
+            }
+            var count = mode == "op" ? 1 : axis.Count;
+            Func<List<double>, bool> valid = samples => samples != null && samples.Count == count && samples.All(Circuit.Finite);
+            foreach (var signal in solution.Signals)
+                if (signal == null || string.IsNullOrWhiteSpace(signal.Name) || string.IsNullOrWhiteSpace(signal.Unit) ||
+                    !valid(signal.Values) || (mode == "ac" && (!valid(signal.Real) || !valid(signal.Imaginary))))
+                    throw new InvalidDataException("信号名、单位、采样点数或数值无效，已停止显示。");
         }
 
         private void ShowMessage(string text, bool error = false)
@@ -526,6 +600,7 @@ namespace ElectroForge.Desktop
                 results.ShowResult(null);
                 RestoreMeasurement();
                 tabs.SelectedIndex = 0;
+                detailsWindow.Hide();
                 details.SelectedIndex = 0;
                 if (currentStage != 0) SetStage(0);
                 view.FitAll();
@@ -548,10 +623,15 @@ namespace ElectroForge.Desktop
         private Project Snapshot(bool validate = true)
         {
             if (!circuit.EndEdit()) throw new InvalidDataException("请先结束当前单元格编辑。");
-            return ReadProject(validate);
+            return ReadProject(validate, true);
         }
 
-        private Project ReadProject(bool validate)
+        private Project ReadOnlySnapshot()
+        {
+            return ReadProject(false, false);
+        }
+
+        private Project ReadProject(bool validate, bool deepCopy = true)
         {
             var snapshot = Project.Create(name.Text.Trim());
             snapshot.Id = project.Id;
@@ -567,6 +647,14 @@ namespace ElectroForge.Desktop
             snapshot.Blocks = modelView != null && modelView.CurrentForgeBlocks != null
                 ? modelView.CurrentForgeBlocks
                 : project.Blocks;
+            snapshot.BenchmarkKey = modelView != null && !string.IsNullOrEmpty(modelView.CurrentForgeBenchmarkKey)
+                ? modelView.CurrentForgeBenchmarkKey
+                : project.BenchmarkKey;
+            snapshot.BenchmarkRuleVersion = !string.IsNullOrEmpty(snapshot.BenchmarkKey)
+                ? (modelView != null && modelView.CurrentForgeBenchmarkRuleVersion > 0
+                    ? modelView.CurrentForgeBenchmarkRuleVersion
+                    : (project.BenchmarkRuleVersion > 0 ? project.BenchmarkRuleVersion : EngineeringBenchmarks.CurrentRuleVersion))
+                : 0;
             snapshot.PreferredAnalysis = CurrentAnalysis();
             snapshot.Environment = new Conditions { Lux = (double)light.Value, TempC = (double)temp.Value };
             snapshot.Stop = (double)(duration.Value / 1000);
@@ -585,7 +673,7 @@ namespace ElectroForge.Desktop
                     ImportedSymbol = source.ImportedSymbol });
             }
             if (validate) Circuit.Validate(snapshot, false);
-            return ProjectStore.Copy(snapshot);
+            return deepCopy ? ProjectStore.Copy(snapshot) : snapshot;
         }
 
         private void RefreshConnections()
@@ -769,6 +857,10 @@ namespace ElectroForge.Desktop
         {
             if (running || instrumentRunning) return;
             if (simPaused && manual) { simPaused = false; pendingAfterPause = false; }
+            lastSolvedRevision = 0;
+            results.ShowResult(null);
+            view.SetLiveSimulation(null, null);
+            RefreshWorkflowGuide();
             var currentRevision = revision;
             CancellationTokenSource cts = null;
             try
@@ -781,25 +873,34 @@ namespace ElectroForge.Desktop
                 running = true;
                 cts = new CancellationTokenSource();
                 activeRunCancellation = cts;
+                var busyTitle = mode == "tran" ? "正在运行瞬态仿真…" : mode == "ac" ? "正在执行交流扫频…" :
+                    mode == "dc" ? "正在运行直流扫描…" : "正在求解电路工作点…";
+                results.SetBusy(true, busyTitle);
                 UpdateTransportButtons();
                 if (manual)
                 {
                     circuit.Parent.Enabled = view.Enabled = false;
-                    ShowMessage(mode == "tran" ? "正在运行瞬态仿真…" : "正在求解…");
-                    results.ShowResult(null);
+                    ShowMessage(busyTitle);
                 }
                 var token = cts.Token;
                 var solved = await Task.Run(() => ExecuteSolver(solver, next, mode, token));
                 if (token.IsCancellationRequested) return;
                 if (revision != currentRevision || (!manual && (!live.Checked || simPaused))) return;
+                ShowSimulation(solved, next);
+                var meterErrors = live.Checked ? await RefreshLiveModes(next, solver, mode, currentRevision, token) : "";
+                if (token.IsCancellationRequested || revision != currentRevision) return;
                 lastSolvedRevision = currentRevision;
                 lastSolveMs = (int)solved.ElapsedMilliseconds;
                 lastSignalCount = solved.Signals != null ? solved.Signals.Count : 0;
-                ShowSimulation(solved, next);
                 RefreshWorkflowGuide();
                 if (manual)
                 {
                     ShowDetails(1);
+                }
+                if (!string.IsNullOrEmpty(meterErrors))
+                {
+                    ShowMessage("主分析完成，部分仪器未更新 · " + meterErrors, true);
+                    return;
                 }
                 var output = solved.Analysis == "op" ? solved.Signals.FirstOrDefault(signal => signal.Name == "v(out)" || signal.Name == "v(fan)") : null;
                 var brief = output == null ? "" : " · " + output.Name + " = " + output.Values[0].ToString("G5") + " " + output.Unit;
@@ -807,12 +908,23 @@ namespace ElectroForge.Desktop
                     (solved.Warnings != null && solved.Warnings.Count > 0 ? " · " + solved.Warnings.Count + " 条求解提示" : ""));
             }
             catch (OperationCanceledException) { ShowMessage("已停止仿真"); }
-            catch (Exception error) { if (revision == currentRevision) ShowMessage(error.Message, true); }
+            catch (Exception error)
+            {
+                if (revision == currentRevision)
+                {
+                    lastSolvedRevision = 0;
+                    results.ShowResult(null);
+                    InvalidateInstruments();
+                    RefreshWorkflowGuide();
+                    ShowMessage(error.Message, true);
+                }
+            }
             finally
             {
                 if (ReferenceEquals(activeRunCancellation, cts)) activeRunCancellation = null;
                 if (cts != null) cts.Dispose();
                 running = false;
+                results.SetBusy(false);
                 circuit.Parent.Enabled = view.Enabled = true;
                 UpdateTiming();
                 UpdateTransportButtons();

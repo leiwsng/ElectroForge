@@ -251,9 +251,11 @@ namespace ElectroForge.Desktop
         private readonly UiChip warnings = new UiChip { Icon = "warning", Fill = Theme.DangerSoft, Line = Theme.DangerSoft,
             Ink = Theme.Danger, Cursor = Cursors.Hand, Margin = new Padding(0, 3, 0, 0) };
         private readonly Panel empty = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Surface };
+        private readonly UiBusyOverlay busyOverlay = new UiBusyOverlay { Visible = false };
         private readonly UiButton csv;
         private readonly UiButton png;
         private readonly UiButton notes;
+        private Project project;
         private Simulation result;
         private List<Signal> displayedSignals = new List<Signal>();
         private int selectedProbe = -1;
@@ -291,6 +293,7 @@ namespace ElectroForge.Desktop
             table.Columns.Add("signal", "信号");
             table.Columns.Add("value", "仿真数值");
             table.Columns.Add("unit", "单位");
+            table.Columns.Add("reading", "工程读数");
             var fill = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Surface };
             graphs.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             graphs.RowStyles.Add(new RowStyle(SizeType.Percent, 0));
@@ -299,15 +302,28 @@ namespace ElectroForge.Desktop
             fill.Controls.Add(graphs);
             fill.Controls.Add(table);
             fill.Controls.Add(empty);
+            fill.Controls.Add(busyOverlay);
+            busyOverlay.BringToFront();
             empty.Paint += delegate(object sender, PaintEventArgs e)
             {
-                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                var top = Math.Max(20, empty.Height / 2 - 62);
-                Theme.DrawIcon(e.Graphics, "scope", new RectangleF(empty.Width / 2f - 24, top, 48, 48), Theme.Faint);
-                Theme.Label(e.Graphics, "还没有仿真结果", Theme.BodyBold, new Rectangle(0, top + 60, empty.Width, 22), Theme.InkSoft,
+                var g = e.Graphics;
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                var cardW = Math.Min(360, Math.Max(220, empty.Width - 48));
+                var cardH = 152;
+                var cardX = Math.Max(12, (empty.Width - cardW) / 2);
+                var cardY = Math.Max(16, (empty.Height - cardH) / 2);
+                var card = new Rectangle(cardX, cardY, cardW, cardH);
+                Theme.FillRoundedGradient(g, card, 12, Theme.Blend(Theme.SurfaceAlt, Color.White, Theme.IsLight ? 0.35f : 0.04f), Theme.SurfaceAlt);
+                Theme.StrokeRounded(g, card, 12, Theme.Border);
+                Theme.DrawTopBevel(g, card, 12, Theme.IsLight ? 70 : 24);
+                var badge = new Rectangle(card.X + (card.Width - 48) / 2, card.Y + 22, 48, 48);
+                Theme.FillRounded(g, badge, 14, Theme.AccentSoft);
+                Theme.StrokeRounded(g, badge, 14, Theme.AccentBorder);
+                Theme.DrawIcon(g, "scope", new RectangleF(badge.X + 10, badge.Y + 10, 28, 28), Theme.Accent);
+                Theme.Label(g, "还没有仿真结果", Theme.BodyBold, new Rectangle(card.X + 16, badge.Bottom + 12, card.Width - 32, 22), Theme.Ink,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine);
-                Theme.Label(e.Graphics, "按 F5 运行仿真，或打开「实时」在停止编辑后自动重算", Theme.Small,
-                    new Rectangle(0, top + 84, empty.Width, 20), Theme.Muted,
+                Theme.Label(g, "按 F5 运行仿真，或打开「实时」在停止编辑后自动重算", Theme.Small,
+                    new Rectangle(card.X + 16, badge.Bottom + 36, card.Width - 32, 20), Theme.Muted,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine);
             };
             root.Controls.Add(fill, 0, 1);
@@ -346,8 +362,48 @@ namespace ElectroForge.Desktop
             ShowResult(null);
         }
 
-        internal void ShowResult(Simulation value)
+        internal void MarkFrozen()
         {
+            if (result == null) return;
+            frozen = true;
+            RequestRender();
+        }
+
+        private bool frozen;
+        private bool busy;
+        internal bool IsBusy { get { return busy; } }
+
+        internal void SetBusy(bool value, string message = null)
+        {
+            busy = value;
+            if (value)
+            {
+                busyOverlay.Start(string.IsNullOrWhiteSpace(message) ? "正在求解电路…" : message, "正在调用求解器并生成波形数据");
+                busyOverlay.BringToFront();
+            }
+            else
+            {
+                busyOverlay.Stop();
+            }
+            if (IsHandleCreated && !Disposing && !IsDisposed)
+            {
+                png.Enabled = csv.Enabled = !frozen && !busy && result != null;
+                if (busy)
+                {
+                    status.ForeColor = Theme.Accent;
+                    status.Text = string.IsNullOrWhiteSpace(message) ? "正在求解…" : message;
+                }
+                else
+                {
+                    RequestRender();
+                }
+            }
+        }
+
+        internal void ShowResult(Simulation value, Project sourceProject = null)
+        {
+            frozen = false;
+            project = value == null ? null : sourceProject;
             result = value;
             displayedSignals = value == null ? new List<Signal>() : value.Signals.ToList();
             selectedProbe = -1;
@@ -411,11 +467,15 @@ namespace ElectroForge.Desktop
             graphs.RowStyles[1].Height = ac ? 50 : 0;
             table.Visible = value != null && !plotted;
             empty.Visible = value == null;
+            png.Visible = plotted;
+            png.Enabled = csv.Enabled = !frozen && !busy;
             csv.Visible = notes.Visible = value != null;
             solver.Visible = value != null;
             warnings.Visible = hasWarnings;
-            status.Text = value == null ? "仿真结果" : value.Analysis == "tran" ? "瞬态波形" :
+            status.Text = busy ? "正在求解…" : value == null ? "仿真结果" : value.Analysis == "tran" ? "瞬态波形" :
                 value.Analysis == "dc" ? "直流扫描" : ac ? "交流扫频 · 波特图" : "直流工作点";
+            status.ForeColor = busy ? Theme.Accent : frozen ? Theme.Danger : Theme.Ink;
+            if (!busy && frozen) status.Text = "已冻结 · 电路已改动，请重新求解";
             status.AccessibleDescription = value == null || value.Warnings == null ? "" : string.Join("；", value.Warnings);
             if (value == null) return;
             if (plotted)
@@ -432,7 +492,9 @@ namespace ElectroForge.Desktop
             else
             {
                 foreach (var item in displayedSignals) AddSignalRow(item);
-                if (selectedProbe >= 0) table.CurrentCell = table.Rows[selectedProbe].Cells[0];
+                var preferred = selectedProbe >= 0 ? selectedProbe : displayedSignals.FindIndex(s =>
+                    string.Equals(s.Name, "v(out)", StringComparison.OrdinalIgnoreCase));
+                if (preferred >= 0) table.CurrentCell = table.Rows[preferred].Cells[0];
             }
         }
 
@@ -446,7 +508,13 @@ namespace ElectroForge.Desktop
 
         private void AddSignalRow(Signal item)
         {
-            table.Rows.Add(item.Name, item.Values[0].ToString("G8", CultureInfo.InvariantCulture), item.Unit);
+            double value = item.Values[0], magnitude = Math.Abs(value);
+            var scale = magnitude >= 1e3 ? 1e3 : magnitude >= 1 || magnitude == 0 ? 1 :
+                magnitude >= 1e-3 ? 1e-3 : magnitude >= 1e-6 ? 1e-6 : magnitude >= 1e-9 ? 1e-9 : 1;
+            if (item.Unit != "A" && item.Unit != "V" && item.Unit != "W") scale = 1;
+            var prefix = scale == 1e3 ? "k" : scale == 1e-3 ? "m" : scale == 1e-6 ? "µ" : scale == 1e-9 ? "n" : "";
+            table.Rows.Add(item.Name, value.ToString("G8", CultureInfo.InvariantCulture), item.Unit,
+                (value / scale).ToString("G6", CultureInfo.InvariantCulture) + " " + prefix + item.Unit);
         }
 
         private void ShowNotes()
@@ -457,45 +525,54 @@ namespace ElectroForge.Desktop
             MessageBox.Show(this, string.Join(Environment.NewLine, lines), "模型与求解说明");
         }
 
-        private void Export()
+        internal bool CanExportSignals { get { return !frozen && result != null && displayedSignals.Count > 0; } }
+
+        internal void Export()
         {
-            if (result != null) ExportCsv(this, result, displayedSignals.ToList(), "electroforge.csv");
+            if (CanExportSignals)
+                ExportCsv(this, result, displayedSignals.ToList(), "electroforge.csv",
+                    new MeasurementExportMetadata { Project = project, SourceLabel = "主仿真结果窗口" });
         }
 
-        private void ExportImage()
+        internal bool CanExportWaveform { get { return CanExportSignals && result.Analysis != "op"; } }
+
+        internal void ExportImage()
         {
-            if (result == null || result.Analysis == "op") return;
-            using (var save = new SaveFileDialog { Filter = "PNG 图片 (*.png)|*.png", FileName = "electroforge-waveform.png" })
+            if (!CanExportWaveform) return;
+            var defaultName = result != null && result.Analysis == "ac" ? "electroforge-bode.png" : "electroforge-waveform.png";
+            using (var save = new SaveFileDialog { Filter = "PNG 图片 (*.png)|*.png", FileName = defaultName })
                 if (save.ShowDialog(this) == DialogResult.OK)
-                    chart.ExportPng(save.FileName);
+                    ExportImageTo(save.FileName);
         }
 
-        internal static void ExportCsv(IWin32Window owner, Simulation result, List<Signal> signals, string name)
+        internal void ExportImageTo(string path, int width = 1400, int height = 760)
+        {
+            if (!CanExportWaveform) return;
+            if (renderPending) RenderResult();
+            if (result != null && result.Analysis == "ac" && phaseChart.HasTrace)
+            {
+                var panelHeight = Math.Max(420, height > 760 ? height / 2 : 480);
+                var magUnit = chart.PrimaryUnit;
+                var phaseUnit = phaseChart.PrimaryUnit;
+                var magBadge = string.IsNullOrEmpty(magUnit) ? "幅值响应" : "幅值响应 (" + magUnit + ")";
+                var phaseBadge = string.IsNullOrEmpty(phaseUnit) ? "相位响应" : "相位响应 (" + phaseUnit + ")";
+                Waveform.ExportStackedPng(chart, phaseChart, path, width, panelHeight, panelHeight, magBadge, phaseBadge);
+            }
+            else
+            {
+                chart.ExportPng(path, width, height);
+            }
+        }
+
+        internal static void ExportCsv(IWin32Window owner, Simulation result, List<Signal> signals, string name,
+            MeasurementExportMetadata metadata = null)
         {
             using (var dialog = new SaveFileDialog { Filter = "CSV 文件 (*.csv)|*.csv", DefaultExt = "csv", FileName = name })
             {
                 if (dialog.ShowDialog(owner) != DialogResult.OK) return;
                 try
                 {
-                    using (var output = new StreamWriter(dialog.FileName, false, new UTF8Encoding(true)))
-                    {
-                        if (result.Analysis == "op")
-                        {
-                            output.WriteLine("signal,value,unit");
-                            foreach (var signal in signals)
-                                output.WriteLine(signal.Name + "," + Circuit.Number(signal.Values[0]) + "," + signal.Unit);
-                        }
-                        else
-                        {
-                            var ac = result.Analysis == "ac";
-                            var axis = ac ? result.FrequencyHz : result.Analysis == "dc" ? result.SweepVolts : result.Time;
-                            var columns = ac ? signals.SelectMany(s => new[] { s, AcTrace(s, false), AcTrace(s, true) }).Where(s => s != null).ToList() : signals;
-                            output.WriteLine((ac ? "frequency_Hz," : result.Analysis == "dc" ? "sweep_V," : "time_s,") +
-                                string.Join(",", columns.Select(s => s.Name + "_" + (s.Unit == "°" ? "deg" : s.Unit))));
-                            for (var n = 0; n < axis.Count; n++)
-                                output.WriteLine(Circuit.Number(axis[n]) + "," + string.Join(",", columns.Select(s => Circuit.Number(s.Values[n]))));
-                        }
-                    }
+                    MeasurementExport.WriteCsvWithNotes(dialog.FileName, result, signals, metadata);
                 }
                 catch (Exception error) { MessageBox.Show(owner, error.Message, "CSV 导出失败"); }
             }
@@ -505,7 +582,7 @@ namespace ElectroForge.Desktop
 
         internal string ShowProbe(Func<Simulation, Signal> measure)
         {
-            if (result == null) return null;
+            if (result == null || frozen) return null;
             var signal = measure(result);
             if (signal == null || signal.Values.Count == 0) return null;
             var index = displayedSignals.FindIndex(item => string.Equals(item.Name, signal.Name, StringComparison.OrdinalIgnoreCase));
@@ -564,7 +641,7 @@ namespace ElectroForge.Desktop
         internal void SetTimeAxis() { xLabel = "时间 (ms)"; scale = 1000; logAxis = false; Invalidate(); }
         internal void SetAxis(string label, bool logarithmic = false) { xLabel = label; scale = 1; logAxis = logarithmic; Invalidate(); }
 
-        private double ScopeEnd()
+        internal double ScopeEnd()
         {
             return scopeSpanSeconds.HasValue ? time[0] + scopeSpanSeconds.Value : time[time.Count - 1];
         }
@@ -592,22 +669,67 @@ namespace ElectroForge.Desktop
         private Size exportSize;
         private int RenderWidth { get { return exportSize.Width > 0 ? exportSize.Width : Width; } }
         private int RenderHeight { get { return exportSize.Height > 0 ? exportSize.Height : Height; } }
+        internal bool HasTrace { get { return (signal != null || comparison != null) && time != null && time.Count >= 2; } }
+        internal string PrimaryUnit { get { var p = signal ?? comparison; return p != null ? p.Unit : null; } }
 
-        internal void ExportPng(string path, int width = 1400, int height = 760)
+        internal Bitmap RenderBitmap(int width = 1400, int height = 760, string cornerBadge = null)
         {
-            var previous = exportSize;
+            var previousSize = exportSize;
+            var previousCompact = Compact;
             exportSize = new Size(width, height);
+            Compact = false;
+            var bitmap = new Bitmap(width, height);
             try
             {
-                using (var bitmap = new Bitmap(width, height))
                 using (var g = Graphics.FromImage(bitmap))
                 {
                     g.Clear(Theme.Canvas);
                     OnPaint(new PaintEventArgs(g, new Rectangle(0, 0, width, height)));
-                    bitmap.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+                    if (!string.IsNullOrWhiteSpace(cornerBadge))
+                    {
+                        var textSize = Theme.Measure(cornerBadge, Theme.Small);
+                        var badgeRect = new Rectangle(width - textSize.Width - 36, 8, textSize.Width + 12, 20);
+                        Theme.Label(g, cornerBadge, Theme.Small, badgeRect, Theme.Muted,
+                            TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+                    }
                 }
+                return bitmap;
             }
-            finally { exportSize = previous; }
+            catch
+            {
+                bitmap.Dispose();
+                throw;
+            }
+            finally
+            {
+                exportSize = previousSize;
+                Compact = previousCompact;
+            }
+        }
+
+        internal void ExportPng(string path, int width = 1400, int height = 760)
+        {
+            using (var bitmap = RenderBitmap(width, height))
+                bitmap.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+        }
+
+        internal static void ExportStackedPng(Waveform top, Waveform bottom, string path,
+            int width = 1400, int topHeight = 480, int bottomHeight = 480,
+            string topBadge = null, string bottomBadge = null)
+        {
+            const int dividerHeight = 2;
+            using (var topBmp = top.RenderBitmap(width, topHeight, topBadge))
+            using (var bottomBmp = bottom.RenderBitmap(width, bottomHeight, bottomBadge))
+            using (var combined = new Bitmap(width, topHeight + bottomHeight + dividerHeight))
+            using (var g = Graphics.FromImage(combined))
+            using (var divider = new Pen(Theme.Border, 1f))
+            {
+                g.Clear(Theme.Canvas);
+                g.DrawImageUnscaled(topBmp, 0, 0);
+                g.DrawLine(divider, 24, topHeight, width - 24, topHeight);
+                g.DrawImageUnscaled(bottomBmp, 0, topHeight + dividerHeight);
+                combined.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+            }
         }
 
         private RectangleF ScopePlotArea(Size label)
@@ -617,10 +739,28 @@ namespace ElectroForge.Desktop
             return new RectangleF(side, top, RenderWidth - 2 * side, RenderHeight - top - 2 * label.Height - 6);
         }
 
+        internal static IEnumerable<int> Envelope(IList<double> values, int end, int stride)
+        {
+            for (int start = 0; start < end; start += stride)
+            {
+                int low = start, high = start;
+                for (int j = start + 1; j < Math.Min(end, start + stride); j++)
+                {
+                    if (values[j] < values[low]) low = j;
+                    if (values[j] > values[high]) high = j;
+                }
+                if (start == 0 && low != 0 && high != 0) yield return 0;
+                yield return Math.Min(low, high);
+                if (low != high) yield return Math.Max(low, high);
+            }
+        }
+
         private RectangleF PlotArea()
         {
-            return Compact ? new RectangleF(76, 24, RenderWidth - 108, RenderHeight - 61) :
-                new RectangleF(76, 38, RenderWidth - 108, RenderHeight - 88);
+            var left = exportSize.Width > 0 ? 124f : 76f;
+            var padX = left + 32f;
+            return Compact ? new RectangleF(left, 24, RenderWidth - padX, RenderHeight - 61) :
+                new RectangleF(left, 38, RenderWidth - padX, RenderHeight - 88);
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -640,7 +780,18 @@ namespace ElectroForge.Desktop
             SignalBounds(primary, scopeMode ? signal == null ? secondaryScale : primaryScale : null, scopeMode, out min, out max);
             bMin = min;
             bMax = max;
-            if (scopeMode && comparison != null) SignalBounds(comparison, secondaryScale, true, out bMin, out bMax);
+            if (scopeMode)
+            {
+                if (comparison != null) SignalBounds(comparison, secondaryScale, true, out bMin, out bMax);
+                if (signal != null && comparison != null && !primaryScale.HasValue && !secondaryScale.HasValue)
+                {
+                    // A common voltage scale preserves the relative levels of the two traces.
+                    min = bMin = Math.Min(min, bMin);
+                    max = bMax = Math.Max(max, bMax);
+                }
+                if (!primaryScale.HasValue) PadScopeBounds(ref min, ref max);
+                if (!secondaryScale.HasValue) PadScopeBounds(ref bMin, ref bMax);
+            }
             else if (comparison != null)
             {
                 min = bMin = Math.Min(min, comparison.Values.Min());
@@ -657,8 +808,10 @@ namespace ElectroForge.Desktop
             }
 
             var box = Rectangle.Round(area);
-            Theme.FillRounded(g, box, 6, Theme.SurfaceAlt);
-            using (var grid = new Pen(Theme.ChartGrid))
+            Theme.FillRoundedGradient(g, box, 8,
+                Theme.Blend(Theme.SurfaceAlt, Color.Black, Theme.IsLight ? 0.01f : 0.18f),
+                Theme.SurfaceAlt);
+            using (var grid = new Pen(Theme.ChartGrid) { DashStyle = DashStyle.Dot })
             using (var trace = new Pen(Theme.TraceA, 2.2f))
             using (var secondary = new Pen(Theme.TraceB, 2f))
             {
@@ -697,7 +850,8 @@ namespace ElectroForge.Desktop
                 {
                     var points = new List<PointF>();
                     var stride = Math.Max(1, (lastPoint + 1) / Math.Max(500, (int)area.Width * 3));
-                    for (var i = 0; i < lastPoint; i += stride)
+                    // Keep both extrema in time order so an isolated spike survives display decimation.
+                    foreach (var i in Envelope(item.Values, lastPoint, stride))
                         points.Add(Map(AxisCoordinate(time[i]), item.Values[i], first, last, low, high, area));
                     points.Add(Map(AxisCoordinate(time[lastPoint]), item.Values[lastPoint], first, last, low, high, area));
                     if (fill && points.Count > 2)
@@ -707,6 +861,16 @@ namespace ElectroForge.Desktop
                         using (var brush = new LinearGradientBrush(area, Color.FromArgb(42, Theme.TraceA),
                             Color.FromArgb(0, Theme.TraceA), LinearGradientMode.Vertical))
                             g.FillPolygon(brush, polygon.ToArray());
+                    }
+                    if (!Theme.IsLight && points.Count >= 2)
+                    {
+                        using (var glow = new Pen(Color.FromArgb(46, pen.Color), 5.6f)
+                        {
+                            LineJoin = LineJoin.Round,
+                            StartCap = LineCap.Round,
+                            EndCap = LineCap.Round
+                        })
+                            g.DrawLines(glow, points.ToArray());
                     }
                     g.DrawLines(pen, points.ToArray());
                 };
@@ -727,18 +891,23 @@ namespace ElectroForge.Desktop
                         var text = label + " " + (seconds.Value * scale).ToString("G5") + " ms";
                         var width = Theme.Measure(text, font).Width + 8;
                         var left = Math.Max(area.Left, Math.Min(area.Right - width, x - width / 2));
-                        var labelBox = new Rectangle((int)left, (int)area.Top + 3, width, 16);
+                        var labelBox = new Rectangle((int)left, (int)area.Top + 3, width, verticalLabelHeight);
                         using (var back = new SolidBrush(Color.FromArgb(225, Theme.Surface)))
                             g.FillRectangle(back, labelBox);
                         Theme.Label(g, text, font, labelBox, color, TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine);
                     };
-                    guide(pinnedTime, Theme.TraceA, "A");
-                    guide(pinnedTime2, Theme.TraceB, "B");
-                    if (pinnedTime.HasValue && pinnedTime2.HasValue)
+                    if (pinnedTime == pinnedTime2)
+                        guide(pinnedTime, Theme.Ink, "A/B");
+                    else
+                    {
+                        guide(pinnedTime, Theme.TraceA, "A");
+                        guide(pinnedTime2, Theme.TraceB, "B");
+                    }
+                    if (pinnedTime.HasValue && pinnedTime2.HasValue && pinnedTime != pinnedTime2)
                     {
                         var delta = Math.Abs(pinnedTime2.Value - pinnedTime.Value) * scale;
                         var text = "Δt " + delta.ToString("G5") + " ms · 1/Δt " + (delta > 0 ? (1000 / delta).ToString("G5") + " Hz" : "—");
-                        Theme.Label(g, text, font, new Rectangle((int)area.Left + 4, (int)area.Bottom - 19, (int)area.Width - 8, 16),
+                        Theme.Label(g, text, font, new Rectangle((int)area.Left + 4, (int)area.Bottom - verticalLabelHeight - 3, (int)area.Width - 8, verticalLabelHeight),
                             Theme.Muted, TextFormatFlags.Right | TextFormatFlags.SingleLine);
                     }
                     return;
@@ -761,7 +930,12 @@ namespace ElectroForge.Desktop
                 {
                     var axisValue = AxisValue(first + (last - first) * (cursor.Value - area.Left) / area.Width);
                     var index = time.BinarySearch(axisValue);
-                    if (index < 0) index = Math.Min(time.Count - 1, ~index);
+                    if (index < 0)
+                    {
+                        index = Math.Min(time.Count - 1, ~index);
+                        if (index > 0 && AxisCoordinate(axisValue) - AxisCoordinate(time[index - 1]) <
+                            AxisCoordinate(time[index]) - AxisCoordinate(axisValue)) index--;
+                    }
                     var position = Map(AxisCoordinate(time[index]), signal.Values[index], first, last, min, max, area);
                     using (var guide = new Pen(Theme.Muted) { DashStyle = DashStyle.Dash })
                         g.DrawLine(guide, position.X, area.Top + 3, position.X, area.Bottom - 3);
@@ -788,6 +962,13 @@ namespace ElectroForge.Desktop
 
         private double AxisCoordinate(double value) { return logAxis ? Math.Log10(value) : value; }
         private double AxisValue(double coordinate) { return logAxis ? Math.Pow(10, coordinate) : coordinate; }
+
+        private static void PadScopeBounds(ref double low, ref double high)
+        {
+            var margin = (high - low) * 0.05;
+            low -= margin;
+            high += margin;
+        }
 
         private static void SignalBounds(Signal item, double? voltsPerDivision, bool includeZero, out double min, out double max)
         {
@@ -838,6 +1019,121 @@ namespace ElectroForge.Desktop
         private static PointF Map(double t, double v, double first, double last, double min, double max, RectangleF r)
         {
             return new PointF(r.Left + (float)((t - first) / (last - first)) * r.Width, r.Bottom - (float)((v - min) / (max - min)) * r.Height);
+        }
+    }
+
+    internal sealed class UiBusyOverlay : Control
+    {
+        private readonly Timer timer = new Timer { Interval = 33 };
+        private DateTime startedUtc;
+        private float phase;
+        private string title = "正在求解…";
+        private string subtitle = "请稍候";
+
+        internal bool IsAnimating { get { return Visible && timer.Enabled; } }
+
+        internal UiBusyOverlay()
+        {
+            Dock = DockStyle.Fill;
+            DoubleBuffered = true;
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            BackColor = Theme.Surface;
+            AccessibleName = "求解加载动画";
+            timer.Tick += delegate
+            {
+                phase = (phase + 0.14f) % (float)(Math.PI * 2.0);
+                Invalidate();
+            };
+        }
+
+        internal void Start(string heading, string detail = null)
+        {
+            title = string.IsNullOrWhiteSpace(heading) ? "正在求解…" : heading;
+            subtitle = string.IsNullOrWhiteSpace(detail) ? "请稍候" : detail;
+            startedUtc = DateTime.UtcNow;
+            BackColor = Theme.Surface;
+            Visible = true;
+            BringToFront();
+            if (!timer.Enabled) timer.Start();
+            Invalidate();
+        }
+
+        internal void Stop()
+        {
+            if (timer.Enabled) timer.Stop();
+            Visible = false;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                timer.Stop();
+                timer.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.Clear(Theme.Surface);
+
+            var cx = Width / 2f;
+            var cy = Math.Max(68f, Height / 2f - 28f);
+            if (!Theme.IsLight && Width > 120 && Height > 120)
+            {
+                using (var glowPath = new GraphicsPath())
+                {
+                    glowPath.AddEllipse(cx - 120f, cy - 90f, 240f, 210f);
+                    using (var pgb = new PathGradientBrush(glowPath))
+                    {
+                        pgb.CenterPoint = new PointF(cx, cy + 8f);
+                        pgb.CenterColor = Color.FromArgb(26, Theme.Accent);
+                        pgb.SurroundColors = new[] { Color.FromArgb(0, Theme.Surface) };
+                        g.FillEllipse(pgb, cx - 120f, cy - 90f, 240f, 210f);
+                    }
+                }
+            }
+            var radius = 24f;
+            var ringRect = new RectangleF(cx - radius, cy - radius, radius * 2f, radius * 2f);
+
+            using (var track = new Pen(Theme.Border, 3.2f))
+            using (var arc = new Pen(Theme.Accent, 3.4f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+            using (var innerArc = new Pen(Theme.TraceB, 2.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+            {
+                g.DrawEllipse(track, ringRect);
+                var sweepDeg = 105f + 45f * (float)Math.Sin(phase * 1.5f);
+                var startDeg = phase * 180f / (float)Math.PI * 2.1f;
+                g.DrawArc(arc, ringRect, startDeg, sweepDeg);
+
+                var inner = new RectangleF(cx - 13f, cy - 13f, 26f, 26f);
+                g.DrawArc(innerArc, inner, -startDeg * 1.35f, 85f);
+            }
+
+            // Animated subtle sine pulse bar beneath the spinner
+            var waveW = Math.Min(180f, Math.Max(80f, Width - 80f));
+            var waveLeft = cx - waveW / 2f;
+            var waveY = cy + 40f;
+            var pts = new PointF[37];
+            for (var i = 0; i < pts.Length; i++)
+            {
+                var u = i / (float)(pts.Length - 1);
+                var env = (float)Math.Sin(u * Math.PI);
+                var y = waveY + (float)Math.Sin(u * Math.PI * 4.0 - phase * 2.5) * 6.5f * env;
+                pts[i] = new PointF(waveLeft + u * waveW, y);
+            }
+            using (var wavePen = new Pen(Color.FromArgb(165, Theme.TraceA), 1.8f))
+                g.DrawLines(wavePen, pts);
+
+            var elapsed = Math.Max(0.0, (DateTime.UtcNow - startedUtc).TotalSeconds);
+            var elapsedText = subtitle + " · 已用 " + elapsed.ToString("0.0", CultureInfo.InvariantCulture) + " s";
+            Theme.Label(g, title, Theme.BodyBold, new Rectangle(16, (int)(cy + 56), Math.Max(40, Width - 32), 24),
+                Theme.Ink, TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine);
+            Theme.Label(g, elapsedText, Theme.Small, new Rectangle(16, (int)(cy + 82), Math.Max(40, Width - 32), 20),
+                Theme.Muted, TextFormatFlags.HorizontalCenter | TextFormatFlags.SingleLine);
         }
     }
 }

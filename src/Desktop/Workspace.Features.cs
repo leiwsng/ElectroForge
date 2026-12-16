@@ -127,7 +127,7 @@ namespace ElectroForge.Desktop
             catch (Exception error) { ShowMessage(error.Message, true); RefreshConnections(); }
         }
 
-        private void ApplySchematic(Project next, bool fromForge = false)
+        private void ApplySchematic(Project next, bool fromForge = false, bool positionsOnly = false)
         {
             Circuit.Validate(next, false);
             var previous = schematicHistoryChange ? null : Snapshot();
@@ -135,15 +135,28 @@ namespace ElectroForge.Desktop
             try
             {
                 project = next;
-                circuit.Rows.Clear();
-                foreach (var part in next.Parts) AddRow(part);
+                if (positionsOnly && circuit.Rows.Count == next.Parts.Count)
+                {
+                    for (var i = 0; i < next.Parts.Count; i++)
+                        circuit.Rows[i].Tag = next.Parts[i];
+                }
+                else
+                {
+                    circuit.SuspendLayout();
+                    try
+                    {
+                        circuit.Rows.Clear();
+                        foreach (var part in next.Parts) AddRow(part);
+                    }
+                    finally { circuit.ResumeLayout(false); }
+                    UpdateTerminalCells(next);
+                }
                 view.Project = next;
-                UpdateTerminalCells(next);
             }
             finally { loading = false; }
             if (previous != null) RememberSchematic(previous, next);
             schematicHistoryChange = true;
-            try { Changed(); }
+            try { Changed(positionsOnly); }
             finally { schematicHistoryChange = false; }
             // A synchronous echo of a Forge edit would reset its camera and undo stacks.
             if (fromForge) modelStale = false;
@@ -171,7 +184,7 @@ namespace ElectroForge.Desktop
                     if (device != null) { device.X = x; device.Y = y; }
                     if (scope != null) { scope.X = x; scope.Y = y; }
                 }
-                ApplySchematic(next);
+                ApplySchematic(next, false, true);
             }
             catch (Exception error) { ShowMessage(error.Message, true); RefreshConnections(); }
         }
@@ -294,7 +307,6 @@ namespace ElectroForge.Desktop
             }
             ApplySchematic(next);
             tabs.SelectedIndex = 0;
-            details.SelectedIndex = 0;
             ShowMessage("已放置 " + instance.Name + " · " + definition.Name + "，双击可编辑端口与参数。");
         }
 
@@ -401,75 +413,78 @@ namespace ElectroForge.Desktop
             }
         }
 
-        private void Refresh3D()
+        private void EnsureModelView()
         {
-            try
+            if (modelView != null) return;
+            modelView = new Preview3D();
+            modelView.MechanicalChanged += world =>
             {
-                if (modelView == null)
+                project.Mechanical = world;
+                Changed();
+            };
+            modelView.BlocksChanged += (blocks, preserveCircuit) =>
+            {
+                project.Blocks = blocks;
+                if (preserveCircuit)
                 {
-                    modelView = new Preview3D();
-                    modelView.MechanicalChanged += world =>
-                    {
-                        project.Mechanical = world;
-                        Changed();
-                    };
-                    modelView.BlocksChanged += (blocks, preserveCircuit) =>
-                    {
-                        project.Blocks = blocks;
-                        if (preserveCircuit)
-                        {
-                            dirty = true;
-                            revision++;
-                            UpdateAgentActions();
-                            Text = "ElectroForge · " + name.Text.Trim() + " *";
-                            RefreshChrome();
-                            return;
-                        }
-                        if (blocks != null && blocks.Instances != null && blocks.Wires != null && blocks.Wires.Count > 0)
-                        {
-                            try
-                            {
-                                int nets;
-                                var next = Snapshot(false);
-                                next.Blocks = blocks;
-                                BlockCircuitSync.SyncToProject(blocks, next, out nets);
-                                if (next.Parts.Count > 0)
-                                {
-                                    ApplySchematic(next, true);
-                                    return;
-                                }
-                            }
-                            catch { }
-                        }
-                        Changed();
-                    };
-                    modelView.SyncSchematicRequested += blocks =>
+                    dirty = true;
+                    revision++;
+                    UpdateAgentActions();
+                    Text = "ElectroForge · " + name.Text.Trim() + " *";
+                    RefreshChrome();
+                    return;
+                }
+                if (blocks != null && blocks.Instances != null && blocks.Wires != null && blocks.Wires.Count > 0)
+                {
+                    try
                     {
                         int nets;
                         var next = Snapshot(false);
                         next.Blocks = blocks;
                         BlockCircuitSync.SyncToProject(blocks, next, out nets);
-                        ApplySchematic(next, true);
-                        view.FitAll();
-                        ShowMessage("已将 3D 接线同步到 2D 原理图（" + next.Parts.Count + " 元件 / " + nets + " 网络）· 按 Ctrl+1 查看原理图");
-                    };
-                    modelView.ForgeStateChanged += delegate
-                    {
-                        RefreshChrome();
-                        RefreshWorkflowGuide();
-                    };
-                    modelView.LoadCarRequested += delegate
-                    {
-                        if (!CanReplace()) return;
-                        var car = MechanicalBuilder.AssembleDualMotorCar();
-                        SetProject(car, null);
-                        tabs.SelectedTab = modelTab;
-                        modelStale = true;
-                        Refresh3D();
-                        ShowMessage("已载入双电机差速电动小车 · 可在右侧手动编辑三维部件或点击「运行机电仿真」");
-                    };
-                    modelTab.Controls.Add(modelView);
+                        if (next.Parts.Count > 0)
+                        {
+                            ApplySchematic(next, true);
+                            return;
+                        }
+                    }
+                    catch { }
                 }
+                Changed();
+            };
+            modelView.SyncSchematicRequested += blocks =>
+            {
+                int nets;
+                var next = Snapshot(false);
+                next.Blocks = blocks;
+                BlockCircuitSync.SyncToProject(blocks, next, out nets);
+                ApplySchematic(next, true);
+                view.FitAll();
+                ShowMessage("已将 3D 接线同步到 2D 原理图（" + next.Parts.Count + " 元件 / " + nets + " 网络）· 按 Ctrl+1 查看原理图");
+            };
+            modelView.ForgeStateChanged += delegate
+            {
+                RefreshChrome();
+                RefreshWorkflowGuide();
+            };
+            modelView.LoadCarRequested += delegate
+            {
+                if (!CanReplace()) return;
+                var car = MechanicalBuilder.AssembleDualMotorCar();
+                SetProject(car, null);
+                tabs.SelectedTab = modelTab;
+                modelStale = true;
+                Refresh3D();
+                ShowMessage("已载入双电机差速电动小车 · 可在右侧手动编辑三维部件或点击「运行机电仿真」");
+            };
+            modelTab.Controls.Add(modelView);
+        }
+
+        private void Refresh3D()
+        {
+            try
+            {
+                EnsureModelView();
                 if (modelStale) { modelView.Render(Snapshot()); modelStale = false; }
             }
             catch (Exception error) { ShowMessage("三维预览失败 · " + error.Message, true); }

@@ -16,18 +16,32 @@ namespace ElectroForge.Desktop
         private readonly LibraryState libraryState = LibraryState.Load();
         private LibraryDetail libraryDetail;
 
-        private void LoadBundledLibrary()
+        private static List<List<KiCadLibrarySymbol>> ReadBundledLibraryFiles()
         {
+            var groups = new List<List<KiCadLibrarySymbol>>();
             var folder = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "kicad-symbols-9.0.0");
             if (Directory.Exists(folder))
                 foreach (var file in Directory.GetFiles(folder, "*.kicad_sym").OrderBy(path => path))
-                    RegisterLibrary(KiCadLibrary.Read(file));
+                    groups.Add(KiCadLibrary.Read(file).ToList());
+            return groups;
+        }
+
+        private void ApplyBundledLibrary(List<List<KiCadLibrarySymbol>> groups)
+        {
+            if (groups != null)
+                foreach (var entries in groups)
+                    RegisterLibrary(entries, null, false, false);
             libraryState.KeepKnown(librarySymbols.Keys);
             RefreshLibraryTree();
         }
 
+        private void LoadBundledLibrary()
+        {
+            ApplyBundledLibrary(ReadBundledLibraryFiles());
+        }
+
         /// <summary>Registers imported symbols, keeping the first definition of a duplicated id.</summary>
-        private int RegisterLibrary(IEnumerable<KiCadLibrarySymbol> entries, string sourceFile = null, bool record = false)
+        private int RegisterLibrary(IEnumerable<KiCadLibrarySymbol> entries, string sourceFile = null, bool record = false, bool refreshTree = true)
         {
             var added = 0;
             var duplicates = 0;
@@ -48,7 +62,7 @@ namespace ElectroForge.Desktop
                 try { libraryState.Save(); }
                 catch (Exception error) { ShowMessage("导入记录保存失败 · " + error.Message, true); }
             }
-            RefreshLibraryTree();
+            if (refreshTree) RefreshLibraryTree();
             return added;
         }
 
@@ -111,7 +125,14 @@ namespace ElectroForge.Desktop
         private void UpdateLibraryDetail()
         {
             if (libraryDetail == null) return;
-            var symbol = explorer.SelectedNode == null ? null : explorer.SelectedNode.Tag as KiCadLibrarySymbol;
+            var selected = explorer.SelectedNode == null ? null : explorer.SelectedNode.Tag;
+            var symbol = selected as KiCadLibrarySymbol;
+            var type = selected as string;
+            var show = symbol != null || SchematicEditor.IsInstrumentItem(type) ||
+                (type != null && (Array.IndexOf(Circuit.Kinds, type) >= 0 || type == SchematicEditor.GroundItem));
+            var panel = (TableLayoutPanel)libraryDetail.Parent;
+            panel.RowStyles[4].Height = show ? 158 : 0;
+            libraryDetail.Visible = show;
             if (symbol != null)
             {
                 libraryDetail.Show(symbol, libraryState.IsFavorite(symbol.Id));

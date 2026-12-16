@@ -31,6 +31,7 @@ namespace ElectroForge.Desktop
             ForeColor = Theme.Ink;
             ShowInTaskbar = false;
             MaximizeBox = MinimizeBox = false;
+            Theme.ApplyDarkTitleBar(this);
 
             var root = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 10, Padding = new Padding(18, 14, 18, 14) };
             root.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 155));

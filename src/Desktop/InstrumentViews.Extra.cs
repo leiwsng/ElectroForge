@@ -61,12 +61,7 @@ namespace ElectroForge.Desktop
             target.Dock = DockStyle.Fill;
             layout.Controls.Add(target, 0, 2);
 
-            layout.Controls.Add(new Label
-            {
-                Text = "接线：OUT+ 接信号输入端，OUT− 接参考端（悬空时自动对地 GND）。修改参数后点击「运行瞬态」即时注入真实 ngspice 网表。",
-                ForeColor = Theme.Muted, Font = Theme.Small, AutoSize = true, Margin = new Padding(4, 2, 4, 6)
-            }, 0, 3);
-
+            layout.Controls.Add(Workspace.BarLabel("OUT+ 接信号输入端，OUT− 接参考地"), 0, 3);
             preview.Paint += PaintPreview;
             layout.Controls.Add(preview, 0, 4);
             source.Dock = DockStyle.Fill;
@@ -181,34 +176,16 @@ namespace ElectroForge.Desktop
             Dock = DockStyle.Fill;
             BackColor = Theme.Surface;
 
-            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, Padding = new Padding(14, 10, 14, 8) };
-            for (var i = 0; i < 4; i++) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            Controls.Add(layout);
+
 
             mode = Workspace.Picker(ModeLabels);
             mode.Width = 172;
             mode.SelectedIndex = Math.Max(0, Array.IndexOf(ModeCodes, instrument.EffectiveMeterMode));
             this.run = Workspace.Button("测量", "play", delegate { run(); }, true);
             var settings = Workspace.Button("仿真设置…", "settings", delegate { configure(); });
-            layout.Controls.Add(ScopePanel.Row(Workspace.BarLabel("档位"), mode, this.run, settings), 0, 0);
-
-            target.Dock = DockStyle.Fill;
-            layout.Controls.Add(target, 0, 1);
             value.Text = "—";
-            layout.Controls.Add(value, 0, 2);
-            layout.Controls.Add(secondary, 0, 3);
-            layout.Controls.Add(new Label
-            {
-                Text = "接线规范：\n• 电压档 (DC/AC V)：并联到待测两点，内阻 10 MΩ。\n" +
-                       "• 电流档 (DC/AC I)：串联接入支路，采样电阻 100 mΩ，正方向 + → −。\n" +
-                       "• 电阻档 (Ω)：注入 1 mA 恒流并自动扣除 10 MΩ 保护并联电阻，测无源网络阻值。",
-                ForeColor = Theme.Muted, Font = Theme.Small, AutoSize = true, Margin = new Padding(6, 10, 6, 4)
-            }, 0, 4);
-            source.Dock = DockStyle.Fill;
-            layout.Controls.Add(source, 0, 5);
-
+            ScopePanel.MeterLayout(this, ScopePanel.Row(mode, this.run, settings), target, value, secondary, source,
+                "电压档并联，内阻 10 MΩ。电流档串联，采样电阻 100 mΩ，正方向 + → −。电阻档用于无源网络，测试电流 1 mA。");
             mode.SelectedIndexChanged += delegate
             {
                 instrument.MeterMode = ModeCodes[Math.Max(0, mode.SelectedIndex)];
@@ -234,14 +211,14 @@ namespace ElectroForge.Desktop
             }
             else
             {
-                value.Text = unit == "Ω" ? InstrumentFormat.Compact(reading, "Ω") : InstrumentFormat.Reading(reading, unit);
+                value.Text = unit == "Ω" ? InstrumentFormat.Compact(reading, "Ω") : InstrumentFormat.Reading(reading, unit) + (stats == null ? "" : " RMS");
                 if (stats != null)
                 {
                     var f = Circuit.Finite(stats.FrequencyHz) ? InstrumentFormat.Compact(stats.FrequencyHz, "Hz") : "周期不足";
                     secondary.Text = "峰峰值 " + InstrumentFormat.Compact(stats.PeakToPeak, unit) +
                         " · 平均值 " + InstrumentFormat.Compact(stats.Mean, unit) + " · 频率 " + f;
                 }
-                else secondary.Text = "直流稳态值（真实 ngspice 求解）";
+                else secondary.Text = unit == "Ω" ? "电阻测量" : "直流稳态值";
             }
             source.Text = status;
         }
@@ -253,6 +230,7 @@ namespace ElectroForge.Desktop
         private SchematicInstrument instrument;
         private readonly Waveform magChart = new Waveform { AccessibleName = "波特图幅频响应" };
         private readonly Waveform phaseChart = new Waveform { AccessibleName = "波特图相频响应" };
+        private readonly UiBusyOverlay busyOverlay = new UiBusyOverlay { Visible = false };
         private readonly Label target = ScopePanel.Readout(Theme.InkSoft, "波特图仪连接");
         private readonly Label metrics = ScopePanel.Readout(Theme.TraceA, "波特图关键指标");
         private readonly Label source = ScopePanel.Readout(Theme.Muted, "波特图求解状态");
@@ -288,16 +266,32 @@ namespace ElectroForge.Desktop
             layout.Controls.Add(metrics, 0, 2);
             magChart.SetAxis("频率 (Hz)", true);
             phaseChart.SetAxis("频率 (Hz)", true);
-            layout.Controls.Add(magChart, 0, 3);
-            layout.Controls.Add(phaseChart, 0, 4);
+            var chartHost = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, BackColor = Theme.Surface };
+            var bodeSplit = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, Margin = Padding.Empty };
+            bodeSplit.RowStyles.Add(new RowStyle(SizeType.Percent, 55));
+            bodeSplit.RowStyles.Add(new RowStyle(SizeType.Percent, 45));
+            bodeSplit.Controls.Add(magChart, 0, 0);
+            bodeSplit.Controls.Add(phaseChart, 0, 1);
+            chartHost.Controls.Add(bodeSplit);
+            chartHost.Controls.Add(busyOverlay);
+            busyOverlay.BringToFront();
+            layout.SetRowSpan(chartHost, 2);
+            layout.Controls.Add(chartHost, 0, 3);
             source.Dock = DockStyle.Fill;
             layout.Controls.Add(source, 0, 5);
         }
 
-        internal void SetBusy(bool busy) { run.Enabled = !busy; }
-
-        internal void ShowResult(Simulation result, BodeReading reading, string destination, string status)
+        internal void SetBusy(bool busy)
         {
+            run.Enabled = !busy;
+            if (busy) busyOverlay.Start("正在执行交流扫频…", "ngspice 正在计算幅频与相频特性");
+            else busyOverlay.Stop();
+        }
+
+        private Project sourceProject;
+        internal void ShowResult(Simulation result, BodeReading reading, string destination, string status, Project project = null)
+        {
+            sourceProject = project;
             lastSimulation = result;
             lastBode = reading;
             target.Text = destination;
@@ -320,7 +314,13 @@ namespace ElectroForge.Desktop
         private void Export()
         {
             if (lastSimulation == null || lastBode == null) return;
-            Results.ExportCsv(this, lastSimulation, new List<Signal> { lastBode.MagnitudeDb, lastBode.PhaseDegrees }, "electroforge-bode.csv");
+            Results.ExportCsv(this, lastSimulation, new List<Signal> { lastBode.MagnitudeDb, lastBode.PhaseDegrees }, "electroforge-bode.csv",
+                new MeasurementExportMetadata
+                {
+                    Project = sourceProject,
+                    SourceLabel = "波特图仪",
+                    ReferenceSummary = target.Text
+                });
         }
     }
 
@@ -347,33 +347,16 @@ namespace ElectroForge.Desktop
             Dock = DockStyle.Fill;
             BackColor = Theme.Surface;
 
-            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, Padding = new Padding(14, 10, 14, 8) };
-            for (var i = 0; i < 4; i++) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            Controls.Add(layout);
+
 
             mode = Workspace.Picker("直流功率 (op)", "交流功率 (tran)");
             mode.Width = 148;
             mode.SelectedIndex = instrument.AcMode ? 1 : 0;
             this.run = Workspace.Button("测量功率", "play", delegate { run(); }, true);
             var settings = Workspace.Button("仿真设置…", "settings", delegate { configure(); });
-            layout.Controls.Add(ScopePanel.Row(mode, this.run, settings), 0, 0);
-
-            target.Dock = DockStyle.Fill;
-            layout.Controls.Add(target, 0, 1);
             powerValue.Text = "—";
-            layout.Controls.Add(powerValue, 0, 2);
-            details.Font = Theme.Body;
-            layout.Controls.Add(details, 0, 3);
-            layout.Controls.Add(new Label
-            {
-                Text = "接线：V+/V− 并联在待测负载两端（V− 悬空默认对地 GND）；I+/I− 串入待测负载支路（电流从 I+ 流入、I− 流出为正吸收功率）。",
-                ForeColor = Theme.Muted, Font = Theme.Small, AutoSize = true, Margin = new Padding(6, 10, 6, 4)
-            }, 0, 4);
-            source.Dock = DockStyle.Fill;
-            layout.Controls.Add(source, 0, 5);
-
+            ScopePanel.MeterLayout(this, ScopePanel.Row(mode, this.run, settings), target, powerValue, details, source,
+                "V+/V− 并联在负载两端，V− 悬空默认接地。I+/I− 串入负载支路。电流从 I+ 流入、I− 流出时为正吸收功率。");
             mode.SelectedIndexChanged += delegate
             {
                 instrument.AcMode = mode.SelectedIndex == 1;

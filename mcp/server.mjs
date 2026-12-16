@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process"
 import { constants } from "node:fs"
-import { access, lstat, mkdtemp, realpath, rmdir, unlink, writeFile } from "node:fs/promises"
+import { access, readFile, lstat, mkdtemp, realpath, rmdir, unlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -50,7 +50,7 @@ async function newFile(name, extension) {
 
 async function command(args) {
   try {
-    const { stdout } = await run(cli, args, { cwd: root, windowsHide: true, encoding: "utf8", timeout: 25_000, maxBuffer: 16 * 1024 * 1024 })
+    const { stdout } = await run(cli, args, { cwd: root, windowsHide: true, encoding: "utf8", timeout: (args[0] === "blender-model" || args[0] === "blender-render") ? 115_000 : 25_000, maxBuffer: 16 * 1024 * 1024 })
     return stdout.trim()
   } catch (error) {
     throw new Error(error.stderr?.trim() || error.message)
@@ -309,19 +309,172 @@ tool("add_block_constraint", "Add an explicit mechanical constraint (fixed, revo
   damping: z.number().finite().min(0).default(0.015),
   stiffness: z.number().finite().min(0).default(0),
   gearRatio: z.number().finite().default(0),
-}, async ({ project, output, kind, parentBlockId, childBlockId, axisX, axisY, axisZ, damping, stiffness, gearRatio }) => {
+  hasLimits: z.boolean().default(false),
+  lowerLimit: z.number().finite().default(0),
+  upperLimit: z.number().finite().default(0),
+  enabled: z.boolean().default(true),
+}, async ({ project, output, kind, parentBlockId, childBlockId, axisX, axisY, axisZ, damping, stiffness, gearRatio, hasLimits, lowerLimit, upperLimit, enabled }) => {
   const input = await readPath(project, ".efproj")
   return writeProject(output, async target => ({
     file: relative(root, target),
     constraint: JSON.parse(await command([
       "blocks-add-constraint", input, target, kind, parentBlockId, childBlockId,
       String(axisX), String(axisY), String(axisZ), String(damping), String(stiffness), String(gearRatio),
+      String(hasLimits), String(lowerLimit), String(upperLimit), String(enabled),
     ])),
   }))
 })
-tool("inspect_block_assembly", "Inspect a Forge3D assembly including part instances, parameters, explicit constraints, auto-detected candidate mates, and 3D wires", {
+tool("update_block_constraint", "Update an existing mechanical joint/constraint (kind, local axis, reverseAxis, limits, damping, stiffness, enabled) in a new .efproj copy", {
+  project: projectArg,
+  output: projectArg,
+  constraintId: z.string().uuid(),
+  kind: z.enum(["fixed", "revolute", "prismatic", "gear", "spring_damper", "universal"]).optional(),
+  axisX: z.number().finite().optional(),
+  axisY: z.number().finite().optional(),
+  axisZ: z.number().finite().optional(),
+  hasLimits: z.boolean().optional(),
+  lowerLimit: z.number().finite().optional(),
+  upperLimit: z.number().finite().optional(),
+  damping: z.number().finite().min(0).optional(),
+  stiffness: z.number().finite().min(0).optional(),
+  enabled: z.boolean().optional(),
+  reverseAxis: z.boolean().default(false),
+}, async ({ project, output, constraintId, kind, axisX, axisY, axisZ, hasLimits, lowerLimit, upperLimit, damping, stiffness, enabled, reverseAxis }) => {
+  const input = await readPath(project, ".efproj")
+  const opt = v => (v === undefined ? "-" : String(v))
+  return writeProject(output, async target => ({
+    file: relative(root, target),
+    constraint: JSON.parse(await command([
+      "blocks-update-constraint", input, target, constraintId,
+      opt(kind), opt(axisX), opt(axisY), opt(axisZ),
+      opt(hasLimits), opt(lowerLimit), opt(upperLimit),
+      opt(damping), opt(stiffness), opt(enabled), String(Boolean(reverseAxis)),
+    ])),
+  }))
+})
+tool("set_block_constraint_enabled", "Enable or disable an existing mechanical constraint in a new .efproj copy", {
+  project: projectArg,
+  output: projectArg,
+  constraintId: z.string().uuid(),
+  enabled: z.boolean(),
+}, async ({ project, output, constraintId, enabled }) => {
+  const input = await readPath(project, ".efproj")
+  return writeProject(output, async target => ({
+    file: relative(root, target),
+    constraint: JSON.parse(await command(["blocks-set-constraint-enabled", input, target, constraintId, String(enabled)])),
+  }))
+})
+tool("remove_block_constraint", "Remove an existing mechanical constraint by ID in a new .efproj copy", {
+  project: projectArg,
+  output: projectArg,
+  constraintId: z.string().uuid(),
+}, async ({ project, output, constraintId }) => {
+  const input = await readPath(project, ".efproj")
+  return writeProject(output, async target => ({
+    file: relative(root, target),
+    ...JSON.parse(await command(["blocks-remove-constraint", input, target, constraintId])),
+  }))
+})
+tool("presim_inspect_assembly", "Run read-only pre-simulation assembly inspection classifying face-fixed welds, explicit joints, and independent rigid bodies, and locating floating parts, over-constraints, faulty actuators, and CoM stability warnings", {
+  project: projectArg,
+  powerOn: z.boolean().default(true),
+}, async ({ project, powerOn }) => JSON.parse(await command(["blocks-presim-inspect", await readPath(project, ".efproj"), String(powerOn)])))
+tool("inspect_block_assembly", "Inspect a Forge3D assembly including part instances, parameters, explicit constraints, auto-detected candidate mates, pre-simulation inspection, and 3D wires", {
   project: projectArg,
 }, async ({ project }) => JSON.parse(await command(["blocks-inspect", await readPath(project, ".efproj")])))
+tool("export_block_component", "Export selected 3D blocks and their internal wires/constraints into a normalized reusable .efproj component", {
+  project: projectArg,
+  blockIds: z.array(z.string().uuid()).min(1).max(2048),
+  output: projectArg,
+  name: z.string().min(1).max(80).optional(),
+}, async ({ project, blockIds, output, name }) => {
+  const input = await readPath(project, ".efproj")
+  return writeProject(output, async target => ({
+    file: relative(root, target),
+    summary: JSON.parse(await command(["blocks-export-component", input, blockIds.join(","), target, ...(name ? [name] : [])])),
+  }))
+})
+tool("import_block_component", "Inspect and import a reusable 3D component .efproj into a new copy of a target project at the given grid offset; fails without modifying source if incompatible or overlapping", {
+  project: projectArg,
+  component: projectArg,
+  output: projectArg,
+  offsetX: z.number().int().min(-100000).max(100000).default(0),
+  offsetY: z.number().int().min(-100000).max(100000).default(0),
+  offsetZ: z.number().int().min(-100000).max(100000).default(0),
+}, async ({ project, component, output, offsetX, offsetY, offsetZ }) => {
+  const input = await readPath(project, ".efproj")
+  const compPath = await readPath(component, ".efproj")
+  return writeProject(output, async target => {
+    const res = JSON.parse(await command(["blocks-import-component", input, compPath, target, String(offsetX), String(offsetY), String(offsetZ)]))
+    return { file: relative(root, target), ...res }
+  })
+})
+tool("export_assembly_obj", "Export the 3D assembly visual geometry (custom Blender VisualMesh when attached, standard SI geometry otherwise) to a Wavefront .obj file inside the workspace (works offline without Blender)", {
+  project: projectArg,
+  output: z.string().min(1).max(200),
+}, async ({ project, output }) => {
+  const input = await readPath(project, ".efproj")
+  const target = await writePath(output, ".obj")
+  return JSON.parse(await command(["blocks-export-obj", input, target]))
+})
+tool("blender_status", "Check local Blender availability and detection source (env/config/auto/none) without starting it", {},
+  async () => {
+    const s = JSON.parse(await command(["blender-status"]))
+    return { available: Boolean(s.available), source: s.source ?? "none" }
+  })
+
+const xyz = z.array(z.number().finite()).length(3)
+const rgb = z.array(z.number().finite().min(0).max(1)).length(3)
+const solidSchema = z.array(z.object({
+  shape: z.enum(["box", "sphere", "cylinder"]), size: xyz, center: xyz, rotation: xyz.optional(), color: rgb.optional()
+}).strict()).min(1).max(16)
+
+server.registerTool("blender_render", {
+  description: "Run background Blender Cycles to build/modify declarative 3D solids (with optional RGB color hint and tri-view preview_triview.png), render preview.png, and export model.obj/model.blend/parts.json inside the project directory. Local XYZ meters, Euler radians.",
+  inputSchema: { parts: solidSchema, triView: z.boolean().default(false) }
+}, async ({ parts, triView }) => {
+  try {
+    const { directory } = await withRequest(parts, async request =>
+      JSON.parse(await command(["blender-render", request, root, String(Boolean(triView))])))
+    const files = {}
+    for (const name of ["model.obj", "model.blend", "parts.json", "preview.png"]) {
+      const path = join(directory, name)
+      files[name] = relative(root, await readPath(path, name))
+    }
+    const data = await readFile(await readPath(files["preview.png"], ".png"), "base64")
+    return { structuredContent: files, content: [
+      { type: "text", text: JSON.stringify(files) }, { type: "image", mimeType: "image/png", data }
+    ] }
+  } catch (error) {
+    return { isError: true, content: [{ type: "text", text: error.message }] }
+  }
+})
+
+server.registerTool("blender_model", {
+  description: "After photo confirmation or assembly inspection, replace one block's visual mesh. Compare PNG with source photo and resubmit corrected parts on the returned project. Local XYZ meters, Euler radians. Physics unchanged.",
+  inputSchema: {
+    project: projectArg, blockId: z.string().uuid(),
+    parts: solidSchema
+  }
+}, async ({ project, blockId, parts }) => {
+  try {
+    const source = await readPath(project, ".efproj")
+    const { directory } = await withRequest(parts, async request =>
+      JSON.parse(await command(["blender-model", source, blockId, request, root])))
+    const files = {}
+    for (const name of ["model.efproj", "model.obj", "model.blend", "parts.json", "preview.png"]) {
+      const path = join(directory, name)
+      files[name] = relative(root, await readPath(path, name))
+    }
+    const data = await readFile(await readPath(files["preview.png"], ".png"), "base64")
+    return { structuredContent: files, content: [
+      { type: "text", text: JSON.stringify(files) }, { type: "image", mimeType: "image/png", data }
+    ] }
+  } catch (error) {
+    return { isError: true, content: [{ type: "text", text: error.message }] }
+  }
+})
+
 tool("photo_match_parts", "Import a device photo, match observed parts against ElectroForge's 24 standard engineering parts, and write a pending human-confirmation draft JSON", {
   photo: projectArg,
   observations: z.array(z.object({
@@ -403,6 +556,38 @@ tool("run_blocks_simulation", "Run coupled MuJoCo 4.1.0 + electrical simulation 
     if (csvDest) await unlink(csvDest).catch(() => {})
     throw error
   }
+})
+tool("sandbox_predict_trajectory", "Run 2-second MuJoCo trajectory prediction with oriented chassis collision envelope and obstacle clearance check", {
+  project: projectArg,
+  durationSeconds: z.number().finite().gt(0).max(10).default(2),
+  throttle: z.number().finite().min(-1).max(1).default(1),
+  steer: z.number().finite().min(-1).max(1).default(0),
+}, async ({ project, durationSeconds, throttle, steer }) => {
+  const input = await readPath(project, ".efproj")
+  return JSON.parse(await command(["blocks-predict-trajectory", input, String(durationSeconds), String(throttle), String(steer)]))
+})
+tool("sandbox_optimize_arena", "Iteratively optimize a 3D machine and its circuit for the current arena obstacles/slope using real MuJoCo 4.1.0 + ngspice 47", {
+  ...copyShape,
+  goal: z.string().min(1).max(500).default("场地自适应过障与参数优化"),
+  maxIterations: z.number().int().min(1).max(10).default(6),
+}, async ({ project, output, goal, maxIterations }) => {
+  const input = await readPath(project, ".efproj")
+  return writeProject(output, async target => ({
+    file: relative(root, target),
+    report: JSON.parse(await command(["blocks-optimize-arena", input, target, goal, String(maxIterations)])),
+  }))
+})
+tool("sandbox_bind_channel", "Bind a 3D actuator or MOSFET block to a custom named control channel in a fresh project copy", {
+  ...copyShape,
+  blockId: z.string().min(1).max(80),
+  channel: z.string().min(1).max(48),
+  reversed: z.boolean().default(false),
+}, async ({ project, output, blockId, channel, reversed }) => {
+  const input = await readPath(project, ".efproj")
+  return writeProject(output, async target => ({
+    file: relative(root, target),
+    binding: JSON.parse(await command(["blocks-bind-channel", input, target, blockId, channel, reversed ? "1" : "0"])),
+  }))
 })
 tool("add_part", "Add an electrical component to a new copy of the project", {
   ...editShape, target: editShape.target.optional(), kind,

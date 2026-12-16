@@ -335,6 +335,12 @@ namespace ElectroForge.Core
         public double RollDeg;
         public int ContactCount;
         public BodyPose[] Poses;
+        public ActuatorBranchReading[] Branches;
+        public DomainBusReading[] Domains;
+        public SensorLiveReading[] Sensors;
+        public string[] TrippedFuses;
+        public bool HasPowerConflict;
+        public string PowerWarning;
     }
 
     public sealed class SimTelemetryRow
@@ -470,6 +476,73 @@ namespace ElectroForge.Core
         [DataMember(Name = "meanMechanicalPowerWatts", EmitDefaultValue = false, Order = 22)] public double MeanMechanicalPowerWatts { get; set; }
         [DataMember(Name = "finalCurrentAmps", EmitDefaultValue = false, Order = 23)] public double FinalCurrentAmps { get; set; }
         [DataMember(Name = "finalTorqueNm", EmitDefaultValue = false, Order = 24)] public double FinalTorqueNm { get; set; }
+        [DataMember(Name = "initialX", EmitDefaultValue = false, Order = 25)] public double InitialX { get; set; }
+        [DataMember(Name = "initialY", EmitDefaultValue = false, Order = 26)] public double InitialY { get; set; }
+        [DataMember(Name = "initialZ", EmitDefaultValue = false, Order = 27)] public double InitialZ { get; set; }
+        [DataMember(Name = "couplerName", EmitDefaultValue = false, Order = 28)] public string CouplerName { get; set; }
+        [DataMember(Name = "hasPowerConflict", EmitDefaultValue = false, Order = 29)] public bool HasPowerConflict { get; set; }
+        [DataMember(Name = "branches", EmitDefaultValue = false, Order = 30)] public List<ActuatorBranchSummary> Branches { get; set; }
+        [DataMember(Name = "powerIssues", EmitDefaultValue = false, Order = 31)] public List<PowerTopologyIssue> PowerIssues { get; set; }
+        [DataMember(Name = "bodyFinalPositions", EmitDefaultValue = false, Order = 32)] public List<BodyPositionSummary> BodyFinalPositions { get; set; }
+        [DataMember(Name = "domains", EmitDefaultValue = false, Order = 33)] public List<DomainBusReading> Domains { get; set; }
+        [DataMember(Name = "sensors", EmitDefaultValue = false, Order = 34)] public List<SensorLiveReading> Sensors { get; set; }
+        [DataMember(Name = "trippedFuses", EmitDefaultValue = false, Order = 35)] public List<string> TrippedFuses { get; set; }
+    }
+
+    [DataContract]
+    public sealed class ActuatorBranchSummary
+    {
+        [DataMember(Name = "actuatorIndex", Order = 1)] public int ActuatorIndex { get; set; }
+        [DataMember(Name = "actuatorName", Order = 2)] public string ActuatorName { get; set; }
+        [DataMember(Name = "blockId", Order = 3)] public string BlockId { get; set; }
+        [DataMember(Name = "electricalBlockId", Order = 4)] public string ElectricalBlockId { get; set; }
+        [DataMember(Name = "blockType", Order = 5)] public string BlockType { get; set; }
+        [DataMember(Name = "kind", Order = 6)] public string Kind { get; set; }
+        [DataMember(Name = "side", Order = 7)] public string Side { get; set; }
+        [DataMember(Name = "chassisBodyName", EmitDefaultValue = false, Order = 8)] public string ChassisBodyName { get; set; }
+        [DataMember(Name = "status", Order = 9)] public string Status { get; set; }
+        [DataMember(Name = "domainId", Order = 10)] public int DomainId { get; set; }
+        [DataMember(Name = "sourceBlockId", EmitDefaultValue = false, Order = 11)] public string SourceBlockId { get; set; }
+        [DataMember(Name = "polarity", Order = 12)] public int Polarity { get; set; }
+        [DataMember(Name = "reason", EmitDefaultValue = false, Order = 13)] public string Reason { get; set; }
+        [DataMember(Name = "initialArmatureCurrentAmps", Order = 14)] public double InitialArmatureCurrentAmps { get; set; }
+        [DataMember(Name = "initialActiveTorqueNm", Order = 15)] public double InitialActiveTorqueNm { get; set; }
+        [DataMember(Name = "peakAbsArmatureCurrentAmps", Order = 16)] public double PeakAbsArmatureCurrentAmps { get; set; }
+        [DataMember(Name = "peakSupplyCurrentAmps", Order = 17)] public double PeakSupplyCurrentAmps { get; set; }
+        [DataMember(Name = "peakAbsActiveTorqueNm", Order = 18)] public double PeakAbsActiveTorqueNm { get; set; }
+        [DataMember(Name = "peakAbsBrakingTorqueNm", Order = 19)] public double PeakAbsBrakingTorqueNm { get; set; }
+        [DataMember(Name = "finalArmatureCurrentAmps", Order = 20)] public double FinalArmatureCurrentAmps { get; set; }
+        [DataMember(Name = "finalActiveTorqueNm", Order = 21)] public double FinalActiveTorqueNm { get; set; }
+        [DataMember(Name = "finalBrakingTorqueNm", Order = 22)] public double FinalBrakingTorqueNm { get; set; }
+        [DataMember(Name = "finalWheelRadPerSec", Order = 23)] public double FinalWheelRadPerSec { get; set; }
+    }
+
+    [DataContract]
+    public sealed class BodyPositionSummary
+    {
+        [DataMember(Name = "bodyName", Order = 1)] public string BodyName { get; set; }
+        [DataMember(Name = "initialX", Order = 2)] public double InitialX { get; set; }
+        [DataMember(Name = "initialY", Order = 3)] public double InitialY { get; set; }
+        [DataMember(Name = "initialZ", Order = 4)] public double InitialZ { get; set; }
+        [DataMember(Name = "finalX", Order = 5)] public double FinalX { get; set; }
+        [DataMember(Name = "finalY", Order = 6)] public double FinalY { get; set; }
+        [DataMember(Name = "finalZ", Order = 7)] public double FinalZ { get; set; }
+        [DataMember(Name = "blockIds", Order = 8)] public List<string> BlockIds { get; set; }
+    }
+
+    [DataContract]
+    public sealed class NgspiceBranchComparison
+    {
+        [DataMember(Name = "electricalBlockId", Order = 1)] public string ElectricalBlockId { get; set; }
+        [DataMember(Name = "blockLabel", Order = 2)] public string BlockLabel { get; set; }
+        [DataMember(Name = "status", Order = 3)] public string Status { get; set; }
+        [DataMember(Name = "polarity", Order = 4)] public int Polarity { get; set; }
+        [DataMember(Name = "armatureResistanceOhm", Order = 5)] public double ArmatureResistanceOhm { get; set; }
+        [DataMember(Name = "speedRadPerSec", Order = 6)] public double SpeedRadPerSec { get; set; }
+        [DataMember(Name = "realtimeCurrentAmps", Order = 7)] public double RealtimeCurrentAmps { get; set; }
+        [DataMember(Name = "ngspiceCurrentAmps", Order = 8)] public double NgspiceCurrentAmps { get; set; }
+        [DataMember(Name = "absDiffAmps", Order = 9)] public double AbsDiffAmps { get; set; }
+        [DataMember(Name = "relativeDiff", Order = 10)] public double RelativeDiff { get; set; }
     }
 
     [DataContract]
@@ -483,6 +556,12 @@ namespace ElectroForge.Core
         [DataMember(Name = "relativeCurrentDiff")] public double RelativeCurrentDiff { get; set; }
         [DataMember(Name = "modelScopeNote")] public string ModelScopeNote { get; set; }
         [DataMember(Name = "error")] public string Error { get; set; }
+        [DataMember(Name = "comparisonMode", EmitDefaultValue = false)] public string ComparisonMode { get; set; }
+        [DataMember(Name = "hasPowerConflict", EmitDefaultValue = false)] public bool HasPowerConflict { get; set; }
+        [DataMember(Name = "powerIssues", EmitDefaultValue = false)] public List<PowerTopologyIssue> PowerIssues { get; set; }
+        [DataMember(Name = "branchComparisons", EmitDefaultValue = false)] public List<NgspiceBranchComparison> BranchComparisons { get; set; }
+        [DataMember(Name = "maxBranchAbsDiffAmps", EmitDefaultValue = false)] public double MaxBranchAbsDiffAmps { get; set; }
+        [DataMember(Name = "maxBranchRelativeDiff", EmitDefaultValue = false)] public double MaxBranchRelativeDiff { get; set; }
     }
 
     /// <summary>
@@ -545,7 +624,39 @@ namespace ElectroForge.Core
         public double ElectricalPowerWatts { get; private set; }
         public double MechanicalPowerWatts { get; private set; }
         public double MeanWheelRadPerSec { get; private set; }
+        public ActuatorBranchReading[] LastBranchReadings { get; private set; }
+        public DomainBusReading[] LastDomainReadings { get; private set; }
+        public SensorLiveReading[] LastSensorReadings { get; private set; }
+        public PowerTopologyReport LastPowerTopology { get; private set; }
         public List<SimFrame> RecordedFrames { get; private set; }
+        public Dictionary<string, double> ControlChannels { get; private set; }
+        public Dictionary<string, bool> DomainPowerOverrides { get; private set; }
+        internal readonly Dictionary<string, double> FuseThermalAccumSeconds = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        internal readonly HashSet<string> TrippedFuses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        internal readonly Dictionary<string, bool> SensorLatchStates = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+
+        public void SetChannel(string name, double value)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return;
+            ControlChannels[name.Trim()] = Math.Max(-1.0, Math.Min(1.0, value));
+        }
+
+        public void ClearChannels() { ControlChannels.Clear(); }
+
+        public void SetDomainPower(string key, bool on)
+        {
+            if (string.IsNullOrWhiteSpace(key)) return;
+            DomainPowerOverrides[key.Trim()] = on;
+        }
+
+        public void ClearDomainPower() { DomainPowerOverrides.Clear(); }
+
+        public void ResetProtectionState()
+        {
+            FuseThermalAccumSeconds.Clear();
+            TrippedFuses.Clear();
+            SensorLatchStates.Clear();
+        }
 
         internal MuJoCoSession(CompiledMachinePlan plan)
         {
@@ -554,6 +665,8 @@ namespace ElectroForge.Core
             this.plan = plan;
             PowerOn = true;
             RecordedFrames = new List<SimFrame>();
+            ControlChannels = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            DomainPowerOverrides = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
 
             MuJoCoStatus status;
             handle = MuJoCoRuntime.LoadVerifiedHandle(out status);
@@ -615,7 +728,14 @@ namespace ElectroForge.Core
                 foreach (var act in plan.Actuators)
                 {
                     if (act.Index < 0 || act.Index >= nu) continue;
-                    if (act.Kind == "wheel" || act.Kind == "hinge" || act.Kind == "linear")
+                    if (plan.PowerTopology != null && act.PowerStatus != PowerConnectionStatus.Closed)
+                        continue;
+                    if (act.Kind == "wheel" || act.Kind == "linear")
+                    {
+                        var pol = act.PowerPolarity == 0 ? 1 : act.PowerPolarity;
+                        ctrlBuf[act.Index] = act.Demand(Throttle, Steer) * act.MaxCtrl * pol;
+                    }
+                    else if (act.Kind == "hinge")
                     {
                         ctrlBuf[act.Index] = act.Demand(Throttle, Steer) * act.MaxCtrl;
                     }
@@ -642,22 +762,87 @@ namespace ElectroForge.Core
         /// </summary>
         public SimFrame StepCoupled(BlockAssembly assembly, double throttle, double steer, bool powerOn, int substeps = 8, bool record = true)
         {
+            return StepCoupled(assembly, throttle, steer, powerOn, substeps, record, null, null);
+        }
+
+        public SimFrame StepCoupled(BlockAssembly assembly, double throttle, double steer, bool powerOn, int substeps, bool record,
+            IDictionary<string, double> channels, IDictionary<string, bool> domainPower = null)
+        {
             if (disposed) throw new ObjectDisposedException("MuJoCoSession");
             Throttle = Math.Max(-1.0, Math.Min(1.0, throttle));
             Steer = Math.Max(-1.0, Math.Min(1.0, steer));
             PowerOn = powerOn;
 
+            var mergedChannels = ControlChannels.Count > 0 || (channels != null && channels.Count > 0)
+                ? new Dictionary<string, double>(ControlChannels, StringComparer.OrdinalIgnoreCase)
+                : null;
+            if (channels != null)
+            {
+                if (mergedChannels == null) mergedChannels = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in channels) mergedChannels[kv.Key] = kv.Value;
+            }
+            var mergedDomPower = DomainPowerOverrides.Count > 0 || (domainPower != null && domainPower.Count > 0)
+                ? new Dictionary<string, bool>(DomainPowerOverrides, StringComparer.OrdinalIgnoreCase)
+                : null;
+            if (domainPower != null)
+            {
+                if (mergedDomPower == null) mergedDomPower = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in domainPower) mergedDomPower[kv.Key] = kv.Value;
+            }
+
             var ctrlPtr = nu > 0 ? Marshal.ReadIntPtr(data, MjDataCtrlOffset) : IntPtr.Zero;
             var qvelPtr = nv > 0 ? Marshal.ReadIntPtr(data, MjDataQVelOffset) : IntPtr.Zero;
             var coupler = MechanicalPluginRegistry.DefaultCoupler;
+            var contextual = coupler as IContextElectromechanicalCoupler;
+            var detailed = coupler as IDetailedElectromechanicalCoupler;
 
             for (var s = 0; s < substeps; s++)
             {
                 if (qvelPtr != IntPtr.Zero && nv > 0) Marshal.Copy(qvelPtr, qvelBuf, 0, nv);
 
+                var ctx = new CouplingStepContext
+                {
+                    ControlChannels = mergedChannels,
+                    DomainPowerOverrides = mergedDomPower,
+                    TrippedFuseBlockIds = TrippedFuses,
+                    StepDtSeconds = 0.002
+                };
+
+                var liveSensors = ClosedLoopFeedback.EvaluateBeforeCoupling(assembly, plan, this, ctx, qvelBuf);
+                LastSensorReadings = liveSensors;
+
                 double vBus, totalI, totalTau, elecW, mechW, meanOmega;
-                coupler.StepCoupling(assembly, plan, Throttle, Steer, PowerOn, qvelBuf, ctrlBuf,
-                    out vBus, out totalI, out totalTau, out elecW, out mechW, out meanOmega);
+                if (contextual != null)
+                {
+                    ActuatorBranchReading[] branchReadings;
+                    DomainBusReading[] domainReadings;
+                    PowerTopologyReport topo;
+                    contextual.StepCouplingWithContext(assembly, plan, Throttle, Steer, PowerOn, ctx, qvelBuf, ctrlBuf,
+                        out vBus, out totalI, out totalTau, out elecW, out mechW, out meanOmega,
+                        out branchReadings, out domainReadings, out topo);
+                    ClosedLoopFeedback.UpdateProtectionAfterCoupling(assembly, plan, this, branchReadings, domainReadings, 0.002);
+                    LastBranchReadings = branchReadings;
+                    LastDomainReadings = domainReadings;
+                    LastPowerTopology = topo;
+                }
+                else if (detailed != null)
+                {
+                    ActuatorBranchReading[] branchReadings;
+                    PowerTopologyReport topo;
+                    detailed.StepCouplingDetailed(assembly, plan, Throttle, Steer, PowerOn, qvelBuf, ctrlBuf,
+                        out vBus, out totalI, out totalTau, out elecW, out mechW, out meanOmega, out branchReadings, out topo);
+                    LastBranchReadings = branchReadings;
+                    LastDomainReadings = null;
+                    LastPowerTopology = topo;
+                }
+                else
+                {
+                    coupler.StepCoupling(assembly, plan, Throttle, Steer, PowerOn, qvelBuf, ctrlBuf,
+                        out vBus, out totalI, out totalTau, out elecW, out mechW, out meanOmega);
+                    LastBranchReadings = null;
+                    LastDomainReadings = null;
+                    LastPowerTopology = plan.PowerTopology;
+                }
 
                 BusVolts = vBus;
                 TotalCurrentAmps = totalI;
@@ -675,34 +860,211 @@ namespace ElectroForge.Core
             return frame;
         }
 
-        /// <summary>Cross-checks real-time coupled electrical state against authoritative ngspice_con batch solve.</summary>
+        /// <summary>
+        /// Cross-checks real-time coupled electrical state against authoritative ngspice_con DC stall solve
+        /// with fixed source internal resistance, armature resistance, polarity, and omega = 0 rad/s.
+        /// </summary>
         public static CoupledVerificationReport VerifyWithNgspice(BlockAssembly assembly, ISolver solver)
         {
             var report = new CoupledVerificationReport
             {
-                ModelScopeNote = "实时 60fps 运行使用集总电池内阻+反电动势方程驱动 MuJoCo；本项对照真实 ngspice_con 直流静态电流。"
+                ComparisonMode = "dc-stall-fixed-params",
+                ModelScopeNote = "固定电源内阻、绕组电阻、接线极性与零转速（ω=0 rad/s 堵转直流稳态，u=1.0）下，按有效供电域与支路逐一对照真实 ngspice_con 稳态电流；启动峰值与稳态电流属于不同工况，冲突或未支持拓扑会显式拒绝求解。",
+                PowerIssues = new List<PowerTopologyIssue>(),
+                BranchComparisons = new List<NgspiceBranchComparison>()
             };
             try
             {
-                var elec = BlockCircuitSync.SolveElectrical(assembly, solver);
-                report.NgspiceSolved = elec.Solved;
-                report.NgspiceSuppliedWatts = elec.SuppliedWatts;
-                if (!elec.Solved) { report.Error = elec.Error; return report; }
+                if (assembly == null) throw new ArgumentNullException("assembly");
+                if (solver == null) throw new ArgumentNullException("solver");
+                assembly.Validate();
 
-                var batBlock = assembly.Instances.FirstOrDefault(b => b.Type.StartsWith("battery_", StringComparison.OrdinalIgnoreCase));
-                if (batBlock != null && elec.BlockCurrentsAmps.ContainsKey(batBlock.Id))
-                    report.NgspiceBatteryCurrentAmps = elec.BlockCurrentsAmps[batBlock.Id];
+                var topo = BlockPowerTopology.Analyze(assembly, true);
+                report.HasPowerConflict = topo.HasBlockingConflict;
+                report.PowerIssues = topo.Issues ?? new List<PowerTopologyIssue>();
 
-                using (var session = MuJoCoRuntime.CreateSession(assembly.CompilePlan("ngspice_check")))
+                if (topo.HasBlockingConflict)
                 {
-                    var f0 = session.StepCoupled(assembly, 1.0, 0.0, true, 1, false);
-                    report.RealtimeBusVolts = f0.BusVolts;
-                    report.RealtimeCurrentAmps = f0.TotalCurrentAmps;
+                    var errIssue = report.PowerIssues.FirstOrDefault(i => string.Equals(i.Severity, "error", StringComparison.OrdinalIgnoreCase))
+                        ?? report.PowerIssues.FirstOrDefault();
+                    report.NgspiceSolved = false;
+                    report.Error = errIssue != null ? errIssue.Message : "检测到供电拓扑冲突或未支持的多电源拓扑，已停止求解。";
+                    return report;
                 }
+
+                var plan = assembly.CompilePlan("ngspice_stall_check");
+                var nu = plan.Actuators != null ? plan.Actuators.Count : 0;
+                var ctrl = new double[Math.Max(1, nu)];
+                var qvel = new double[128];
+
+                double vBus = 0, totalI = 0, totalTau = 0, elecW = 0, mechW = 0, meanOmega = 0;
+                ActuatorBranchReading[] branchReadings = null;
+                PowerTopologyReport evalTopo = topo;
+                var coupler = MechanicalPluginRegistry.DefaultCoupler;
+                var detailed = coupler as IDetailedElectromechanicalCoupler;
+                if (detailed != null)
+                {
+                    detailed.StepCouplingDetailed(assembly, plan, 1.0, 0.0, true, qvel, ctrl,
+                        out vBus, out totalI, out totalTau, out elecW, out mechW, out meanOmega, out branchReadings, out evalTopo);
+                }
+                else
+                {
+                    coupler.StepCoupling(assembly, plan, 1.0, 0.0, true, qvel, ctrl,
+                        out vBus, out totalI, out totalTau, out elecW, out mechW, out meanOmega);
+                }
+                report.RealtimeBusVolts = vBus;
+                report.RealtimeCurrentAmps = totalI;
+
+                var blockMap = assembly.Instances != null
+                    ? assembly.Instances.Where(b => b != null).ToDictionary(b => b.Id, StringComparer.OrdinalIgnoreCase)
+                    : new Dictionary<string, BlockInstance>(StringComparer.OrdinalIgnoreCase);
+
+                var readingByBlockId = new Dictionary<string, ActuatorBranchReading>(StringComparer.OrdinalIgnoreCase);
+                if (branchReadings != null)
+                {
+                    foreach (var br in branchReadings)
+                    {
+                        if (br == null) continue;
+                        var key = !string.IsNullOrEmpty(br.ElectricalBlockId) ? br.ElectricalBlockId : br.BlockId;
+                        if (!string.IsNullOrEmpty(key) && !readingByBlockId.ContainsKey(key))
+                            readingByBlockId[key] = br;
+                    }
+                }
+
+                // Collect active closed domains that power at least one closed motor/linear branch
+                var closedDomains = new HashSet<int>();
+                var closedMotorBranches = new List<MotorBranchTopology>();
+                if (evalTopo != null && evalTopo.Branches != null)
+                {
+                    foreach (var b in evalTopo.Branches)
+                    {
+                        if (b == null) continue;
+                        if (!BlockPowerTopology.IsMotorLoad(b.BlockType)) continue;
+                        if (b.Status == PowerConnectionStatus.Closed && b.DomainId >= 0)
+                        {
+                            closedDomains.Add(b.DomainId);
+                            closedMotorBranches.Add(b);
+                        }
+                    }
+                }
+
+                var ngBranchCurrentByBlock = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+                if (closedDomains.Count == 0)
+                {
+                    report.NgspiceSolved = true;
+                    report.NgspiceSuppliedWatts = 0.0;
+                    report.NgspiceBatteryCurrentAmps = 0.0;
+                }
+                else
+                {
+                    var stallProj = Project.Create("Forge3D Fixed-Parameter DC Stall Verification");
+                    var domPosNet = new Dictionary<int, string>();
+                    var domGndNet = new Dictionary<int, string>();
+                    var domIndex = 0;
+
+                    foreach (var domId in closedDomains.OrderBy(id => id))
+                    {
+                        var dom = evalTopo.GetDomain(domId);
+                        if (dom == null || dom.Status != PowerConnectionStatus.Closed) continue;
+                        var emfNet = "dom_" + domIndex + "_emf";
+                        var posNet = "dom_" + domIndex + "_pos";
+                        // ngspice needs a single ground reference "0"; isolated domains can share "0" without cross-talk
+                        // because each domain has only one terminal pair tied to "0" (KCL sum at floating return == 0).
+                        var gndNet = domIndex == 0 ? "0" : ("dom_" + domIndex + "_gnd");
+                        if (domIndex > 0)
+                            stallProj.Add(Circuit.Resistor, gndNet, "0", 1e9);
+
+                        stallProj.Add(Circuit.Battery, emfNet, gndNet, dom.OpenCircuitVoltageV);
+                        stallProj.Add(Circuit.Resistor, emfNet, posNet, dom.InternalResistanceOhm);
+                        if (dom.ShuntConductanceSiemens > 1e-12)
+                            stallProj.Add(Circuit.Resistor, posNet, gndNet, 1.0 / dom.ShuntConductanceSiemens);
+
+                        domPosNet[domId] = posNet;
+                        domGndNet[domId] = gndNet;
+                        domIndex++;
+                    }
+
+                    var motorPartMap = new Dictionary<string, Part>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var b in closedMotorBranches)
+                    {
+                        string posNet, gndNet;
+                        if (!domPosNet.TryGetValue(b.DomainId, out posNet) || !domGndNet.TryGetValue(b.DomainId, out gndNet))
+                            continue;
+                        BlockInstance motorInst = null;
+                        blockMap.TryGetValue(b.ElectricalBlockId, out motorInst);
+                        double ra, keM, ktM, gear, eff, loadNm, maxNm;
+                        MechanicalPhysicsCalculator.ResolveMotorParams(motorInst, out ra, out keM, out ktM, out gear, out eff, out loadNm, out maxNm);
+                        var raEff = ra + b.SeriesResistanceOhm;
+                        var pNode = b.Polarity >= 0 ? posNet : gndNet;
+                        var nNode = b.Polarity >= 0 ? gndNet : posNet;
+                        var rPart = stallProj.Add(Circuit.Resistor, pNode, nNode, raEff);
+                        motorPartMap[b.ElectricalBlockId] = rPart;
+                    }
+
+                    var opSim = solver.Run(stallProj, "op");
+                    var pwr = PowerReport.Calculate(stallProj, solver);
+                    report.NgspiceSolved = true;
+                    report.NgspiceSuppliedWatts = pwr.SuppliedWatts;
+                    report.NgspiceBatteryCurrentAmps = pwr.Branches
+                        .Where(br => br.Part != null && br.Part.StartsWith("V", StringComparison.OrdinalIgnoreCase) && br.Amps.HasValue)
+                        .Sum(br => Math.Abs(br.Amps.Value));
+
+                    foreach (var kv in motorPartMap)
+                    {
+                        var curSig = SimulationProbes.Current(opSim, kv.Value);
+                        ngBranchCurrentByBlock[kv.Key] = (curSig != null && curSig.Values.Count > 0) ? curSig.Values[0] : 0.0;
+                    }
+                }
+
+                double maxAbsDiff = 0.0, maxRelDiff = 0.0;
+                if (evalTopo != null && evalTopo.Branches != null)
+                {
+                    foreach (var b in evalTopo.Branches)
+                    {
+                        if (b == null || !BlockPowerTopology.IsMotorLoad(b.BlockType)) continue;
+                        BlockInstance motorInst = null;
+                        blockMap.TryGetValue(b.ElectricalBlockId, out motorInst);
+                        double ra, keM, ktM, gear, eff, loadNm, maxNm;
+                        MechanicalPhysicsCalculator.ResolveMotorParams(motorInst, out ra, out keM, out ktM, out gear, out eff, out loadNm, out maxNm);
+                        var raEff = ra + b.SeriesResistanceOhm;
+
+                        ActuatorBranchReading brReading = null;
+                        readingByBlockId.TryGetValue(b.ElectricalBlockId, out brReading);
+                        var rtI = brReading != null ? brReading.ArmatureCurrentAmps : 0.0;
+                        double ngI = 0.0;
+                        ngBranchCurrentByBlock.TryGetValue(b.ElectricalBlockId, out ngI);
+
+                        var absDiff = Math.Abs(rtI - ngI);
+                        var relDiff = absDiff / Math.Max(1e-6, Math.Abs(ngI));
+                        if (absDiff > maxAbsDiff) maxAbsDiff = absDiff;
+                        if (relDiff > maxRelDiff) maxRelDiff = relDiff;
+
+                        report.BranchComparisons.Add(new NgspiceBranchComparison
+                        {
+                            ElectricalBlockId = b.ElectricalBlockId,
+                            BlockLabel = b.BlockLabel,
+                            Status = b.StatusCode,
+                            Polarity = b.Polarity,
+                            ArmatureResistanceOhm = raEff,
+                            SpeedRadPerSec = 0.0,
+                            RealtimeCurrentAmps = rtI,
+                            NgspiceCurrentAmps = ngI,
+                            AbsDiffAmps = absDiff,
+                            RelativeDiff = relDiff
+                        });
+                    }
+                }
+
+                report.MaxBranchAbsDiffAmps = maxAbsDiff;
+                report.MaxBranchRelativeDiff = maxRelDiff;
                 var denom = Math.Max(1e-6, report.NgspiceBatteryCurrentAmps);
                 report.RelativeCurrentDiff = Math.Abs(report.RealtimeCurrentAmps - report.NgspiceBatteryCurrentAmps) / denom;
             }
-            catch (Exception ex) { report.Error = ex.Message; }
+            catch (Exception ex)
+            {
+                report.NgspiceSolved = false;
+                report.Error = ex.Message;
+            }
             return report;
         }
 
@@ -757,6 +1119,15 @@ namespace ElectroForge.Core
                 ComputePitchRollDegrees(poses[0].Qw, poses[0].Qx, poses[0].Qy, poses[0].Qz, out pitchDeg, out rollDeg);
             }
 
+            var hasConflict = LastPowerTopology != null && LastPowerTopology.HasBlockingConflict;
+            string powerWarn = null;
+            if (LastPowerTopology != null && LastPowerTopology.Issues != null && LastPowerTopology.Issues.Count > 0)
+            {
+                var firstErr = LastPowerTopology.Issues.FirstOrDefault(i => string.Equals(i.Severity, "error", StringComparison.OrdinalIgnoreCase))
+                    ?? LastPowerTopology.Issues[0];
+                powerWarn = firstErr != null ? firstErr.Message : null;
+            }
+
             return new SimFrame
             {
                 TimeSeconds = SimTimeSeconds,
@@ -773,7 +1144,13 @@ namespace ElectroForge.Core
                 PitchDeg = pitchDeg,
                 RollDeg = rollDeg,
                 ContactCount = ncon,
-                Poses = poses
+                Poses = poses,
+                Branches = LastBranchReadings,
+                Domains = LastDomainReadings,
+                Sensors = LastSensorReadings,
+                TrippedFuses = TrippedFuses.Count > 0 ? TrippedFuses.OrderBy(x => x).ToArray() : null,
+                HasPowerConflict = hasConflict,
+                PowerWarning = powerWarn
             };
         }
 
@@ -806,6 +1183,13 @@ namespace ElectroForge.Core
         public static BlockSimulationReport RunCoupledScenario(BlockAssembly assembly, double durationSeconds,
             double throttle = 1.0, double steer = 0.0, bool powerOn = true, string csvOutputPath = null)
         {
+            return RunCoupledScenario(assembly, durationSeconds, throttle, steer, powerOn, csvOutputPath, null, null);
+        }
+
+        public static BlockSimulationReport RunCoupledScenario(BlockAssembly assembly, double durationSeconds,
+            double throttle, double steer, bool powerOn, string csvOutputPath,
+            IDictionary<string, double> controlChannels, IDictionary<string, bool> domainPower = null)
+        {
             if (assembly == null) throw new ArgumentNullException("assembly");
             if (!Circuit.Finite(durationSeconds) || durationSeconds <= 0 || durationSeconds > 60)
                 throw new ArgumentException("仿真时长须在 (0, 60] 秒内。");
@@ -826,6 +1210,15 @@ namespace ElectroForge.Core
                 const int substeps = 8; // 8 * 0.002s = 0.016s (~62.5 fps)
                 var totalSteps = Math.Max(substeps, (int)Math.Round(durationSeconds / 0.002));
                 var framesToRun = Math.Max(1, totalSteps / substeps);
+                var fInit = session.CaptureFrame();
+                double initX = 0, initY = 0, initZ = 0;
+                if (fInit.Poses != null && fInit.Poses.Length > 0)
+                {
+                    initX = fInit.Poses[0].X;
+                    initY = fInit.Poses[0].Y;
+                    initZ = fInit.Poses[0].Z;
+                }
+
                 double minZ = double.MaxValue, maxZ = double.MinValue;
                 double maxSpeed = 0, minBus = double.MaxValue, peakI = 0, peakTau = 0, sumElecW = 0, sumMechW = 0;
                 double maxPitch = 0, maxRoll = 0;
@@ -833,9 +1226,34 @@ namespace ElectroForge.Core
                 bool diverged = false;
                 SimFrame last = null;
 
+                var branchSummaries = new Dictionary<int, ActuatorBranchSummary>();
+                bool capturedInitialBranch = false;
+                if (plan.Actuators != null)
+                {
+                    foreach (var act in plan.Actuators)
+                    {
+                        branchSummaries[act.Index] = new ActuatorBranchSummary
+                        {
+                            ActuatorIndex = act.Index,
+                            ActuatorName = act.Name,
+                            BlockId = act.BlockId,
+                            ElectricalBlockId = act.ElectricalBlockId,
+                            BlockType = act.BlockType,
+                            Kind = act.Kind,
+                            Side = act.Side,
+                            ChassisBodyName = act.ChassisBodyName,
+                            Status = BlockPowerTopology.StatusToCode(act.PowerStatus),
+                            DomainId = act.PowerDomainId,
+                            SourceBlockId = act.PowerSourceBlockId,
+                            Polarity = act.PowerPolarity,
+                            Reason = act.PowerReason
+                        };
+                    }
+                }
+
                 for (var k = 0; k < framesToRun; k++)
                 {
-                    last = session.StepCoupled(assembly, throttle, steer, powerOn, substeps, true);
+                    last = session.StepCoupled(assembly, throttle, steer, powerOn, substeps, true, controlChannels, domainPower);
                     if (!Circuit.Finite(last.SpeedMps) || !Circuit.Finite(last.PitchDeg) || !Circuit.Finite(last.RollDeg) ||
                         !Circuit.Finite(last.BusVolts) || !Circuit.Finite(last.TotalCurrentAmps) || last.SpeedMps > 50.0)
                     {
@@ -851,11 +1269,63 @@ namespace ElectroForge.Core
                     if (Math.Abs(last.RollDeg) > maxRoll) maxRoll = Math.Abs(last.RollDeg);
                     if (last.ContactCount > maxContacts) maxContacts = last.ContactCount;
 
+                    if (last.Branches != null)
+                    {
+                        for (var bi = 0; bi < last.Branches.Length; bi++)
+                        {
+                            var br = last.Branches[bi];
+                            if (br == null) continue;
+                            ActuatorBranchSummary sum;
+                            if (!branchSummaries.TryGetValue(br.ActuatorIndex, out sum))
+                            {
+                                sum = new ActuatorBranchSummary
+                                {
+                                    ActuatorIndex = br.ActuatorIndex,
+                                    ActuatorName = br.ActuatorName,
+                                    BlockId = br.BlockId,
+                                    ElectricalBlockId = br.ElectricalBlockId,
+                                    BlockType = br.BlockType,
+                                    Kind = br.Kind,
+                                    Side = br.Side,
+                                    ChassisBodyName = br.ChassisBodyName
+                                };
+                                branchSummaries[br.ActuatorIndex] = sum;
+                            }
+                            sum.Status = br.Status;
+                            sum.DomainId = br.DomainId;
+                            sum.SourceBlockId = br.SourceBlockId;
+                            sum.Polarity = br.Polarity;
+                            sum.Reason = br.Reason;
+                            if (!capturedInitialBranch)
+                            {
+                                sum.InitialArmatureCurrentAmps = br.ArmatureCurrentAmps;
+                                sum.InitialActiveTorqueNm = br.ActiveTorqueNm;
+                            }
+                            if (Math.Abs(br.ArmatureCurrentAmps) > sum.PeakAbsArmatureCurrentAmps)
+                                sum.PeakAbsArmatureCurrentAmps = Math.Abs(br.ArmatureCurrentAmps);
+                            if (br.SupplyCurrentAmps > sum.PeakSupplyCurrentAmps)
+                                sum.PeakSupplyCurrentAmps = br.SupplyCurrentAmps;
+                            if (Math.Abs(br.ActiveTorqueNm) > sum.PeakAbsActiveTorqueNm)
+                                sum.PeakAbsActiveTorqueNm = Math.Abs(br.ActiveTorqueNm);
+                            if (Math.Abs(br.BrakingTorqueNm) > sum.PeakAbsBrakingTorqueNm)
+                                sum.PeakAbsBrakingTorqueNm = Math.Abs(br.BrakingTorqueNm);
+                            sum.FinalArmatureCurrentAmps = br.ArmatureCurrentAmps;
+                            sum.FinalActiveTorqueNm = br.ActiveTorqueNm;
+                            sum.FinalBrakingTorqueNm = br.BrakingTorqueNm;
+                            sum.FinalWheelRadPerSec = br.WheelRadPerSec;
+                        }
+                        capturedInitialBranch = true;
+                    }
+
                     if (last.Poses != null && last.Poses.Length > 0)
                     {
                         var p0 = last.Poses[0];
+                        var slopeSurfaceZ = Math.Abs(plan.SlopeDegrees) > 1e-4
+                            ? p0.X * Math.Tan(plan.SlopeDegrees * Math.PI / 180.0)
+                            : 0.0;
                         if (!Circuit.Finite(p0.X) || !Circuit.Finite(p0.Y) || !Circuit.Finite(p0.Z) ||
-                            Math.Abs(p0.X) > 100.0 || Math.Abs(p0.Y) > 100.0 || Math.Abs(p0.Z) > 100.0 || p0.Z < -0.05)
+                            Math.Abs(p0.X) > 100.0 || Math.Abs(p0.Y) > 100.0 || Math.Abs(p0.Z) > 100.0 ||
+                            p0.Z < slopeSurfaceZ - 0.15)
                         {
                             diverged = true;
                         }
@@ -869,6 +1339,31 @@ namespace ElectroForge.Core
                     SimTelemetryCsv.Export(csvOutputPath, session.RecordedFrames);
                 }
 
+                var bodyPositions = new List<BodyPositionSummary>();
+                if (plan.Bodies != null && last != null && last.Poses != null)
+                {
+                    var nb = Math.Min(plan.Bodies.Count, last.Poses.Length);
+                    for (var bi = 0; bi < nb; bi++)
+                    {
+                        var initPose = (fInit.Poses != null && bi < fInit.Poses.Length) ? fInit.Poses[bi] : new BodyPose();
+                        var finPose = last.Poses[bi];
+                        bodyPositions.Add(new BodyPositionSummary
+                        {
+                            BodyName = plan.Bodies[bi].BodyName,
+                            InitialX = initPose.X,
+                            InitialY = initPose.Y,
+                            InitialZ = initPose.Z,
+                            FinalX = finPose.X,
+                            FinalY = finPose.Y,
+                            FinalZ = finPose.Z,
+                            BlockIds = plan.Bodies[bi].Blocks != null
+                                ? plan.Bodies[bi].Blocks.Select(b => b.Id).ToList()
+                                : new List<string>()
+                        });
+                    }
+                }
+
+                var topo = session.LastPowerTopology ?? plan.PowerTopology;
                 var hasPose = last != null && last.Poses != null && last.Poses.Length > 0;
                 var nFrames = Math.Max(1, session.RecordedFrames.Count);
                 return new BlockSimulationReport
@@ -877,6 +1372,9 @@ namespace ElectroForge.Core
                     VersionString = session.VersionString,
                     FrameCount = session.RecordedFrames.Count,
                     SimulatedSeconds = last != null ? last.TimeSeconds : 0,
+                    InitialX = initX,
+                    InitialY = initY,
+                    InitialZ = initZ,
                     FinalX = hasPose ? last.Poses[0].X : 0,
                     FinalY = hasPose ? last.Poses[0].Y : 0,
                     FinalZ = hasPose ? last.Poses[0].Z : 0,
@@ -895,7 +1393,15 @@ namespace ElectroForge.Core
                     MaxAbsRollDeg = maxRoll,
                     MaxContactCount = maxContacts,
                     HasNaNOrDivergence = diverged,
-                    CsvPath = csvOutputPath
+                    CsvPath = csvOutputPath,
+                    CouplerName = MechanicalPluginRegistry.DefaultCoupler.Name,
+                    HasPowerConflict = topo != null && topo.HasBlockingConflict,
+                    Branches = branchSummaries.OrderBy(kv => kv.Key).Select(kv => kv.Value).ToList(),
+                    PowerIssues = topo != null && topo.Issues != null ? topo.Issues : new List<PowerTopologyIssue>(),
+                    BodyFinalPositions = bodyPositions,
+                    Domains = last != null && last.Domains != null ? last.Domains.ToList() : null,
+                    Sensors = last != null && last.Sensors != null ? last.Sensors.ToList() : null,
+                    TrippedFuses = last != null && last.TrippedFuses != null ? last.TrippedFuses.ToList() : null
                 };
             }
         }
@@ -932,9 +1438,43 @@ namespace ElectroForge.Core
                             maxDelta = Math.Max(maxDelta, Math.Abs(act.Poses[b].Z - exp.Poses[b].Z));
                         }
                     }
+                    if (exp.Branches != null && act.Branches != null)
+                    {
+                        var nb = Math.Min(exp.Branches.Length, act.Branches.Length);
+                        for (var j = 0; j < nb; j++)
+                        {
+                            if (exp.Branches[j] == null || act.Branches[j] == null) continue;
+                            maxDelta = Math.Max(maxDelta, Math.Abs(act.Branches[j].ArmatureCurrentAmps - exp.Branches[j].ArmatureCurrentAmps));
+                            maxDelta = Math.Max(maxDelta, Math.Abs(act.Branches[j].ActiveTorqueNm - exp.Branches[j].ActiveTorqueNm));
+                        }
+                    }
                 }
                 return maxDelta;
             }
+        }
+
+        internal BodyPose[] ReadLivePoses(out int contactCount)
+        {
+            contactCount = Math.Max(0, Marshal.ReadInt32(data, MjDataNConOffset));
+            var xposPtr = Marshal.ReadIntPtr(data, MjDataXPosOffset);
+            var xquatPtr = Marshal.ReadIntPtr(data, MjDataXQuatOffset);
+            var poses = new BodyPose[plan.Bodies.Count];
+            var tmpPos = new double[3];
+            var tmpQuat = new double[4];
+            for (var i = 0; i < plan.Bodies.Count; i++)
+            {
+                var bid = bodyIds[i];
+                var pose = new BodyPose { BodyName = plan.Bodies[i].BodyName, Qw = 1 };
+                if (bid >= 0 && bid < nbody && xposPtr != IntPtr.Zero && xquatPtr != IntPtr.Zero)
+                {
+                    Marshal.Copy(IntPtr.Add(xposPtr, bid * 3 * sizeof(double)), tmpPos, 0, 3);
+                    Marshal.Copy(IntPtr.Add(xquatPtr, bid * 4 * sizeof(double)), tmpQuat, 0, 4);
+                    pose.X = tmpPos[0]; pose.Y = tmpPos[1]; pose.Z = tmpPos[2];
+                    pose.Qw = tmpQuat[0]; pose.Qx = tmpQuat[1]; pose.Qy = tmpQuat[2]; pose.Qz = tmpQuat[3];
+                }
+                poses[i] = pose;
+            }
+            return poses;
         }
 
         public void Reset()
@@ -943,6 +1483,7 @@ namespace ElectroForge.Core
             mjResetData(model, data);
             SimTimeSeconds = 0;
             RecordedFrames.Clear();
+            ResetProtectionState();
         }
 
         public void Dispose()

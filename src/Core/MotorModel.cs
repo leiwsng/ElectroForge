@@ -23,29 +23,13 @@ namespace ElectroForge.Core
 
         internal static string InstanceValue(Part motor)
         {
-            var linear = HasLinearMotion(motor.Kind);
-            var lever = linear ? TravelPerRadian(motor.Kind) : 0;
-            var inertia = RotorInertia + (linear ? motor.Value * lever * lever : 0);
-            var gravity = motor.Kind == Circuit.Hoist ? motor.Value * 9.80665 * lever : 0;
-            return "ef_dc_motor damping=" + Circuit.Number(linear ? DefaultDamping : motor.Value) +
-                " inertia=" + Circuit.Number(inertia) + " loadtorque=" + Circuit.Number(gravity);
+            var model = DcBrushedActuatorModel.Standard2DMotor(motor.Kind, motor.Value);
+            return model.FormatSpiceInstanceCall("ef_dc_motor");
         }
 
         internal static void WriteDefinition(StringBuilder deck)
         {
-            var k = Circuit.Number(TorqueConstant);
-            deck.AppendLine(".subckt ef_dc_motor p n params: damping=0.0001 inertia=0.00002 loadtorque=0");
-            deck.AppendLine("Vsense p winding 0");
-            deck.AppendLine("Rw winding coil " + Circuit.Number(WindingResistance));
-            deck.AppendLine("Lw coil emf " + Circuit.Number(WindingInductance));
-            deck.AppendLine("Eback emf n speed 0 " + k);
-            deck.AppendLine("Fdrive 0 speed Vsense " + k);
-            deck.AppendLine("Crotor speed 0 {inertia}");
-            deck.AppendLine("Rdamping speed 0 {1/damping}");
-            deck.AppendLine("Iload speed 0 DC {loadtorque}");
-            deck.AppendLine("Fread 0 amps Vsense 1");
-            deck.AppendLine("Rread amps 0 1");
-            deck.AppendLine(".ends ef_dc_motor");
+            DcBrushedActuatorModel.Standard2DMotor().WriteSpiceSubcircuit(deck, "ef_dc_motor");
         }
 
         public static string SignalName(string quantity, string designator)

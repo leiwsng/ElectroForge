@@ -21,7 +21,7 @@ namespace ElectroForge.Desktop
     /// </summary>
     internal sealed class Preview3D : UserControl
     {
-        private readonly HelixViewport3D viewport = new HelixViewport3D();
+        private HelixViewport3D viewport;
         private readonly ListBox bodyList = new ListBox { Height = 108, AccessibleName = "三维刚体部件列表" };
         private readonly UiTextBox nameBox = new UiTextBox { AccessibleName = "部件名称" };
         private readonly UiPicker rolePicker = Workspace.Picker("chassis", "wheel", "payload", "arm");
@@ -43,7 +43,7 @@ namespace ElectroForge.Desktop
         private readonly Timer playback = new Timer { Interval = 30 };
         private Forge3DView forgeView;
         private readonly FlowLayoutPanel legacyTools;
-        private readonly ElementHost legacyHost;
+        private ElementHost legacyHost;
         private bool forgeMode;
 
         private ModelVisual3D attached;
@@ -63,11 +63,14 @@ namespace ElectroForge.Desktop
         internal event Action LoadCarRequested;
         internal event Action ForgeStateChanged;
 
+        internal bool IsForgeActive { get { return forgeMode && forgeView != null; } }
         internal bool IsForgeRunMode { get { return forgeMode && forgeView != null && forgeView.IsRunMode; } }
         internal bool IsForgeWireMode { get { return forgeMode && forgeView != null && forgeView.IsWireMode; } }
         internal bool HasForgeElectricalSync { get { return forgeView != null && forgeView.HasElectricalSync; } }
         internal int ForgeRecordedFrames { get { return forgeView != null ? forgeView.RecordedFrameCount : 0; } }
         internal BlockAssembly CurrentForgeBlocks { get { return forgeView != null ? forgeView.CurrentBlocks : (currentProject != null ? currentProject.Blocks : null); } }
+        internal string CurrentForgeBenchmarkKey { get { return forgeView != null ? forgeView.CurrentBenchmarkKey : (currentProject != null ? currentProject.BenchmarkKey : null); } }
+        internal int CurrentForgeBenchmarkRuleVersion { get { return forgeView != null ? forgeView.CurrentBenchmarkRuleVersion : (currentProject != null ? currentProject.BenchmarkRuleVersion : 0); } }
 
         internal void ToggleForgeRunMode() { if (forgeView != null) forgeView.ToggleRunModePublic(); }
         internal bool HandleDriveKey(Keys key) { return IsForgeRunMode && forgeView.HandleForgeShortcut(key); }
@@ -87,13 +90,9 @@ namespace ElectroForge.Desktop
         public Preview3D()
         {
             Dock = DockStyle.Fill;
-            viewport.ShowCoordinateSystem = true;
-            viewport.ShowViewCube = true;
-            ApplyViewportTheme();
+            BackColor = Theme.AppBg;
             Theme.Changed += OnThemeChanged;
             Disposed += delegate { Theme.Changed -= OnThemeChanged; };
-            viewport.Camera = new PerspectiveCamera(new Point3D(0.7, -0.9, 0.65), new Vector3D(-0.7, 0.9, -0.5),
-                new Vector3D(0, 0, 1), 42);
 
             var topBar = legacyTools = Workspace.Toolbar();
             topBar.Dock = DockStyle.Top;
@@ -113,12 +112,28 @@ namespace ElectroForge.Desktop
             topBar.Controls.AddRange(new Control[] { forgeBtn, carBtn, enableBtn, runBtn, playBtn, resetBtn, telemetry });
 
             BuildInspector();
-            var host = legacyHost = new ElementHost { Dock = DockStyle.Fill, Child = viewport, AccessibleName = "三维装配与运行视口" };
-            Controls.Add(host);
             Controls.Add(inspector);
             Controls.Add(topBar);
+            ApplyViewportTheme();
+            Theme.ApplyDarkScrollBarTree(this);
 
             playback.Tick += delegate { StepPlayback(); };
+        }
+
+        private void EnsureLegacyViewport()
+        {
+            if (viewport != null && legacyHost != null) return;
+            viewport = new HelixViewport3D
+            {
+                ShowCoordinateSystem = true,
+                ShowViewCube = true,
+                Camera = new PerspectiveCamera(new Point3D(0.7, -0.9, 0.65), new Vector3D(-0.7, 0.9, -0.5),
+                    new Vector3D(0, 0, 1), 42)
+            };
+            legacyHost = new ElementHost { Dock = DockStyle.Fill, Child = viewport, AccessibleName = "三维装配与运行视口" };
+            Controls.Add(legacyHost);
+            Controls.SetChildIndex(legacyHost, 0);
+            ApplyViewportTheme();
         }
 
         private void BuildInspector()
@@ -204,14 +219,29 @@ namespace ElectroForge.Desktop
         {
             var top = Theme.Canvas;
             var bot = Theme.AppBg;
-            viewport.Background = new LinearGradientBrush(
-                Color.FromRgb(top.R, top.G, top.B),
-                Color.FromRgb(bot.R, bot.G, bot.B),
-                new System.Windows.Point(0, 0), new System.Windows.Point(0, 1));
+            if (viewport != null)
+            {
+                viewport.Background = new LinearGradientBrush(
+                    Color.FromRgb(top.R, top.G, top.B),
+                    Color.FromRgb(bot.R, bot.G, bot.B),
+                    new System.Windows.Point(0, 0), new System.Windows.Point(0, 1));
+            }
             bodyList.BackColor = Theme.Surface;
             bodyList.ForeColor = Theme.Ink;
             blockLeft.ForeColor = Theme.Ink;
             blockRight.ForeColor = Theme.Ink;
+            Theme.ApplyDarkScrollBarTree(this);
+        }
+
+        public void ResumeForge3D()
+        {
+            if (forgeView == null) return;
+            forgeMode = true;
+            legacyTools.Visible = inspector.Visible = false;
+            if (legacyHost != null) legacyHost.Visible = false;
+            playback.Stop();
+            forgeView.Visible = true;
+            forgeView.BringToFront();
         }
 
         public void OpenForge3D(Project project, bool ensureStarterCar = true)
@@ -233,7 +263,9 @@ namespace ElectroForge.Desktop
         private void ShowForge3D(bool enable)
         {
             forgeMode = enable;
-            legacyTools.Visible = inspector.Visible = legacyHost.Visible = !enable;
+            if (!enable) EnsureLegacyViewport();
+            legacyTools.Visible = inspector.Visible = !enable;
+            if (legacyHost != null) legacyHost.Visible = !enable;
             if (enable) playback.Stop();
             if (enable)
             {
@@ -574,6 +606,7 @@ namespace ElectroForge.Desktop
 
         private void RenderMechanicalScene(MechanicalWorld world, bool zoom)
         {
+            EnsureLegacyViewport();
             viewport.Children.Clear();
             viewport.Children.Add(new DefaultLights());
 
@@ -675,6 +708,7 @@ namespace ElectroForge.Desktop
 
         private void RenderSchematicPreview(Project project)
         {
+            EnsureLegacyViewport();
             var items = LayoutItem.For(project);
             viewport.Children.Clear();
             viewport.Children.Add(new DefaultLights());
@@ -711,6 +745,7 @@ namespace ElectroForge.Desktop
 
         public void Import(string file)
         {
+            EnsureLegacyViewport();
             var info = new FileInfo(file);
             if (info.Length == 0 || info.Length > 20 * 1024 * 1024 ||
                 !new[] { ".obj", ".stl" }.Contains(info.Extension.ToLowerInvariant()))
@@ -725,7 +760,7 @@ namespace ElectroForge.Desktop
 
         public void ClearImported()
         {
-            if (attached != null) viewport.Children.Remove(attached);
+            if (attached != null && viewport != null) viewport.Children.Remove(attached);
             attached = null;
         }
     }

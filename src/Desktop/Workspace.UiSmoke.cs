@@ -59,6 +59,50 @@ namespace ElectroForge.Desktop
                 check(libraryCount > 100, "符号库已加载", libraryCount + " 个符号");
                 check(instrumentsNode.Text == "虚拟仪器" && instrumentsNode.Nodes.Count >= 2, "侧栏虚拟仪器区域存在",
                     instrumentsNode.Nodes.Count + " 个分组");
+                check(File.Exists(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "docs", "guide.html")) &&
+                    BuildCommands().Any(c => c.Shortcut == "F1" && c.Title.Contains("使用指南")), "离线指南与命令入口", null);
+                check(BuildCommands().Any(c => c.Shortcut == "F5" && c.Title == "运行仿真"), "2D 命令箱 F5 运行仿真", null);
+                check(Waveform.Envelope(new double[] { 0, 8, -3, 0, 0 }, 5, 5).SequenceEqual(new[] { 0, 1, 2 }),
+                    "波形缩放保留单点正负尖峰", null);
+                var bad = new Simulation { Analysis = "tran", Time = new List<double> { 0, 1 },
+                    Signals = new List<Signal> { new Signal { Name = "v(out)", Unit = "V", Values = new List<double> { 0, double.NaN } } } };
+                try { ValidateReadings(bad, "tran"); check(false, "非有限采样被拒绝", null); }
+                catch (InvalidDataException) { check(true, "非有限采样被拒绝", null); }
+                var canvasBeforeSolve = view.ClientSize;
+                PumpTask(() => Run(true, "op"));
+                Pump(300);
+                var resultHost = results.FindForm();
+                if (resultHost == null || resultHost == this || !resultHost.Visible || resultHost.Modal ||
+                    view.ClientSize != canvasBeforeSolve)
+                    throw new InvalidOperationException("仿真结果必须在独立非模态窗口中显示且画布尺寸不变。");
+                check(true, "独立结果窗口不压缩原理图", view.ClientSize.ToString());
+                resultHost.Close();
+                Pump(100);
+                check(!resultHost.Visible && !resultHost.IsDisposed && results.HasResult, "关闭窗口保留有效结果", null);
+                ShowDetails(1);
+                Pump(150);
+                check(resultHost.Visible && results.FindForm() == resultHost && details.SelectedIndex == 1,
+                    "测量分析重新打开同一结果窗口", null);
+                check(results.CanExportSignals && !results.CanExportWaveform && lastSolvedRevision == revision &&
+                    project.Blocks == null, "纯 2D 工作点可导出 CSV 且未创建装配", null);
+                PumpTask(() => Run(true, "tran"));
+                Pump(300);
+                check(results.CanExportWaveform, "瞬态允许导出波形", null);
+                check(resultHost == results.FindForm() && resultHost.Visible && view.ClientSize == canvasBeforeSolve,
+                    "再次求解复用独立窗口", null);
+                ShowDetails(2);
+                check(details.SelectedIndex == 2 && details.FindForm() == resultHost, "诊断在独立窗口显示", null);
+                ShowDetails(0);
+                check(details.SelectedIndex == 0 && details.FindForm() == resultHost, "元件表在独立窗口显示", null);
+                ShowDetails(1);
+                TogglePauseSimulation();
+                Changed();
+                check(!results.CanExportSignals && !results.CanExportWaveform, "冻结后编辑禁止导出旧结果", null);
+                TogglePauseSimulation();
+                SetProject(smokeSample, null);
+                check(!resultHost.Visible && !results.HasResult, "切换工程隐藏结果窗口并清除旧读数", null);
+                explorer.SelectedNode = instrumentsNode;
+                check(!libraryDetail.Visible, "选择分类时收起空白元件预览", null);
                 note("STEP 元件库搜索");
                 librarySearch.Text = "1N4148";
                 Pump(400);
@@ -69,7 +113,7 @@ namespace ElectroForge.Desktop
                     "首条结果为 1N4148", firstLeaf == null ? "无" : firstLeaf.Text);
                 if (firstLeaf != null) explorer.SelectedNode = firstLeaf;
                 Pump(200);
-                check(libraryDetail.TitleText == "1N4148", "选中符号显示预览与端子", "详情标题 " + libraryDetail.TitleText);
+                check(libraryDetail.Visible && libraryDetail.TitleText == "1N4148", "选中符号显示预览与端子", "详情标题 " + libraryDetail.TitleText);
                 Capture(output, "02-library-search", "按型号搜索 1N4148 并显示符号预览", check, note);
                 var diodeChoice = SearchParts(librarySymbols.Values, "1N4148", false).FirstOrDefault();
                 if (diodeChoice != null)
@@ -110,7 +154,7 @@ namespace ElectroForge.Desktop
                 var scopeWindow = instrumentWindows[scopeOne.Id];
                 check(scopeWindow.Form.Visible && scopeWindow.Form.Text.StartsWith("示波器 1", StringComparison.Ordinal),
                     "双击仪器打开独立面板", scopeWindow.Form.Text);
-                PumpTask(RunInstrument(scopeOne.Id));
+                PumpTask(() => RunInstrument(scopeOne.Id));
                 Pump(400);
                 check(scopeWindow.Scope.StatusText.Contains("瞬态"), "示波器面板运行瞬态", scopeWindow.Scope.StatusText);
                 check(scopeWindow.Scope.ConnectionTextA.Contains("V(out)"), "A 通道读数目标为 V(out)",
@@ -122,6 +166,16 @@ namespace ElectroForge.Desktop
                 Pump(300);
                 Capture(output, "03-scope-panel", "示波器 1 面板与画布接线标记", check, note);
 
+                using (var testScope = new ScopePanel(new SchematicInstrument { Kind = SchematicInstrument.Scope,
+                    TimebaseMsPerDiv = 0.5 }, null, delegate { }, delegate { }))
+                {
+                    var series = new Signal { Name = "ramp", Unit = "V", Values = new List<double> { 0, 1, 2, 3, 4 } };
+                    var transient = new Simulation { Analysis = "tran", Time = new List<double> { 0, .001, .002, .003, .004 } };
+                    testScope.ShowResult(transient, series, null, "ramp", "未接", "统计区间测试");
+                    check(testScope.StatsTextA.Contains("峰值 2 V") && testScope.StatsTextA.Contains("平均 1 V"),
+                        "0.5 ms/格时仅统计画面起始 2 ms", testScope.StatsTextA);
+                }
+
                 // --- A second scope stays independent ---------------------------------------
                 AddSchematicItem(SchematicEditor.ScopeItem, new PointF(560, 280));
                 Pump(200);
@@ -131,7 +185,8 @@ namespace ElectroForge.Desktop
                 OpenInstrumentPanel(scopeTwo.Id);
                 Pump(400);
                 var secondWindow = instrumentWindows[scopeTwo.Id];
-                PumpTask(RunInstrument(scopeTwo.Id));
+                check(!scopeWindow.Form.Visible && secondWindow.Form.Visible, "切换仪器时只显示当前窗口", null);
+                PumpTask(() => RunInstrument(scopeTwo.Id));
                 Pump(300);
                 check(secondWindow.Scope.CanvasReadingA.Replace(" ", "").StartsWith("5", StringComparison.Ordinal),
                     "示波器 2 独立读取 5 V", secondWindow.Scope.CanvasReadingA);
@@ -161,7 +216,7 @@ namespace ElectroForge.Desktop
                 OpenInstrumentPanel(voltmeter.Id);
                 Pump(400);
                 var voltWindow = instrumentWindows[voltmeter.Id];
-                PumpTask(RunInstrument(voltmeter.Id));
+                PumpTask(() => RunInstrument(voltmeter.Id));
                 Pump(300);
                 check(voltWindow.Meter.ReadingText.StartsWith("2.4998", StringComparison.Ordinal),
                     "电压表并联读 2.499875 V（含 10 MΩ 负载）", voltWindow.Meter.ReadingText);
@@ -191,20 +246,18 @@ namespace ElectroForge.Desktop
                 OpenInstrumentPanel(ammeter.Id);
                 Pump(400);
                 var ampWindow = instrumentWindows[ammeter.Id];
-                PumpTask(RunInstrument(ammeter.Id));
+                PumpTask(() => RunInstrument(ammeter.Id));
                 Pump(300);
                 // The 10 MΩ voltmeter is still across R2 when the 0.1 Ω ammeter is inserted.
                 var loadedR2 = 1.0 / (1.0 / 1000 + 1.0 / 1e7);
                 var expectedMa = 5000.0 / (1000 + 0.1 + loadedR2);
                 check(ampWindow.Meter.ReadingText == expectedMa.ToString("G8", CultureInfo.InvariantCulture) + " mA",
                     "双表同时接入时的串联电流", ampWindow.Meter.ReadingText);
-                var screen = Screen.FromControl(this).WorkingArea;
-                voltWindow.Form.Location = new Point(screen.Left + 12, screen.Top + 12);
-                ampWindow.Form.Location = new Point(Math.Max(screen.Left + 12, screen.Right - ampWindow.Form.Width - 12), screen.Top + 12);
-                voltWindow.Form.Show();
-                voltWindow.Form.BringToFront();
-                ampWindow.Form.BringToFront();
+                OpenInstrumentPanel(voltmeter.Id, ammeter.Id);
                 Pump(400);
+                check(voltWindow.Form.Visible && ampWindow.Form.Visible &&
+                    !voltWindow.Form.Bounds.IntersectsWith(ampWindow.Form.Bounds) &&
+                    instrumentWindows.Values.Count(item => item.Form.Visible) == 2, "并排对比两台表计，窗口不重叠", null);
                 Capture(output, "04-meter-panels", "电压表与电流表独立面板（电压表并联、电流表串联）", check, note);
                 voltWindow.Form.Hide();
                 check(view.DisplayedProject.Oscilloscopes.Count == beforeMeters + 2, "工程记录全部虚拟仪器",
@@ -220,7 +273,7 @@ namespace ElectroForge.Desktop
                 Pump(400);
                 check(voltWindow.Meter.ReadingText == "—", "修改电路后旧读数失效", voltWindow.Meter.ReadingText);
                 check(scopeWindow.Scope.StatusText.Contains("尚未运行"), "示波器波形同步失效", scopeWindow.Scope.StatusText);
-                PumpTask(RunInstrument(ammeter.Id));
+                PumpTask(() => RunInstrument(ammeter.Id));
                 Pump(300);
                 check(ampWindow.Meter.ReadingText.StartsWith("1.66", StringComparison.Ordinal),
                     "修改后重新测量得到新电流", ampWindow.Meter.ReadingText);
@@ -241,9 +294,40 @@ namespace ElectroForge.Desktop
                 var reopenedScope = instrumentWindows[reScope.Id];
                 check(reopenedScope.Scope.TimebaseText.StartsWith("2", StringComparison.Ordinal), "重开后恢复 2 ms/格",
                     reopenedScope.Scope.TimebaseText);
-                PumpTask(RunInstrument(reScope.Id));
+                PumpTask(() => RunInstrument(reScope.Id));
                 Pump(300);
                 check(reopenedScope.Scope.StatusText.Contains("瞬态"), "重开后可继续运行", reopenedScope.Scope.StatusText);
+
+                // Curves and DC instruments must follow one revision, even for unopened meters.
+                live.Checked = true;
+                rerun.Stop();
+                PumpTask(() => Run(false, "op"));
+                check(!detailsWindow.Visible && scopeResult != null && meterResult != null &&
+                    !instrumentWindows.ContainsKey(ammeter.Id) && canvasReadings[ammeter.Id][0].StartsWith("1.66", StringComparison.Ordinal),
+                    "实时联动按需计算瞬态和工作点，不弹窗，未打开的电流表同步显示", canvasReadings[ammeter.Id][0]);
+                ChangeSchematic(() =>
+                {
+                    var draft = Snapshot();
+                    draft.Parts[2].Value = 1000;
+                    return draft;
+                });
+                check(rerun.Enabled, "编辑电路后自动安排实时求解", null);
+                rerun.Stop();
+                PumpTask(() => Run(false, "tran"));
+                check(canvasReadings[ammeter.Id][0].StartsWith("2.5", StringComparison.Ordinal) &&
+                    reopenedScope.Scope.CanvasReadingA.StartsWith("2.499", StringComparison.Ordinal),
+                    "改阻值后画布表计与示波器同步更新", canvasReadings[ammeter.Id][0] + " / " + reopenedScope.Scope.CanvasReadingA);
+                live.Checked = false;
+
+                var bench = ProjectStore.Copy(Snapshot());
+                foreach (var kind in new[] { SchematicInstrument.Multimeter, SchematicInstrument.Wattmeter,
+                    SchematicInstrument.LogicAnalyzer, SchematicInstrument.FunctionGenerator, SchematicInstrument.BodePlotter })
+                {
+                    var added = SchematicConnections.PlaceInstrument(bench, kind, 800, 300);
+                    var panel = EnsureInstrumentWindow(bench, added);
+                    check(panel.Body != null && panel.Body.Controls.Count > 0, "仪器面板初始化", kind);
+                    CloseInstrumentPanel(added.Id);
+                }
 
                 // --- Narrow window ------------------------------------------------------------
                 note("STEP 窄窗布局");
@@ -267,10 +351,13 @@ namespace ElectroForge.Desktop
                 SetProject(sandbox, null);
                 SetStage(1);
                 Pump(400);
+                check(BuildCommands().Any(c => c.Shortcut == "F5" && c.Title.Contains("试跑")), "3D 命令箱 F5 试跑", null);
                 var forge = modelView.Controls.OfType<Forge3DView>().Single();
                 var beforeWires = Json.ToString(project.Blocks.Wires);
                 var beforeParts = Json.ToString(project.Parts);
                 forge.ApplyArenaPreset(BlockEnvironment.PresetBumpsSteps);
+                Pump(450);
+                Capture(output, "06-forge3d-sandbox", "3D 机电装配与障碍场地沙盒", check, note);
                 check(project.Blocks.Environment.Obstacles.Count > 0, "应用障碍场地", null);
                 forge.HandleForgeShortcut(Keys.Control | Keys.Z);
                 check(project.Blocks.Environment.Obstacles.Count == 0, "带接线装配撤销场地", null);
@@ -288,6 +375,46 @@ namespace ElectroForge.Desktop
                         Json.ToString(restored.Blocks.Wires) == beforeWires, "场地及导线随工程保存重开", null);
                 }
                 finally { if (File.Exists(arenaFile)) File.Delete(arenaFile); }
+
+                // P0 verification: AC sweep stacked Bode (magnitude + phase) PNG export
+                var rcLowpass = Project.Create("RC 低通 1k 1uF");
+                rcLowpass.Add(Circuit.Voltage, "in", "0", 1.0);
+                rcLowpass.Add(Circuit.Resistor, "in", "out", 1000.0);
+                rcLowpass.Add(Circuit.Capacitor, "out", "0", 1e-6);
+                rcLowpass.AcSweep = new AcSweep { Source = "V1", Spacing = "dec", Points = 30, StartHz = 10, StopHz = 10000 };
+                rcLowpass.PreferredAnalysis = "ac";
+                SetStage(0);
+                SetProject(rcLowpass, null);
+                results.SetBusy(true, "正在执行交流扫频…");
+                Pump(160);
+                check(results.IsBusy, "仿真计算中显示加载动画", null);
+                results.SetBusy(false);
+                Pump(60);
+                check(!results.IsBusy, "仿真完成后关闭加载动画", null);
+                PumpTask(() => Run(true, "ac"));
+                var bodePng = Path.Combine(output, "ac-bode-export.png");
+                results.ExportImageTo(bodePng);
+                check(File.Exists(bodePng), "交流扫频主结果导出 PNG 文件", bodePng);
+                if (File.Exists(bodePng))
+                {
+                    using (var bmp = new Bitmap(bodePng))
+                    {
+                        var topNonBg = 0;
+                        var bottomNonBg = 0;
+                        var bg = Theme.Canvas.ToArgb();
+                        var midY = bmp.Height / 2;
+                        for (var y = 0; y < bmp.Height; y += 4)
+                            for (var x = 0; x < bmp.Width; x += 6)
+                                if (bmp.GetPixel(x, y).ToArgb() != bg)
+                                {
+                                    if (y < midY) topNonBg++;
+                                    else bottomNonBg++;
+                                }
+                        check(bmp.Height > 800 && topNonBg > 200 && bottomNonBg > 200,
+                            "交流扫频 PNG 包含幅值与相位双图",
+                            bmp.Width + "x" + bmp.Height + " · 上半有效点=" + topNonBg + " 下半有效点=" + bottomNonBg);
+                    }
+                }
             }
             catch (Exception error)
             {
@@ -332,8 +459,11 @@ namespace ElectroForge.Desktop
             Pump(80);
         }
 
-        private void PumpTask(Task task)
+        private void PumpTask(Func<Task> start)
         {
+            // Application.DoEvents can detach the context between manually pumped tests.
+            SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+            var task = start();
             var deadline = Environment.TickCount + 30000;
             while (!task.IsCompleted && Environment.TickCount < deadline)
             {
@@ -342,7 +472,7 @@ namespace ElectroForge.Desktop
             }
             if (!task.IsCompleted) throw new TimeoutException("界面任务在 30 秒内未完成。");
             Application.DoEvents();
-            if (task.IsFaulted) throw task.Exception.GetBaseException();
+            task.GetAwaiter().GetResult();
             Pump(250);
         }
 
@@ -356,38 +486,25 @@ namespace ElectroForge.Desktop
             }
         }
 
-        /// <summary>Captures the composed desktop area of the workbench and any panel that is
-        /// currently floating above it, so occlusion and focus states are visible.</summary>
+        // Capture only our controls, never unrelated windows or other monitors.
+        private static void SaveControlImage(Control control, string path)
+        {
+            using (var bitmap = new Bitmap(Math.Max(1, control.Width), Math.Max(1, control.Height)))
+            {
+                control.DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
+                bitmap.Save(path, ImageFormat.Png);
+            }
+        }
+
         private new void Capture(string folder, string name, string caption, Action<bool, string, string> check, Action<string> note)
         {
             Activate();
             Pump(250);
-            var area = Bounds;
-            foreach (var window in instrumentWindows.Values)
-                if (window.Form.Visible) area = Rectangle.Union(area, window.Form.Bounds);
-            area.Inflate(10, 10);
-            var screen = Screen.FromControl(this).WorkingArea;
-            area = Rectangle.Intersect(area, screen);
-            if (area.Width < 40 || area.Height < 40) area = screen;
             var path = Path.Combine(folder, name + ".png");
-            try
-            {
-                using (var bitmap = new Bitmap(area.Width, area.Height))
-                using (var graphics = Graphics.FromImage(bitmap))
-                {
-                    graphics.CopyFromScreen(area.Location, Point.Empty, area.Size);
-                    bitmap.Save(path, ImageFormat.Png);
-                }
-            }
-            catch (System.ComponentModel.Win32Exception)
-            {
-                using (var bitmap = new Bitmap(Math.Max(1, Width), Math.Max(1, Height)))
-                {
-                    DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
-                    bitmap.Save(path, ImageFormat.Png);
-                }
-            }
-            note("截图 " + name + ".png · " + area.Width + "×" + area.Height + " · " + caption);
+            SaveControlImage(this, path);
+            foreach (var item in instrumentWindows.Values.Where(w => w.Form.Visible))
+                SaveControlImage(item.Form, Path.Combine(folder, name + "-" + InstrumentTitle(project, item.Instrument) + ".png"));
+            note("控件截图 " + name + ".png · " + Width + "×" + Height + " · " + caption);
             check(File.Exists(path), "截图生成 " + name, new FileInfo(path).Length + " 字节");
         }
     }
