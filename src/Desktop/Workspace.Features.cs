@@ -294,7 +294,6 @@ namespace ElectroForge.Desktop
             }
             ApplySchematic(next);
             tabs.SelectedIndex = 0;
-            details.SelectedIndex = 0;
             ShowMessage("已放置 " + instance.Name + " · " + definition.Name + "，双击可编辑端口与参数。");
         }
 

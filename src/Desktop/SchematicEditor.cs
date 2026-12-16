@@ -412,9 +412,9 @@ namespace ElectroForge.Desktop
             drawing.SetLiveReadouts(nodeVoltages, partCurrents);
         }
 
-        internal void SetInstrumentMarkers(Tuple<InstrumentTerminal, string>[] markers)
+        internal void SetInstrumentReadings(Dictionary<string, string[]> readings)
         {
-            drawing.InstrumentMarkers = markers;
+            drawing.InstrumentReadings = readings;
             drawing.Invalidate();
         }
 
@@ -562,10 +562,10 @@ namespace ElectroForge.Desktop
                     return;
                 }
                 if (ClientSize.Width < 110 || ClientSize.Height < 110) return;
-                var left = parts.Min(item => item.Center.X) - 100;
-                var right = parts.Max(item => item.Center.X) + 100;
-                var top = parts.Min(item => item.Body.Top) - 48;
-                var bottom = parts.Max(item => item.Body.Bottom) + 48;
+                var left = parts.Min(item => item.Body.Left - (item.Vertical ? 64f : 44f));
+                var right = parts.Max(item => item.Body.Right + (item.Vertical ? 148f : 44f));
+                var top = parts.Min(item => item.Body.Top - 52f);
+                var bottom = parts.Max(item => item.Body.Bottom + (item.Ground ? 44f : 64f));
                 foreach (var point in wires.Where(wire => wire.Route != null).SelectMany(wire => wire.Route))
                 {
                     left = Math.Min(left, (float)point.X - 24);
@@ -640,7 +640,7 @@ namespace ElectroForge.Desktop
                 Invalidate();
             }
 
-            internal Tuple<InstrumentTerminal, string>[] InstrumentMarkers = new Tuple<InstrumentTerminal, string>[0];
+            internal Dictionary<string, string[]> InstrumentReadings;
 
             internal bool ClearInteraction()
             {
@@ -1008,12 +1008,9 @@ namespace ElectroForge.Desktop
                 {
                     Cursor = Cursors.Cross;
                     var position = PlacementPoint(e.Location);
-                    if (!placementPointer.HasValue || PlacementPoint(placementPointer.Value) != position)
-                    {
-                        InvalidatePlacementPreview();
-                        InvalidateDocumentArea(PlacementBounds(position));
-                    }
+                    var changed = !placementPointer.HasValue || PlacementPoint(placementPointer.Value) != position;
                     placementPointer = e.Location;
+                    if (changed) Invalidate();
                     return;
                 }
                 mouse = DocumentPoint(e.Location);
@@ -1063,8 +1060,11 @@ namespace ElectroForge.Desktop
             protected override void OnMouseLeave(EventArgs e)
             {
                 base.OnMouseLeave(e);
-                InvalidatePlacementPreview();
-                placementPointer = null;
+                if (placementPointer.HasValue)
+                {
+                    placementPointer = null;
+                    Invalidate();
+                }
                 InvalidateHover(hoverPart, hoverPin);
                 hoverPart = null;
                 hoverPin = null;
@@ -1072,8 +1072,9 @@ namespace ElectroForge.Desktop
 
             private RectangleF PlacementBounds(PointF position)
             {
-                var halfHeight = placement == null ? 30f : Math.Max(30f, placement.Height / 2f + 8f);
-                return new RectangleF(position.X - 56, position.Y - halfHeight, 112, halfHeight * 2);
+                var halfWidth = placement == null ? 60f : Math.Max(60f, placement.HalfWidth + 20f);
+                var halfHeight = placement == null ? 36f : Math.Max(36f, placement.Height / 2f + 20f);
+                return new RectangleF(position.X - halfWidth, position.Y - halfHeight, halfWidth * 2f, halfHeight * 2f);
             }
 
             private void InvalidatePlacementPreview()
@@ -1086,6 +1087,11 @@ namespace ElectroForge.Desktop
             {
                 if (part != null) InvalidateDocumentArea(RectangleF.Inflate(part.Body, 11, 11));
                 if (terminal == null) return;
+                if (ShowLiveReadouts && liveNodeVoltages != null)
+                {
+                    Invalidate();
+                    return;
+                }
                 var point = terminal.Item1.Pin(terminal.Item2);
                 InvalidateDocumentArea(new RectangleF(point.X - 10, point.Y - 10, 20, 20));
             }
@@ -1177,28 +1183,7 @@ namespace ElectroForge.Desktop
                     if (points.Count < 2) points.Add(points[0]);
                     return points.ToArray();
                 }
-                var path = ConnectionPath(start, end, lane % 4);
-                var obstacles = parts.Where(item => item != start.Item1 && item != end.Item1 && !item.Junction && !item.Ground)
-                    .Select(item => RectangleF.Inflate(item.Body, 5, 5)).ToArray();
-                if (!HitsBody(path, obstacles)) return path;
-                var first = path[0];
-                var last = path[path.Length - 1];
-                var exit = TerminalExit(start);
-                var entry = TerminalExit(end);
-                var nearby = obstacles.Where(body => body.Right >= Math.Min(exit.X, entry.X) &&
-                    body.Left <= Math.Max(exit.X, entry.X)).ToArray();
-                var alongY = obstacles.Where(body => body.Bottom >= Math.Min(exit.Y, entry.Y) &&
-                    body.Top <= Math.Max(exit.Y, entry.Y)).ToArray();
-                var rows = nearby.SelectMany(body => new[] { body.Top - 8, body.Bottom + 8 })
-                    .Concat(new[] { exit.Y, entry.Y });
-                var columns = alongY.SelectMany(body => new[] { body.Left - 8, body.Right + 8 })
-                    .Concat(new[] { exit.X, entry.X });
-                return rows.Select(y => new[] { first, exit, new PointF(exit.X, y), new PointF(entry.X, y), entry, last })
-                    .Concat(columns.Select(x => new[] { first, exit, new PointF(x, exit.Y), new PointF(x, entry.Y), entry, last }))
-                    .Where(candidate => !HitsBody(candidate, obstacles))
-                    .OrderBy(candidate => candidate.Zip(candidate.Skip(1),
-                        (a, b) => Math.Abs(a.X - b.X) + Math.Abs(a.Y - b.Y)).Sum())
-                    .FirstOrDefault() ?? path;
+                return RouteConnection(start, end, lane);
             }
 
             private static PointF TerminalExit(Tuple<LayoutItem, int> terminal)
@@ -1296,31 +1281,27 @@ namespace ElectroForge.Desktop
                         .ToDictionary(group => group.Key, group => group.ToArray());
                     var drawnSegments = new List<Tuple<PointF, PointF, string>>();
                     var netPaths = new Dictionary<string, List<PointF[]>>(StringComparer.OrdinalIgnoreCase);
-                    var lane = 0;
-                    foreach (var group in terminals.GroupBy(terminal => terminal.Item1.NamedNets[terminal.Item2])
-                        .Where(group => group.Key != null && group.Key != "0" && group.Count() > 1))
+                    var wiredTerminals = new HashSet<SchematicTerminal>();
+                    var wireParent = new Dictionary<SchematicTerminal, SchematicTerminal>();
+                    Func<SchematicTerminal, SchematicTerminal> findWireRoot = null;
+                    findWireRoot = term =>
                     {
-                        var pins = group.ToArray();
-                        var edges = BuildMinimumSpanningTree(pins);
-                        var pathsForNet = new List<PointF[]>();
-                        foreach (var edge in edges)
-                        {
-                            var segPath = RouteConnection(edge.Item1, edge.Item2, lane);
-                            var netKey = edge.Item1.Item1.Nets[edge.Item1.Item2];
-                            g.DrawLines(netKey == highlightedNet ? highlight : lead, segPath);
-                            pathsForNet.Add(segPath);
-                            for (var k = 1; k < segPath.Length; k++)
-                                drawnSegments.Add(Tuple.Create(segPath[k - 1], segPath[k], netKey));
-                        }
-                        netPaths[group.Key] = pathsForNet;
-                        lane++;
-                    }
+                        SchematicTerminal parent;
+                        if (!wireParent.TryGetValue(term, out parent) || parent.Equals(term)) return term;
+                        return wireParent[term] = findWireRoot(parent);
+                    };
                     for (var index = 0; index < wires.Count; index++)
                     {
-                        var segPath = WirePath(wires[index], index);
-                        var netKey = byId[wires[index].From.Id].Nets[wires[index].From.Pin];
-                        g.DrawLines(wires[index].Id == routeSelection || netKey == highlightedNet
-                            ? highlight : wires[index].Bus == null ? lead : busLine, segPath);
+                        var wire = wires[index];
+                        wiredTerminals.Add(wire.From);
+                        wiredTerminals.Add(wire.To);
+                        var ra = findWireRoot(wire.From);
+                        var rb = findWireRoot(wire.To);
+                        if (!ra.Equals(rb)) wireParent[ra] = rb;
+                        var segPath = WirePath(wire, index);
+                        var netKey = byId[wire.From.Id].Nets[wire.From.Pin];
+                        g.DrawLines(wire.Id == routeSelection || netKey == highlightedNet
+                            ? highlight : wire.Bus == null ? lead : busLine, segPath);
                         for (var k = 1; k < segPath.Length; k++)
                             drawnSegments.Add(Tuple.Create(segPath[k - 1], segPath[k], netKey));
                         if (!string.IsNullOrEmpty(netKey) && netKey != "0" && !IsAutomaticNet(netKey))
@@ -1334,11 +1315,47 @@ namespace ElectroForge.Desktop
                             list.Add(segPath);
                         }
                     }
+                    var lane = 0;
+                    foreach (var group in terminals.GroupBy(terminal => terminal.Item1.NamedNets[terminal.Item2])
+                        .Where(group => group.Key != null && group.Key != "0" && group.Count() > 1))
+                    {
+                        var pins = group.ToArray();
+                        var edges = BuildMinimumSpanningTree(pins, term => findWireRoot(new SchematicTerminal(term.Item1.Id, term.Item2)));
+                        if (edges.Count == 0) continue;
+                        List<PointF[]> pathsForNet;
+                        if (!netPaths.TryGetValue(group.Key, out pathsForNet))
+                        {
+                            pathsForNet = new List<PointF[]>();
+                            netPaths[group.Key] = pathsForNet;
+                        }
+                        foreach (var edge in edges)
+                        {
+                            var segPath = RouteConnection(edge.Item1, edge.Item2, lane);
+                            var netKey = edge.Item1.Item1.Nets[edge.Item1.Item2];
+                            var wirePen = netKey == highlightedNet ? highlight : lead;
+                            if (!Theme.IsLight && segPath.Length >= 2)
+                            {
+                                using (var glow = new Pen(Color.FromArgb(netKey == highlightedNet ? 68 : 34, wirePen.Color), wirePen.Width + 3.4f)
+                                {
+                                    StartCap = LineCap.Round,
+                                    EndCap = LineCap.Round,
+                                    LineJoin = LineJoin.Round
+                                })
+                                    g.DrawLines(glow, segPath);
+                            }
+                            g.DrawLines(wirePen, segPath);
+                            pathsForNet.Add(segPath);
+                            for (var k = 1; k < segPath.Length; k++)
+                                drawnSegments.Add(Tuple.Create(segPath[k - 1], segPath[k], netKey));
+                        }
+                        lane++;
+                    }
                     DrawJunctionDots(g, node, highlight.Brush, highlightedNet, parts, drawnSegments);
                     var selected = wires.Find(wire => wire.Id == routeSelection);
                     if (selected != null && selected.Route != null)
                         foreach (var point in routePreview ?? selected.Route)
                             g.FillRectangle(highlight.Brush, (float)point.X - 4, (float)point.Y - 4, 8, 8);
+                    var placedLabels = new List<RectangleF>();
                     foreach (var item in parts)
                     {
                         var box = item.Body;
@@ -1380,7 +1397,19 @@ namespace ElectroForge.Desktop
                                         g.FillRectangle(hdrBrush, header);
                                     using (var sep = new Pen(Color.FromArgb(64, Theme.BorderStrong), 1f))
                                         g.DrawLine(sep, card.Left + 1, card.Top + 21, card.Right - 1, card.Top + 21);
-                                    DrawInstrumentGlyph(g, highlight, Theme.SmallBold, item.Kind, new PointF(item.Center.X, card.Top + 11f));
+                                    string[] readings;
+                                    if (ShowLiveReadouts && InstrumentReadings != null &&
+                                        InstrumentReadings.TryGetValue(item.Id, out readings) && readings.Any(v => v != "—"))
+                                    {
+                                        if (item.Kind == ScopeItem)
+                                        {
+                                            DrawDigits(g, new RectangleF(card.Left + 22, card.Top + 24, card.Width - 44, 19), "A " + readings[0], Theme.TraceA);
+                                            DrawDigits(g, new RectangleF(card.Left + 22, card.Top + 44, card.Width - 44, 19), "B " + readings[2], Theme.TraceB);
+                                            DrawInstrumentGlyph(g, highlight, Theme.SmallBold, item.Kind, new PointF(item.Center.X, card.Top + 11f));
+                                        }
+                                        else DrawDigits(g, header, readings[0], Theme.Teal);
+                                    }
+                                    else DrawInstrumentGlyph(g, highlight, Theme.SmallBold, item.Kind, new PointF(item.Center.X, card.Top + 11f));
                                 }
                                 Theme.StrokeRounded(g, card, 6, Theme.Symbol);
                                 for (var i = 0; i < item.Nets.Length; i++)
@@ -1396,13 +1425,13 @@ namespace ElectroForge.Desktop
                             }
                         }
                         else DrawPartSymbol(g, outline, item);
-                        DrawItemLabels(g, item, box, nameFont, font, ink, muted);
+                        DrawItemLabels(g, item, box, nameFont, font, ink, muted, placedLabels);
                         for (var i = 0; i < item.Nets.Length; i++)
                         {
                             var terminal = item.Pin(i);
                             var net = Circuit.Net(item.Nets[i]);
                             if (net == highlightedNet) g.DrawEllipse(highlight, terminal.X - 7, terminal.Y - 7, 14, 14);
-                            if (item.NamedNets[i] == "0") { DrawGround(g, net == highlightedNet ? highlight : outline, terminal); continue; }
+                            if (item.NamedNets[i] == "0" && !wiredTerminals.Contains(new SchematicTerminal(item.Id, i))) { DrawGround(g, net == highlightedNet ? highlight : outline, terminal); continue; }
                             var count = groups[net].Length;
                             if (count == 1)
                             {
@@ -1421,25 +1450,62 @@ namespace ElectroForge.Desktop
                         }
                     }
                     // Draw each named net label once cleanly on its primary wire span (with live solved voltage pill when available)
+                    var componentBodies = parts.Where(p => !p.Junction && !p.Ground)
+                        .Select(p => RectangleF.Inflate(p.Body, 3f, 3f)).ToArray();
                     foreach (var entry in netPaths)
                     {
                         var netName = entry.Key;
-                        var bestSeg = entry.Value
-                            .SelectMany(p => Enumerable.Range(1, p.Length - 1).Select(k => Tuple.Create(p[k - 1], p[k])))
-                            .OrderByDescending(s => (Math.Abs(s.Item1.Y - s.Item2.Y) < 1f ? 1.4f : 1.0f) *
-                                (Math.Abs(s.Item1.X - s.Item2.X) + Math.Abs(s.Item1.Y - s.Item2.Y)))
-                            .FirstOrDefault();
-                        if (bestSeg == null) continue;
-                        var mx = (bestSeg.Item1.X + bestSeg.Item2.X) * 0.5f;
-                        var my = (bestSeg.Item1.Y + bestSeg.Item2.Y) * 0.5f;
-                        var isHoriz = Math.Abs(bestSeg.Item1.Y - bestSeg.Item2.Y) < 1f;
                         string liveVolt = null;
                         var hasVolt = ShowLiveReadouts && liveNodeVoltages != null && liveNodeVoltages.TryGetValue(netName, out liveVolt);
                         var displayLabel = hasVolt ? (netName + " · " + liveVolt) : netName;
                         var netFont = hasVolt ? Theme.MonoSmall : font;
                         var sz = g.MeasureString(displayLabel, netFont);
-                        var lx = isHoriz ? mx - sz.Width * 0.5f : mx + 6f;
-                        var ly = isHoriz ? my - sz.Height - 4f : my - sz.Height * 0.5f;
+                        var bestSeg = entry.Value
+                            .SelectMany(p => Enumerable.Range(1, p.Length - 1).Select(k => Tuple.Create(p[k - 1], p[k])))
+                            .OrderByDescending(s =>
+                            {
+                                var horiz = Math.Abs(s.Item1.Y - s.Item2.Y) < 1f;
+                                var len = Math.Abs(s.Item1.X - s.Item2.X) + Math.Abs(s.Item1.Y - s.Item2.Y);
+                                var fitsBonus = (horiz && len >= sz.Width + 10f) ? 200f : 0f;
+                                return fitsBonus + (horiz ? 1.4f : 1.0f) * len;
+                            })
+                            .FirstOrDefault();
+                        if (bestSeg == null) continue;
+                        var mx = (bestSeg.Item1.X + bestSeg.Item2.X) * 0.5f;
+                        var my = (bestSeg.Item1.Y + bestSeg.Item2.Y) * 0.5f;
+                        var isHoriz = Math.Abs(bestSeg.Item1.Y - bestSeg.Item2.Y) < 1f;
+                        var padX = hasVolt ? 4f : 2f;
+                        var padY = hasVolt ? 2f : 1f;
+                        var vGap = hasVolt ? 7f : 4f;
+                        var candidates = isHoriz
+                            ? new[]
+                            {
+                                new PointF(mx - sz.Width * 0.5f, my - sz.Height - vGap),
+                                new PointF(mx - sz.Width * 0.5f, my + vGap),
+                                new PointF(mx - sz.Width * 0.5f, my - sz.Height - vGap - 14f)
+                            }
+                            : new[]
+                            {
+                                new PointF(mx + 7f, my - sz.Height * 0.5f),
+                                new PointF(mx - sz.Width - 7f, my - sz.Height * 0.5f)
+                            };
+                        var chosen = candidates[0];
+                        var bestScore = float.MaxValue;
+                        foreach (var cand in candidates)
+                        {
+                            var rect = new RectangleF(cand.X - padX, cand.Y - padY, sz.Width + padX * 2f, sz.Height + padY * 2f);
+                            var score = OverlapArea(rect, componentBodies) * 2f + OverlapArea(rect, placedLabels);
+                            if (score < bestScore)
+                            {
+                                bestScore = score;
+                                chosen = cand;
+                                if (score <= 0.01f) break;
+                            }
+                        }
+                        var lx = chosen.X;
+                        var ly = chosen.Y;
+                        var finalRect = new RectangleF(lx - padX, ly - padY, sz.Width + padX * 2f, sz.Height + padY * 2f);
+                        placedLabels.Add(finalRect);
                         if (hasVolt)
                         {
                             var pill = Rectangle.Round(new RectangleF(lx - 4f, ly - 2f, sz.Width + 8f, sz.Height + 3f));
@@ -1479,33 +1545,6 @@ namespace ElectroForge.Desktop
                             g.Restore(tipState);
                         }
                     }
-                    var markerTransform = g.Save();
-                    g.ResetTransform();
-                    foreach (var group in InstrumentMarkers.GroupBy(marker => new SchematicTerminal(marker.Item1.Id, marker.Item1.Pin)))
-                    {
-                        var terminal = group.First().Item1;
-                        LayoutItem item;
-                        if (!byId.TryGetValue(terminal.Id, out item) || terminal.Pin >= item.Nets.Length) continue;
-                        var pinPoint = item.Pin(terminal.Pin);
-                        var target = new PointF(Offset.X + pinPoint.X * DocumentScale, Offset.Y + pinPoint.Y * DocumentScale);
-                        if (!ClientRectangle.Contains(Point.Round(target))) continue;
-                        var label = string.Join("\n", group.Select(marker => marker.Item2));
-                        var size = g.MeasureString(label, Theme.SmallBold);
-                        var center = Offset.X + item.Center.X * DocumentScale;
-                        var x = target.X <= center ? target.X - size.Width - 16 : target.X + 12;
-                        x = Math.Max(0, Math.Min(x, Width - size.Width - 6));
-                        var y = Math.Max(0, target.Y - size.Height - 10);
-                        var box = Rectangle.Round(new RectangleF(x, y, size.Width + 6, size.Height + 4));
-                        using (var marker = new Pen(Theme.TraceB))
-                        {
-                            g.DrawEllipse(marker, target.X - 5, target.Y - 5, 10, 10);
-                            g.DrawLine(marker, target.X, target.Y, Math.Max(box.Left, Math.Min(target.X, box.Right)), box.Bottom);
-                        }
-                        Theme.FillRounded(g, box, 4, Theme.Surface);
-                        Theme.StrokeRounded(g, box, 4, Theme.Border);
-                        g.DrawString(label, Theme.SmallBold, ink, box.Left + 3, box.Top + 2);
-                    }
-                    g.Restore(markerTransform);
                     if (probeStart != null)
                     {
                         var target = probeStart.Item1.Pin(probeStart.Item2);
@@ -1556,23 +1595,60 @@ namespace ElectroForge.Desktop
                         using (var rule = new Pen(Theme.Border)) g.DrawLine(rule, 0, 34 * dpiScale - 1, ClientSize.Width, 34 * dpiScale - 1);
                         g.DrawString(placement.Name + " · 点击放置 · Esc 或右键取消", font, ink, 16 * dpiScale, 9 * dpiScale);
                     }
+                    else
+                    {
+                        DrawCanvasHud(g);
+                    }
                 }
+            }
+
+            private void DrawCanvasHud(Graphics g)
+            {
+                if (ClientSize.Width < 340 || ClientSize.Height < 180) return;
+                var saved = g.Save();
+                g.ResetTransform();
+                var zoomPct = (int)Math.Round(DocumentScale * 100.0);
+                var partCount = parts.Count(p => !p.Ground && !p.Junction);
+                var hudText = zoomPct.ToString(CultureInfo.InvariantCulture) + "% · " + partCount.ToString(CultureInfo.InvariantCulture) + " 元件 · 网格 16px";
+                var textSize = Theme.Measure(hudText, Theme.MonoSmall);
+                var pillW = textSize.Width + 24;
+                var pillH = 24;
+                var pill = new Rectangle(ClientSize.Width - pillW - 14, ClientSize.Height - pillH - 12, pillW, pillH);
+                Theme.FillRounded(g, pill, 12, Color.FromArgb(Theme.IsLight ? 220 : 205, Theme.SurfaceAlt));
+                Theme.StrokeRounded(g, pill, 12, Theme.Border);
+                using (var dot = new SolidBrush(Theme.Accent))
+                    g.FillEllipse(dot, pill.X + 9, pill.Y + 9, 6, 6);
+                Theme.Label(g, hudText, Theme.MonoSmall, new Rectangle(pill.X + 18, pill.Y, pill.Width - 22, pill.Height),
+                    Theme.Muted, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+                g.Restore(saved);
             }
 
             private void DrawGrid(Graphics g, Rectangle clip, int grid)
             {
                 var step = Math.Max(8, (int)Math.Round(grid * DocumentScale));
+                var major = step * 5;
                 if (gridBrush == null || gridTileStep != step || gridTileCanvas != Theme.Canvas || gridTileDot != Theme.CanvasDot)
                 {
                     if (gridBrush != null) gridBrush.Dispose();
                     if (gridTile != null) gridTile.Dispose();
-                    gridTile = new Bitmap(step, step);
+                    gridTile = new Bitmap(major, major);
                     using (var tile = Graphics.FromImage(gridTile))
-                    using (var brush = new SolidBrush(Theme.CanvasDot))
+                    using (var minorBrush = new SolidBrush(Color.FromArgb(Theme.IsLight ? 140 : 155, Theme.CanvasDot)))
+                    using (var majorPen = new Pen(Theme.Blend(Theme.CanvasDot, Theme.Ink, Theme.IsLight ? 0.16f : 0.22f), 1f))
                     {
                         tile.Clear(Theme.Canvas);
-                        var dotSize = Math.Max(1.5f, Math.Min(3f, 2f * DocumentScale));
-                        tile.FillRectangle(brush, 0, 0, dotSize, dotSize);
+                        var dotSize = Math.Max(1.3f, Math.Min(2.4f, 1.6f * DocumentScale));
+                        for (var gx = 0; gx < 5; gx++)
+                            for (var gy = 0; gy < 5; gy++)
+                            {
+                                if (gx == 0 && gy == 0) continue;
+                                tile.FillRectangle(minorBrush, gx * step, gy * step, dotSize, dotSize);
+                            }
+                        var arm = Math.Max(2, (int)Math.Round(3 * DocumentScale));
+                        tile.DrawLine(majorPen, 0, 0, arm, 0);
+                        tile.DrawLine(majorPen, 0, 0, 0, arm);
+                        tile.DrawLine(majorPen, major - arm, 0, major - 1, 0);
+                        tile.DrawLine(majorPen, 0, major - arm, 0, major - 1);
                     }
                     gridBrush = new TextureBrush(gridTile);
                     gridTileStep = step;
@@ -1581,14 +1657,44 @@ namespace ElectroForge.Desktop
                 }
                 var saved = g.Save();
                 g.ResetTransform();
-                var ox = Offset.X % step;
-                if (ox < 0) ox += step;
-                var oy = Offset.Y % step;
-                if (oy < 0) oy += step;
+                var ox = Offset.X % major;
+                if (ox < 0) ox += major;
+                var oy = Offset.Y % major;
+                if (oy < 0) oy += major;
                 gridBrush.ResetTransform();
                 gridBrush.TranslateTransform(ox, oy);
                 g.FillRectangle(gridBrush, clip);
+                if (!Theme.IsLight && ClientSize.Width > 80 && ClientSize.Height > 80)
+                {
+                    using (var spotlightPath = new GraphicsPath())
+                    {
+                        spotlightPath.AddEllipse(-ClientSize.Width * 0.15f, -ClientSize.Height * 0.2f, ClientSize.Width * 1.3f, ClientSize.Height * 1.35f);
+                        using (var pgb = new PathGradientBrush(spotlightPath))
+                        {
+                            pgb.CenterPoint = new PointF(ClientSize.Width * 0.5f, ClientSize.Height * 0.45f);
+                            pgb.CenterColor = Color.FromArgb(16, Theme.Teal);
+                            pgb.SurroundColors = new[] { Color.FromArgb(0, Theme.Canvas) };
+                            g.FillRectangle(pgb, clip);
+                        }
+                    }
+                    var topFade = new Rectangle(0, 0, ClientSize.Width, 24);
+                    using (var fade = new LinearGradientBrush(topFade, Color.FromArgb(72, 0, 0, 0), Color.FromArgb(0, 0, 0, 0), LinearGradientMode.Vertical))
+                        g.FillRectangle(fade, topFade);
+                }
                 g.Restore(saved);
+            }
+
+            private static void DrawDigits(Graphics g, RectangleF area, string value, Color color)
+            {
+                var state = g.Save();
+                var size = g.MeasureString(value, Theme.MonoBold);
+                var scale = Math.Min(1f, Math.Min(area.Width / size.Width, area.Height / size.Height));
+                g.TranslateTransform(area.Left + (area.Width - size.Width * scale) / 2,
+                    area.Top + (area.Height - size.Height * scale) / 2);
+                g.ScaleTransform(scale, scale);
+                using (var brush = new SolidBrush(color))
+                    g.DrawString(value, Theme.MonoBold, brush, 0, 0);
+                g.Restore(state);
             }
 
             private static void DrawInstrumentGlyph(Graphics g, Pen pen, Font labelFont, string kind, PointF center)
@@ -1775,7 +1881,7 @@ namespace ElectroForge.Desktop
                 g.Restore(transform);
             }
 
-            private void DrawItemLabels(Graphics g, LayoutItem item, RectangleF box, Font nameFont, Font valFont, Brush ink, Brush muted)
+            private void DrawItemLabels(Graphics g, LayoutItem item, RectangleF box, Font nameFont, Font valFont, Brush ink, Brush muted, List<RectangleF> placedLabels)
             {
                 var valueLines = (item.Value ?? "").Split('\n');
                 var nameSize = g.MeasureString(item.Name, nameFont);
@@ -1785,15 +1891,36 @@ namespace ElectroForge.Desktop
                 string currentText = null;
                 var hasCurrent = ShowLiveReadouts && DocumentScale >= 0.65f && !item.Device &&
                     livePartCurrents != null && livePartCurrents.TryGetValue(item.Id, out currentText);
+                var currentWidth = hasCurrent ? g.MeasureString(currentText, Theme.MonoSmall).Width : 0f;
                 if (item.Vertical)
                 {
                     var totalH = nameSize.Height + valueLines.Length * lineH + (hasCurrent ? lineH : 0f);
-                    var blockW = Math.Max(nameSize.Width, maxValWidth);
-                    var rightBox = new RectangleF(box.Right + 5f, item.Center.Y - totalH * 0.5f, blockW + 4f, totalH);
-                    var rightCrowded = parts.Any(other => other != item && !other.Junction && !other.Ground &&
-                        RectangleF.Inflate(other.Body, 4, 4).IntersectsWith(rightBox));
-                    var lx = rightCrowded ? box.Left - blockW - 6f : box.Right + 6f;
-                    var y = item.Center.Y - totalH * 0.5f;
+                    var blockW = Math.Max(Math.Max(nameSize.Width, maxValWidth), currentWidth);
+                    var otherBodies = parts.Where(other => other != item && !other.Junction && !other.Ground)
+                        .Select(other => RectangleF.Inflate(other.Body, 4f, 4f)).ToArray();
+                    var candidates = new[]
+                    {
+                        new PointF(box.Right + 6f, item.Center.Y - totalH * 0.5f),
+                        new PointF(box.Left - blockW - 6f, item.Center.Y - totalH * 0.5f),
+                        new PointF(box.Right + 6f, box.Bottom + 4f),
+                        new PointF(box.Right + 6f, box.Top - totalH - 4f)
+                    };
+                    var chosen = candidates[0];
+                    var bestScore = float.MaxValue;
+                    foreach (var cand in candidates)
+                    {
+                        var rect = new RectangleF(cand.X - 2f, cand.Y - 1f, blockW + 4f, totalH + 2f);
+                        var score = OverlapArea(rect, otherBodies) * 2f + OverlapArea(rect, placedLabels);
+                        if (score < bestScore)
+                        {
+                            bestScore = score;
+                            chosen = cand;
+                            if (score <= 0.01f) break;
+                        }
+                    }
+                    var lx = chosen.X;
+                    var y = chosen.Y;
+                    placedLabels.Add(new RectangleF(lx - 2f, y - 1f, blockW + 4f, totalH + 2f));
                     g.DrawString(item.Name, nameFont, ink, lx, y);
                     y += nameSize.Height;
                     for (var i = 0; i < valueLines.Length; i++)
@@ -1809,8 +1936,12 @@ namespace ElectroForge.Desktop
                 }
                 else
                 {
-                    g.DrawString(item.Name, nameFont, ink, item.Center.X - nameSize.Width * 0.5f, box.Top - nameSize.Height - 2f);
+                    var nameX = item.Center.X - nameSize.Width * 0.5f;
+                    var nameY = box.Top - nameSize.Height - 2f;
+                    g.DrawString(item.Name, nameFont, ink, nameX, nameY);
+                    placedLabels.Add(new RectangleF(nameX - 2f, nameY - 1f, nameSize.Width + 4f, nameSize.Height + 2f));
                     var y = box.Bottom + 2f;
+                    var valStartY = y;
                     for (var i = 0; i < valueLines.Length; i++)
                     {
                         g.DrawString(valueLines[i], valFont, muted, item.Center.X - valWidths[i] * 0.5f, y);
@@ -1818,19 +1949,43 @@ namespace ElectroForge.Desktop
                     }
                     if (hasCurrent)
                     {
-                        var cw = g.MeasureString(currentText, Theme.MonoSmall).Width;
                         using (var tealBrush = new SolidBrush(Theme.Teal))
-                            g.DrawString(currentText, Theme.MonoSmall, tealBrush, item.Center.X - cw * 0.5f, y);
+                            g.DrawString(currentText, Theme.MonoSmall, tealBrush, item.Center.X - currentWidth * 0.5f, y);
+                        y += lineH;
                     }
+                    var bottomW = Math.Max(maxValWidth, currentWidth);
+                    if (bottomW > 0f)
+                        placedLabels.Add(new RectangleF(item.Center.X - bottomW * 0.5f - 2f, valStartY - 1f, bottomW + 4f, Math.Max(lineH, y - valStartY) + 2f));
                 }
             }
 
-            private static List<Tuple<Tuple<LayoutItem, int>, Tuple<LayoutItem, int>>> BuildMinimumSpanningTree(Tuple<LayoutItem, int>[] pins)
+            private static float OverlapArea(RectangleF target, IEnumerable<RectangleF> boxes)
+            {
+                var area = 0f;
+                foreach (var b in boxes)
+                {
+                    var inter = RectangleF.Intersect(target, b);
+                    if (!inter.IsEmpty && inter.Width > 0f && inter.Height > 0f)
+                        area += inter.Width * inter.Height;
+                }
+                return area;
+            }
+
+            private static List<Tuple<Tuple<LayoutItem, int>, Tuple<LayoutItem, int>>> BuildMinimumSpanningTree(
+                Tuple<LayoutItem, int>[] pins, Func<Tuple<LayoutItem, int>, SchematicTerminal> componentOf = null)
             {
                 var result = new List<Tuple<Tuple<LayoutItem, int>, Tuple<LayoutItem, int>>>();
                 if (pins.Length < 2) return result;
+                var components = componentOf == null ? null : pins.Select(componentOf).ToArray();
                 var used = new bool[pins.Length];
-                used[0] = true;
+                Action<int> markComponent = idx =>
+                {
+                    if (components == null) { used[idx] = true; return; }
+                    var root = components[idx];
+                    for (var k = 0; k < pins.Length; k++)
+                        if (components[k].Equals(root)) used[k] = true;
+                };
+                markComponent(0);
                 for (var step = 1; step < pins.Length; step++)
                 {
                     var bestFrom = -1;
@@ -1854,7 +2009,7 @@ namespace ElectroForge.Desktop
                         }
                     }
                     if (bestTo < 0) break;
-                    used[bestTo] = true;
+                    markComponent(bestTo);
                     result.Add(Tuple.Create(pins[bestFrom], pins[bestTo]));
                 }
                 return result;
@@ -1864,49 +2019,101 @@ namespace ElectroForge.Desktop
             {
                 var first = start.Item1.Pin(start.Item2);
                 var last = end.Item1.Pin(end.Item2);
-                var obstacles = parts.Where(item => item != start.Item1 && item != end.Item1 && !item.Junction && !item.Ground)
-                    .Select(item => RectangleF.Inflate(item.Body, 5, 5)).ToArray();
+                var wireNet = start.Item1.Nets[start.Item2];
+                var bodyObstacles = new List<RectangleF>();
+                foreach (var item in parts)
+                {
+                    if (item.Junction || item.Ground) continue;
+                    var isEndpoint = item == start.Item1 || item == end.Item1;
+                    bodyObstacles.Add(RectangleF.Inflate(item.Body, isEndpoint ? 2f : 6f, isEndpoint ? 2f : 6f));
+                }
+                var allObstacles = new List<RectangleF>(bodyObstacles);
+                foreach (var item in parts)
+                {
+                    for (var p = 0; p < item.Nets.Length; p++)
+                    {
+                        if ((item == start.Item1 && p == start.Item2) || (item == end.Item1 && p == end.Item2)) continue;
+                        if (string.Equals(item.Nets[p], wireNet, StringComparison.OrdinalIgnoreCase)) continue;
+                        var pt = item.Pin(p);
+                        allObstacles.Add(new RectangleF(pt.X - 4f, pt.Y - 4f, 8f, 8f));
+                    }
+                }
+                var strictObs = allObstacles.ToArray();
+                var looseObs = bodyObstacles.ToArray();
 
                 // 1. Direct collinear straight line if obstacle-free
                 if (Math.Abs(first.X - last.X) < 1f || Math.Abs(first.Y - last.Y) < 1f)
                 {
                     var straight = new[] { first, last };
-                    if (!HitsBody(straight, obstacles)) return straight;
+                    if (!HitsBody(straight, strictObs)) return straight;
                 }
 
                 // 2. Clean 1-bend L-route if aligned with pin exit directions and obstacle-free
                 var lCandidates = new List<PointF[]>();
-                var d1 = start.Item1.Direction(start.Item2);
-                var d2 = end.Item1.Direction(end.Item2);
+                var d1 = (start.Item1.Ground || start.Item1.Junction) ? Point.Empty : start.Item1.Direction(start.Item2);
+                var d2 = (end.Item1.Ground || end.Item1.Junction) ? Point.Empty : end.Item1.Direction(end.Item2);
                 var cHv = new PointF(last.X, first.Y);
                 if (d1.X * (cHv.X - first.X) >= 0 && d2.Y * (cHv.Y - last.Y) >= 0)
                     lCandidates.Add(new[] { first, cHv, last });
                 var cVh = new PointF(first.X, last.Y);
                 if (d1.Y * (cVh.Y - first.Y) >= 0 && d2.X * (cVh.X - last.X) >= 0)
                     lCandidates.Add(new[] { first, cVh, last });
-                var bestL = lCandidates.FirstOrDefault(cand => !HitsBody(cand, obstacles));
-                if (bestL != null) return bestL;
+                var bestL = lCandidates.FirstOrDefault(cand => !HitsBody(cand, strictObs));
+                if (bestL != null) return SimplifyOrthogonal(bestL);
 
                 // 3. Fallback to obstacle-aware corridor search with lane separation
                 var basePath = ConnectionPath(start, end, lane % 4);
-                if (!HitsBody(basePath, obstacles)) return basePath;
+                if (!HitsBody(basePath, strictObs)) return SimplifyOrthogonal(basePath);
                 var exit = TerminalExit(start);
                 var entry = TerminalExit(end);
-                var laneOffset = 10f + (lane % 5) * 12f;
-                var nearby = obstacles.Where(body => body.Right >= Math.Min(exit.X, entry.X) - 12 &&
-                    body.Left <= Math.Max(exit.X, entry.X) + 12).ToArray();
-                var alongY = obstacles.Where(body => body.Bottom >= Math.Min(exit.Y, entry.Y) - 12 &&
-                    body.Top <= Math.Max(exit.Y, entry.Y) + 12).ToArray();
+                var laneOffset = 12f + (lane % 5) * 12f;
+                var nearby = looseObs.Where(body => body.Right >= Math.Min(exit.X, entry.X) - 16 &&
+                    body.Left <= Math.Max(exit.X, entry.X) + 16).ToArray();
+                var alongY = looseObs.Where(body => body.Bottom >= Math.Min(exit.Y, entry.Y) - 16 &&
+                    body.Top <= Math.Max(exit.Y, entry.Y) + 16).ToArray();
                 var rows = nearby.SelectMany(body => new[] { body.Top - laneOffset, body.Bottom + laneOffset })
-                    .Concat(new[] { exit.Y, entry.Y });
+                    .Concat(new[] { exit.Y, entry.Y, (exit.Y + entry.Y) * 0.5f });
                 var columns = alongY.SelectMany(body => new[] { body.Left - laneOffset, body.Right + laneOffset })
-                    .Concat(new[] { exit.X, entry.X });
-                return rows.Select(y => new[] { first, exit, new PointF(exit.X, y), new PointF(entry.X, y), entry, last })
+                    .Concat(new[] { exit.X, entry.X, (exit.X + entry.X) * 0.5f });
+                var candidates = rows.Select(y => new[] { first, exit, new PointF(exit.X, y), new PointF(entry.X, y), entry, last })
                     .Concat(columns.Select(x => new[] { first, exit, new PointF(x, exit.Y), new PointF(x, entry.Y), entry, last }))
-                    .Where(candidate => !HitsBody(candidate, obstacles))
+                    .ToList();
+                var bestStrict = candidates.Where(candidate => !HitsBody(candidate, strictObs))
                     .OrderBy(candidate => candidate.Zip(candidate.Skip(1),
                         (a, b) => Math.Abs(a.X - b.X) + Math.Abs(a.Y - b.Y)).Sum())
-                    .FirstOrDefault() ?? basePath;
+                    .FirstOrDefault();
+                if (bestStrict != null) return SimplifyOrthogonal(bestStrict);
+                var bestLoose = candidates.Where(candidate => !HitsBody(candidate, looseObs))
+                    .OrderBy(candidate => candidate.Zip(candidate.Skip(1),
+                        (a, b) => Math.Abs(a.X - b.X) + Math.Abs(a.Y - b.Y)).Sum())
+                    .FirstOrDefault();
+                return SimplifyOrthogonal(bestLoose ?? basePath);
+            }
+
+            private static PointF[] SimplifyOrthogonal(PointF[] points)
+            {
+                if (points == null || points.Length <= 2) return points;
+                var clean = new List<PointF>(points.Length) { points[0] };
+                for (var i = 1; i < points.Length; i++)
+                {
+                    var prev = clean[clean.Count - 1];
+                    var curr = points[i];
+                    if (Math.Abs(curr.X - prev.X) < 0.5f && Math.Abs(curr.Y - prev.Y) < 0.5f) continue;
+                    if (clean.Count >= 2)
+                    {
+                        var pprev = clean[clean.Count - 2];
+                        var sameX = Math.Abs(pprev.X - prev.X) < 0.5f && Math.Abs(prev.X - curr.X) < 0.5f;
+                        var sameY = Math.Abs(pprev.Y - prev.Y) < 0.5f && Math.Abs(prev.Y - curr.Y) < 0.5f;
+                        if (sameX || sameY)
+                        {
+                            clean[clean.Count - 1] = curr;
+                            continue;
+                        }
+                    }
+                    clean.Add(curr);
+                }
+                if (clean.Count < 2) clean.Add(points[points.Length - 1]);
+                return clean.ToArray();
             }
 
             private static void DrawJunctionDots(Graphics g, Brush normalBrush, Brush hiBrush, string highlightedNet,
@@ -1994,8 +2201,21 @@ namespace ElectroForge.Desktop
                 }
                 if (start.Item1.Vertical && end.Item1.Vertical)
                 {
-                    var y = (first.Y + last.Y) / 2;
-                    return new[] { first, new PointF(first.X, y), new PointF(last.X, y), last };
+                    var d1 = start.Item1.Direction(start.Item2);
+                    var d2 = end.Item1.Direction(end.Item2);
+                    if (d1.Y * (last.Y - first.Y) >= 0 && d2.Y * (first.Y - last.Y) >= 0)
+                    {
+                        var y = (first.Y + last.Y) / 2;
+                        return new[] { first, new PointF(first.X, y), new PointF(last.X, y), last };
+                    }
+                    var exit = TerminalExit(start);
+                    var entry = TerminalExit(end);
+                    var vertRouteY = d1.Y < 0 && d2.Y < 0
+                        ? Math.Min(exit.Y, entry.Y) - lane * 8
+                        : d1.Y > 0 && d2.Y > 0
+                            ? Math.Max(exit.Y, entry.Y) + lane * 8
+                            : (exit.Y + entry.Y) * 0.5f;
+                    return new[] { first, exit, new PointF(exit.X, vertRouteY), new PointF(entry.X, vertRouteY), entry, last };
                 }
                 var firstSide = start.Item1.Side(start.Item2);
                 var lastSide = end.Item1.Side(end.Item2);
@@ -2044,6 +2264,8 @@ namespace ElectroForge.Desktop
 
             private static PointF[] OrthogonalPath(PointF first, PointF second)
             {
+                if (Math.Abs(first.X - second.X) < 1f || Math.Abs(first.Y - second.Y) < 1f)
+                    return new[] { first, second };
                 var mid = (first.X + second.X) / 2 + (Math.Abs(first.X - second.X) < 3 ? 12 : 0);
                 return new[] { first, new PointF(mid, first.Y), new PointF(mid, second.Y), second };
             }

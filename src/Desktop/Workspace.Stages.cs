@@ -9,7 +9,7 @@ using ElectroForge.Core;
 
 namespace ElectroForge.Desktop
 {
-    /// <summary>Dual-stage navigation (2D circuit bench / 3D blocks), command palette, inline result drawer and AI bar.</summary>
+    /// <summary>Dual-stage navigation (2D circuit bench / 3D blocks), command palette, independent results window and AI bar.</summary>
     internal sealed partial class Workspace
     {
         private Panel benchShell;
@@ -17,14 +17,11 @@ namespace ElectroForge.Desktop
         private TableLayoutPanel designLayout;
         private Control explorerPanel;
         private float savedExplorerWidth;
-        private Panel drawerPanel;
-        private Splitter drawerSplitter;
+        private Form detailsWindow;
         private Panel aiBar;
         private UiTextBox aiTaskBox;
         private Label aiStatus;
         private UiButton aiApplyButton;
-        private UiButton drawerToggle;
-        private bool drawerOpen;
         private int currentStage;
         private ContextMenuStrip toolsMenu;
         private ContextMenuStrip projectMenu;
@@ -33,8 +30,8 @@ namespace ElectroForge.Desktop
 
         private static readonly string[] StageHints =
         {
-            "F5 运行仿真 · Ctrl+K 命令箱 · Ctrl+J AI 助手 · Ctrl+Shift+H 启动台 · 右键/中键拖动画布",
-            "F5 运行/停止 MuJoCo · 左键贴面放置 · R/F 旋转 · M 镜像 · W 接线 · Ctrl+1 返回 2D 电路"
+            "F5 运行仿真 · Shift+F5 瞬态 · Ctrl+K 命令箱 · Ctrl+Shift+H 启动台 · F1 使用指南",
+            "F5 运行/停止 MuJoCo · 左键贴面放置 · R/F 旋转 · M 镜像 · W 接线 · Ctrl+1 返回 2D 电路 · F1 使用指南"
         };
 
         private void WireHeader()
@@ -74,6 +71,7 @@ namespace ElectroForge.Desktop
             if (stage != 0) view.CancelPlacement();
             currentStage = stage;
             SuspendLayout();
+            designLayout.SuspendLayout();
             try
             {
                 var bench = stage == 0;
@@ -90,9 +88,15 @@ namespace ElectroForge.Desktop
                 explorerPanel.Visible = bench;
                 actions.Visible = bench;
                 aiBar.Visible = bench;
-                drawerPanel.Visible = drawerSplitter.Visible = bench && drawerOpen;
+                if (!bench) detailsWindow.Hide();
             }
-            finally { ResumeLayout(true); }
+            finally
+            {
+                designLayout.ResumeLayout(true);
+                ResumeLayout(true);
+                designLayout.PerformLayout();
+                PerformLayout();
+            }
 
             if (stage == 1)
             {
@@ -118,6 +122,9 @@ namespace ElectroForge.Desktop
                 if (tabs.SelectedIndex != 0) tabs.SelectedIndex = 0;
                 view.FitAll();
             }
+            PerformLayout();
+            Invalidate(true);
+            Update();
 
             header.ActiveStage = stage;
             header.PhysicsRunning = modelView != null && modelView.IsForgeRunMode;
@@ -220,6 +227,9 @@ namespace ElectroForge.Desktop
             }
             else
             {
+                var fresh = !running && lastSolvedRevision > 0 && lastSolvedRevision == revision;
+                AddMenu(deliverMenu.Items, "导出仿真结果与探针 (CSV)…", results.Export, Keys.None, fresh && results.CanExportSignals);
+                AddMenu(deliverMenu.Items, "导出波形图 (PNG)…", results.ExportImage, Keys.None, fresh && results.CanExportWaveform);
                 AddMenu(deliverMenu.Items, "导出高清原理图 PNG（国标规范）…", ExportSchematicPng);
                 AddMenu(deliverMenu.Items, "生成实验报告 (Markdown)…", ExportLabReport);
                 deliverMenu.Items.Add(new ToolStripSeparator());
@@ -321,21 +331,24 @@ namespace ElectroForge.Desktop
                 new StartHubDialog.QuickTemplateItem { Title = "RC 电容充电", Action = delegate { examples.SelectedItem = Samples.Rc; OpenSample(); SetStage(0); } },
                 new StartHubDialog.QuickTemplateItem { Title = "1N4148 半波整流", Action = delegate { examples.SelectedItem = Samples.Rectifier; OpenSample(); SetStage(0); } },
                 new StartHubDialog.QuickTemplateItem { Title = "三相星形负载", Action = delegate { examples.SelectedItem = Samples.ThreePhase; OpenSample(); SetStage(0); } },
-                new StartHubDialog.QuickTemplateItem { Title = "3D 四驱越野车", Action = delegate
+                new StartHubDialog.QuickTemplateItem { Title = "基准：爬坡试验台 (12°)", Action = delegate
                 {
                     if (!CanReplace()) return;
-                    var rover = Project.Create("四驱越野小车");
-                    rover.Blocks = BlockAssembly.Demo4wdOffroad();
-                    SetProject(rover, null);
+                    SetProject(EngineeringBenchmarks.CreateBenchClimber(), null);
                     SetStage(1);
                     RefreshWorkflowGuide();
                 }},
-                new StartHubDialog.QuickTemplateItem { Title = "3D 电动升降台", Action = delegate
+                new StartHubDialog.QuickTemplateItem { Title = "基准：电动丝杆升降台", Action = delegate
                 {
                     if (!CanReplace()) return;
-                    var lift = Project.Create("电动丝杆升降台");
-                    lift.Blocks = BlockAssembly.DemoLiftPlatform();
-                    SetProject(lift, null);
+                    SetProject(EngineeringBenchmarks.CreateBenchLift(), null);
+                    SetStage(1);
+                    RefreshWorkflowGuide();
+                }},
+                new StartHubDialog.QuickTemplateItem { Title = "基准：双舵机机械臂", Action = delegate
+                {
+                    if (!CanReplace()) return;
+                    SetProject(EngineeringBenchmarks.CreateBenchArm(), null);
                     SetStage(1);
                     RefreshWorkflowGuide();
                 }},
@@ -390,78 +403,69 @@ namespace ElectroForge.Desktop
             catch (Exception) { return project; }
         }
 
-        // ---------- Inline result drawer ----------
-
         private Control BuildBenchArea()
         {
-            var area = new Panel { Dock = DockStyle.Fill, BackColor = Theme.AppBg, Margin = Padding.Empty };
-
-            drawerPanel = new Panel { Dock = DockStyle.Bottom, Height = 300, BackColor = Theme.Surface, Visible = false };
-            var drawerHead = new Panel { Dock = DockStyle.Top, Height = 30, BackColor = Theme.SurfaceAlt };
-            drawerHead.Paint += delegate(object sender, PaintEventArgs e)
+            detailsWindow = CreateToolWindow("仿真结果", 1080, 680, details);
+            detailsWindow.MinimumSize = new Size(680, 440);
+            detailsWindow.Size = new Size(1080, 680);
+            detailsWindow.MinimizeBox = true;
+            detailsWindow.KeyPreview = true;
+            detailsWindow.KeyDown += async (sender, e) =>
             {
-                e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                Theme.DrawIcon(e.Graphics, "scope", new RectangleF(12, 7, 16, 16), Theme.Accent);
-                Theme.Label(e.Graphics, "结果抽屉 · 元件参数 / 仿真波形 / 测量与诊断", Theme.SmallBold,
-                    new Rectangle(34, 0, Math.Max(10, drawerHead.Width - 140), drawerHead.Height), Theme.Ink,
-                    TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
-                using (var pen = new Pen(Theme.Border)) e.Graphics.DrawLine(pen, 0, 0, drawerHead.Width, 0);
+                if (e.KeyData == Keys.F1) { e.SuppressKeyPress = true; OpenUserGuide(); }
+                else if (e.KeyData == Keys.F5 || e.KeyData == (Keys.Shift | Keys.F5))
+                {
+                    e.SuppressKeyPress = true;
+                    await Run(true, e.Shift ? "tran" : null);
+                }
             };
-            var collapse = new UiButton { Text = "收起", Icon = "chevron-down", Kind = ButtonKind.Subtle, AutoSize = false,
-                Size = new Size(76, 26), MinimumSize = new Size(60, 26), Font = Theme.Small, Anchor = AnchorStyles.Top | AnchorStyles.Right };
-            collapse.Click += delegate { SetDrawer(false); };
-            drawerHead.Controls.Add(collapse);
-            drawerHead.Resize += delegate { collapse.Location = new Point(drawerHead.Width - collapse.Width - 6, 2); };
-            details.Dock = DockStyle.Fill;
-            drawerPanel.Controls.Add(details);
-            drawerPanel.Controls.Add(drawerHead);
+            details.SelectedIndexChanged += delegate { UpdateDetailsTitle(); };
+            Disposed += delegate { detailsWindow.Dispose(); };
 
-            drawerSplitter = new Splitter { Dock = DockStyle.Bottom, Height = 5, BackColor = Theme.Border, MinSize = 120, MinExtra = 140, Visible = false };
+            var area = new UiSurfaceCard { Dock = DockStyle.Fill, Margin = Padding.Empty };
             aiBar = BuildAiBar();
-
-            // Docking order: Fill first, then bottom splitter, drawer, AI bar (last added docks outermost).
             tabs.Dock = DockStyle.Fill;
             area.Controls.Add(tabs);
-            area.Controls.Add(drawerSplitter);
-            area.Controls.Add(drawerPanel);
             area.Controls.Add(aiBar);
             return area;
         }
 
-        private void SetDrawer(bool open)
+        private void UpdateDetailsTitle()
         {
-            drawerOpen = open;
-            if (open && drawerPanel.Parent != null)
-            {
-                var available = drawerPanel.Parent.ClientSize.Height - aiBar.Height;
-                drawerPanel.Height = Math.Max(160, Math.Min(330, available * 42 / 100));
-            }
-            var show = open && currentStage == 0;
-            drawerPanel.Visible = drawerSplitter.Visible = show;
-            if (drawerToggle != null)
-            {
-                drawerToggle.Text = open ? "收起结果" : "结果抽屉";
-                drawerToggle.Icon = open ? "chevron-down" : "chevron-up";
-                drawerToggle.Invalidate();
-            }
+            if (details.SelectedTab != null)
+                detailsWindow.Text = details.SelectedTab.Text + " · " + name.Text + " · ElectroForge";
         }
 
         private void ShowDetails(int index)
         {
             if (index < 0 || index >= details.TabCount) return;
-            details.SelectedIndex = index;
             if (currentStage != 0) SetStage(0);
-            SetDrawer(true);
+            details.SelectedIndex = index;
+            UpdateDetailsTitle();
+            if (detailsWindow.WindowState == FormWindowState.Minimized)
+                detailsWindow.WindowState = FormWindowState.Normal;
+            if (!detailsWindow.Visible)
+            {
+                PlaceInstrumentWindow(detailsWindow);
+                // A separate taskbar window lets users bring the schematic in front on a single monitor.
+                detailsWindow.Show();
+            }
+            detailsWindow.Activate();
         }
 
         // ---------- Bottom AI bar ----------
 
         private Panel BuildAiBar()
         {
-            var bar = new Panel { Dock = DockStyle.Bottom, Height = 46, BackColor = Theme.SurfaceAlt, Padding = new Padding(10, 7, 10, 7) };
+            var bar = new Panel { Dock = DockStyle.Bottom, Height = 48, BackColor = Theme.SurfaceAlt, Padding = new Padding(12, 8, 10, 8) };
             bar.Paint += delegate(object sender, PaintEventArgs e)
             {
-                using (var pen = new Pen(Theme.Border)) e.Graphics.DrawLine(pen, 0, 0, bar.Width, 0);
+                var g = e.Graphics;
+                using (var bg = new LinearGradientBrush(new Rectangle(0, 0, Math.Max(1, bar.Width), Math.Max(2, bar.Height)),
+                    Theme.Blend(Theme.SurfaceAlt, Color.White, Theme.IsLight ? 0.2f : 0.03f), Theme.SurfaceAlt, LinearGradientMode.Vertical))
+                    g.FillRectangle(bg, bar.ClientRectangle);
+                using (var pen = new Pen(Theme.Border)) g.DrawLine(pen, 0, 0, bar.Width, 0);
+                using (var glint = new Pen(Color.FromArgb(Theme.IsLight ? 80 : 20, 255, 255, 255))) g.DrawLine(glint, 0, 1, bar.Width, 1);
             };
             var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, BackColor = Theme.SurfaceAlt, Margin = Padding.Empty };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
@@ -533,11 +537,26 @@ namespace ElectroForge.Desktop
 
         // ---------- Project menu ----------
 
+        private void OpenUserGuide()
+        {
+            var file = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "docs", "guide.html");
+            if (!File.Exists(file)) { ShowMessage("未找到 docs\\guide.html，请保留完整程序目录。", true); return; }
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(file) { UseShellExecute = true });
+            }
+            catch (System.ComponentModel.Win32Exception)
+            {
+                ShowMessage("请用浏览器打开 " + file, true);
+            }
+        }
+
         private void ShowProjectMenu()
         {
             if (projectMenu == null) projectMenu = Theme.Menu();
             while (projectMenu.Items.Count > 0) projectMenu.Items[0].Dispose();
             AddMenu(projectMenu.Items, "工程启动台（场景与模板）…", ShowStartHub, Keys.Control | Keys.Shift | Keys.H);
+            AddMenu(projectMenu.Items, "使用指南（离线帮助）", OpenUserGuide, Keys.F1);
             projectMenu.Items.Add(new ToolStripSeparator());
             AddMenu(projectMenu.Items, "新建空白 2D 工程", delegate { Replace(Project.Create("未命名工程"), null); SetStage(0); }, Keys.Control | Keys.N);
             AddMenu(projectMenu.Items, "打开工程…", Open, Keys.Control | Keys.O);
@@ -573,17 +592,19 @@ namespace ElectroForge.Desktop
         {
             var list = new List<PaletteCommand>
             {
+                new PaletteCommand("工程与扩展", "使用指南（离线帮助）", "入门、快捷键、故障排查与导出", "compass", OpenUserGuide, "F1"),
                 new PaletteCommand("工程与扩展", "打开工程启动台", "选择 2D/3D 场景、典型模板与最近工程", "compass", ShowStartHub, "Ctrl+Shift+H"),
                 new PaletteCommand("工程与扩展", "电路 2D 工作台", "原理图编辑、仿真与探针", "bolt", () => SetStage(0), "Ctrl+1"),
                 new PaletteCommand("机电与 3D", "积木 3D (Forge3D)", "三维积木拼装、导线与 MuJoCo 物理", "cube", () => SetStage(1), "Ctrl+2"),
                 new PaletteCommand("工程与扩展", "新建空白工程", "清空画布重新开始", "new", () => { Replace(Project.Create("未命名工程"), null); SetStage(0); }, "Ctrl+N"),
                 new PaletteCommand("工程与扩展", "打开工程…", ".efproj 工程文件", "open", Open, "Ctrl+O"),
                 new PaletteCommand("工程与扩展", "保存工程", "覆盖保存并保留 .bak 备份", "save", () => Save(), "Ctrl+S"),
-                new PaletteCommand("仿真与分析", "运行仿真", "按当前分析模式调用 ngspice", "play", async () => await Run(true), "F5"),
+                new PaletteCommand("仿真与分析", currentStage == 1 ? "开始或停止 3D 试跑" : "运行仿真",
+                    currentStage == 1 ? "运行或停止 MuJoCo 物理试跑" : "按当前分析模式调用 ngspice", "play", async () => await RunPrimaryAction(), "F5"),
                 new PaletteCommand("仿真与分析", "运行瞬态分析", "直接运行瞬态并刷新波形", "scope", async () => await Run(true, "tran"), "Shift+F5"),
                 new PaletteCommand("仿真与分析", "仿真设置…", "工作点 / 瞬态 / 直流扫描 / 交流扫频", "settings", () => OpenSimulationSettings()),
                 new PaletteCommand("仿真与分析", "切换实时仿真", "编辑停止约 350 ms 后自动重算", "live", () => { live.Checked = !live.Checked; }),
-                new PaletteCommand("仿真与分析", "打开结果抽屉", "元件参数表、仿真波形与诊断", "table", () => ShowDetails(1)),
+                new PaletteCommand("仿真与分析", "打开仿真结果窗口", "元件参数表、仿真波形与诊断", "table", () => ShowDetails(1)),
                 new PaletteCommand("国标与课程", "《电路》10 大验收案例", "理论公式与 ngspice 误差对照", "compass", OpenCourseCases),
                 new PaletteCommand("国标与课程", "交流功率与极坐标相量图", "有效值、相角、P/Q/S 与功率因数", "bolt", OpenAcPowerReport),
                 new PaletteCommand("仿真与分析", "实测 CSV 故障诊断", "导入测量数据并排序单故障候选", "diagnose", () => ShowDetails(2)),
@@ -740,8 +761,17 @@ namespace ElectroForge.Desktop
                 var rect = new Rectangle(pad + (i % columns) * (cellW + gap), 4 + (i / columns) * (cellH + gap), cellW, cellH);
                 cells[i] = rect;
                 var hot = i == hover;
-                Theme.FillRounded(g, rect, 7, hot ? Theme.AccentSoft : Theme.SurfaceAlt);
-                Theme.StrokeRounded(g, rect, 7, hot ? Theme.AccentBorder : Theme.Border);
+                var tileFill = hot ? Theme.AccentSoft : Theme.SurfaceAlt;
+                if (hot && !Theme.IsLight)
+                {
+                    var aura = Rectangle.Inflate(rect, 1, 1);
+                    Theme.StrokeRounded(g, aura, 8, Color.FromArgb(65, Theme.Accent));
+                }
+                Theme.FillRoundedGradient(g, rect, 8,
+                    Theme.Blend(tileFill, Color.White, Theme.IsLight ? 0.22f : (hot ? 0.08f : 0.04f)),
+                    Theme.Blend(tileFill, Color.Black, Theme.IsLight ? 0.03f : 0.08f));
+                Theme.DrawTopBevel(g, rect, 8, Theme.IsLight ? 60 : (hot ? 36 : 18));
+                Theme.StrokeRounded(g, rect, 8, hot ? Theme.AccentBorder : Theme.Border);
                 var kind = Items[i][0];
                 var color = hot ? Theme.Accent : Theme.Symbol;
                 var glyph = new RectangleF(rect.X + rect.Width / 2f - 15, rect.Y + 5, 30, rect.Height - 26);

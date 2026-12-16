@@ -63,6 +63,7 @@ namespace ElectroForge.Desktop
             MinimumSize = new Size(630, 430);
             Font = Theme.Body;
             BackColor = Theme.Surface;
+            Theme.ApplyDarkTitleBar(this);
             var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, Padding = new Padding(14) };
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));

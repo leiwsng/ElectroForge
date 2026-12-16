@@ -14,14 +14,16 @@ namespace ElectroForge.Core
         [DataMember(Name="size")] public double[] Size;
         [DataMember(Name="center")] public double[] Center;
         [DataMember(Name="rotation", EmitDefaultValue=false)] public double[] Rotation;
+        [DataMember(Name="color", EmitDefaultValue=false)] public double[] Color;
 
         internal void Validate()
         {
             if ((Shape != "box" && Shape != "cylinder" && Shape != "sphere") ||
                 Size == null || Size.Length != 3 || !Size.All(x => x >= .0001 && x <= 5) ||
                 Center == null || Center.Length != 3 || !Center.All(x => Math.Abs(x) <= 5) ||
-                (Rotation != null && (Rotation.Length != 3 || !Rotation.All(x => Math.Abs(x) <= 100))))
-                throw new InvalidDataException("需要 box/cylinder/sphere，size 为 0.0001–5 米，center 为 ±5 米，rotation 为弧度，均为三元组。");
+                (Rotation != null && (Rotation.Length != 3 || !Rotation.All(x => Math.Abs(x) <= 100))) ||
+                (Color != null && (Color.Length != 3 || !Color.All(x => Circuit.Finite(x) && x >= 0.0 && x <= 1.0))))
+                throw new InvalidDataException("需要 box/cylinder/sphere，size 为 0.0001–5 米，center 为 ±5 米，rotation 为弧度，可选 color 为 [0,1] RGB 三元组。");
         }
     }
 
@@ -175,6 +177,11 @@ namespace ElectroForge.Core
 
         public static string Render(Solid[] parts, string parent, CancellationToken token)
         {
+            return Render(parts, parent, token, false);
+        }
+
+        public static string Render(Solid[] parts, string parent, CancellationToken token, bool triView)
+        {
             BlenderMesh.Check(parts);
             token.ThrowIfCancellationRequested();
             var exe = Find();
@@ -189,8 +196,9 @@ namespace ElectroForge.Core
                 Json.Save(Path.Combine(dir, "parts.json"), parts);
                 using (var source = typeof(BlenderPlugin).Assembly.GetManifestResourceStream("ElectroForge.blender.py"))
                 using (var output = File.Open(worker, FileMode.CreateNew)) source.CopyTo(output);
+                var extraFlag = triView ? " --triview" : "";
                 var start = new ProcessStartInfo(exe, "--background --factory-startup --disable-autoexec --python-exit-code 1 --python \"" +
-                    worker + "\" -- \"" + dir + "\"") {
+                    worker + "\" -- \"" + dir + "\"" + extraFlag) {
                     UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(exe),
                     RedirectStandardOutput = true, RedirectStandardError = true
                 };
@@ -214,7 +222,10 @@ namespace ElectroForge.Core
                         throw new InvalidDataException("Blender " + proc.ExitCode + " " + detail.Substring(Math.Max(0, detail.Length - 1200)));
                     }
                 }
-                foreach (var file in new[] { "model.blend", "model.obj", "preview.png", "mesh.json" })
+                var required = triView
+                    ? new[] { "model.blend", "model.obj", "preview.png", "preview_triview.png", "mesh.json" }
+                    : new[] { "model.blend", "model.obj", "preview.png", "mesh.json" };
+                foreach (var file in required)
                 {
                     var full = Path.Combine(dir, file);
                     if (!File.Exists(full) || new FileInfo(full).Length == 0)
@@ -242,15 +253,101 @@ namespace ElectroForge.Core
 
         public static string Model(BlockAssembly assembly, string id, Solid[] parts, string parent, CancellationToken token)
         {
+            return Model(assembly, id, parts, parent, token, false);
+        }
+
+        public static string Model(BlockAssembly assembly, string id, Solid[] parts, string parent, CancellationToken token, bool triView)
+        {
             var block = assembly == null ? null : assembly.Instances.SingleOrDefault(b => string.Equals(b.Id, id, StringComparison.OrdinalIgnoreCase));
             if (block == null) throw new InvalidDataException("请先读取装配并选择已有 blockId。");
-            var dir = Render(parts, parent, token);
+            var dir = Render(parts, parent, token, triView);
             var mesh = Json.FromString<BlenderMesh>(File.ReadAllText(Path.Combine(dir, "mesh.json")));
             mesh.Parts = parts;
             mesh.Validate();
             token.ThrowIfCancellationRequested();
             block.VisualMesh = mesh;
             return dir;
+        }
+
+        /// <summary>
+        /// Exports the entire assembly visual geometry (custom Blender VisualMesh when attached,
+        /// standard SI box geometry otherwise) to Wavefront OBJ format (meters, +Z up).
+        /// Works offline with zero Blender dependency.
+        /// </summary>
+        public static string ExportAssemblyObj(BlockAssembly assembly)
+        {
+            if (assembly == null) throw new ArgumentNullException("assembly");
+            assembly.Validate();
+            var g = assembly.GridMeters > 0 ? assembly.GridMeters : BlockAssembly.DefaultGrid;
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            var sb = new System.Text.StringBuilder();
+            sb.AppendLine("# ElectroForge Assembly Visual Export (SI meters, +Z up)");
+            sb.AppendLine("# Visual reference only; physical/electrical parameters remain governed by BlockAssembly.");
+            var vBase = 1;
+            var idx = 0;
+            foreach (var b in assembly.Instances ?? new System.Collections.Generic.List<BlockInstance>())
+            {
+                var sz = BlockAssembly.EffectiveSize(b);
+                var cx = (b.X + sz[0] * 0.5) * g;
+                var cy = (b.Y + sz[1] * 0.5) * g;
+                var cz = (b.Z + sz[2] * 0.5) * g;
+                sb.AppendLine("o " + b.Type + "_" + (idx++));
+
+                if (b.VisualMesh != null && b.VisualMesh.Vertices != null && b.VisualMesh.Indices != null)
+                {
+                    var ex = BlockOrientation.RotateVector(b.Orient, 1, 0, 0);
+                    var ey = BlockOrientation.RotateVector(b.Orient, 0, 1, 0);
+                    var ez = BlockOrientation.RotateVector(b.Orient, 0, 0, 1);
+                    var verts = b.VisualMesh.Vertices;
+                    var tris = b.VisualMesh.Indices;
+                    for (var i = 0; i < verts.Length; i += 3)
+                    {
+                        var x = verts[i]; var y = verts[i + 1]; var z = verts[i + 2];
+                        var wx = cx + ex[0] * x + ey[0] * y + ez[0] * z;
+                        var wy = cy + ex[1] * x + ey[1] * y + ez[1] * z;
+                        var wz = cz + ex[2] * x + ey[2] * y + ez[2] * z;
+                        sb.AppendFormat(inv, "v {0:0.######} {1:0.######} {2:0.######}\n", wx, wy, wz);
+                    }
+                    for (var i = 0; i < tris.Length; i += 3)
+                    {
+                        sb.AppendFormat(inv, "f {0} {1} {2}\n", vBase + tris[i], vBase + tris[i + 1], vBase + tris[i + 2]);
+                    }
+                    vBase += verts.Length / 3;
+                }
+                else
+                {
+                    var hx = sz[0] * 0.5 * g;
+                    var hy = sz[1] * 0.5 * g;
+                    var hz = sz[2] * 0.5 * g;
+                    double[,] c =
+                    {
+                        { cx - hx, cy - hy, cz - hz }, { cx + hx, cy - hy, cz - hz },
+                        { cx + hx, cy + hy, cz - hz }, { cx - hx, cy + hy, cz - hz },
+                        { cx - hx, cy - hy, cz + hz }, { cx + hx, cy - hy, cz + hz },
+                        { cx + hx, cy + hy, cz + hz }, { cx - hx, cy + hy, cz + hz }
+                    };
+                    for (var k = 0; k < 8; k++)
+                        sb.AppendFormat(inv, "v {0:0.######} {1:0.######} {2:0.######}\n", c[k, 0], c[k, 1], c[k, 2]);
+                    int[,] faces =
+                    {
+                        {0,2,1},{0,3,2}, {4,5,6},{4,6,7},
+                        {0,1,5},{0,5,4}, {2,3,7},{2,7,6},
+                        {0,4,7},{0,7,3}, {1,2,6},{1,6,5}
+                    };
+                    for (var f = 0; f < 12; f++)
+                        sb.AppendFormat(inv, "f {0} {1} {2}\n", vBase + faces[f, 0], vBase + faces[f, 1], vBase + faces[f, 2]);
+                    vBase += 8;
+                }
+            }
+            return sb.ToString();
+        }
+
+        public static void ExportAssemblyObjToFile(BlockAssembly assembly, string filePath)
+        {
+            if (string.IsNullOrWhiteSpace(filePath)) throw new ArgumentException("OBJ 导出路径不能为空。");
+            var dir = Path.GetDirectoryName(Path.GetFullPath(filePath));
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(filePath, ExportAssemblyObj(assembly), new System.Text.UTF8Encoding(false));
         }
     }
 }

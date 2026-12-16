@@ -250,6 +250,7 @@ namespace ElectroForge.Desktop
         private sealed class EditSnapshot
         {
             public BlockAssembly Model;
+            public PhotoIntakeDraft Photo;
             public bool PreserveCircuit;
         }
         private readonly Stack<EditSnapshot> undoStack = new Stack<EditSnapshot>();
@@ -274,6 +275,10 @@ namespace ElectroForge.Desktop
         private LinesVisual3D snapFaceVisual;
         private BlockAssembly assembly = BlockAssembly.Create();
         private string projectName = "electroforge_machine";
+        private string benchmarkKey;
+        private int benchmarkRuleVersion;
+        public string CurrentBenchmarkKey { get { return benchmarkKey; } }
+        public int CurrentBenchmarkRuleVersion { get { return benchmarkRuleVersion; } }
         private string selectedType = "beam_2020";
         private int currentOrient = 0;
         private int snapOffsetNudge = 0;
@@ -308,6 +313,7 @@ namespace ElectroForge.Desktop
         {
             if (runMode) ToggleRunMode();
             PushUndo();
+            lastPhotoDraft = null;
             assembly = BlockAssembly.Create();
             electricalSynced = false;
             lastRecordedFrames = 0;
@@ -402,6 +408,7 @@ namespace ElectroForge.Desktop
             });
             more.Items.Add("导出 BOM…", null, delegate { ExportBom(); });
             more.Items.Add("导出 MJCF…", null, delegate { ExportMjcf(); });
+            more.Items.Add("导出当前装配外观 OBJ…", null, delegate { ExportAssemblyVisualObj(); });
             more.Items.Add("传统刚体视图", null, delegate { if (SwitchToLegacyRequested != null) SwitchToLegacyRequested(); });
             more.Items.Add("清空积木（可撤销）", null, delegate { ClearAssembly(); });
             var moreBtn = Workspace.Button("更多 ▾", (s, e) => more.Show((Control)s, new System.Drawing.Point(0, ((Control)s).Height)));
@@ -423,6 +430,7 @@ namespace ElectroForge.Desktop
             });
             topBar.Controls.AddRange(transformTools);
 
+            InitCameraModePicker();
             cameraBar = Workspace.Toolbar();
             cameraBar.Dock = DockStyle.Top;
             cameraBar.AutoSize = true;
@@ -431,6 +439,7 @@ namespace ElectroForge.Desktop
             cameraBar.BackColor = Theme.Surface;
             cameraBar.Controls.AddRange(new Control[]
             {
+                cameraModePicker,
                 Workspace.Button("聚焦整机 (H)", "compass", delegate { FocusCameraOnAssembly(); }),
                 Workspace.Button("等轴测", null, delegate { SetCameraPreset(-52, 30); }),
                 Workspace.Button("前视 (+X)", null, delegate { SetCameraPreset(0, 12); }),
@@ -1452,13 +1461,17 @@ namespace ElectroForge.Desktop
             if (propMaterialPicker.Items.Count > 0) propMaterialPicker.SelectedIndex = 0;
             propMaterialPicker.Dock = DockStyle.Fill;
             propBox.Controls.Add(propMaterialPicker);
+            propBox.Controls.Add(propVisualStatusLabel);
+            propResetVisualBtn = Workspace.Button("恢复默认外观", "undo", delegate { RestoreSelectedBlockDefaultVisual(); });
+            propResetVisualBtn.Enabled = false;
             var propBtns = Workspace.Toolbar();
             propBtns.AutoSize = true;
             propBtns.WrapContents = true;
             propBtns.Controls.AddRange(new Control[]
             {
                 Workspace.Button("应用参数", "check", delegate { ApplySelectedBlockProperties(); }, true),
-                Workspace.Button("自动识别约束", "tools", delegate { RunAutoConstraints(); })
+                Workspace.Button("自动识别约束", "tools", delegate { RunAutoConstraints(); }),
+                propResetVisualBtn
             });
             propBox.Controls.Add(propBtns);
 
@@ -1527,6 +1540,9 @@ namespace ElectroForge.Desktop
             });
             aiPanel.Controls.Add(aiBtns);
 
+            Control[] jointAndInspectionControls;
+            BuildJointAndInspectionPanels(out jointAndInspectionControls);
+
             sidePanel.Controls.Add(aiLogLabel);
             sidePanel.Controls.Add(aiPanel);
             sidePanel.Controls.Add(aiSection);
@@ -1535,6 +1551,8 @@ namespace ElectroForge.Desktop
             sidePanel.Controls.Add(arenaSection);
             sidePanel.Controls.Add(wireBox);
             sidePanel.Controls.Add(wireSection);
+            foreach (var ctrl in jointAndInspectionControls)
+                sidePanel.Controls.Add(ctrl);
             sidePanel.Controls.Add(propBox);
             sidePanel.Controls.Add(treeSection);
             sidePanel.Controls.Add(partInfoLabel);
@@ -1665,8 +1683,7 @@ namespace ElectroForge.Desktop
 
                     PhotoIntakeWorkflow.ConfirmAllMatched(draft);
                     var built = PhotoIntakeWorkflow.BuildAssemblyFromConfirmedDraft(draft);
-                    lastPhotoDraft = draft;
-                    LoadTemplateAssembly(built, "照片确认装配（" + Path.GetFileName(draft.PhotoPath) + "）");
+                    LoadTemplateAssembly(built, "照片确认装配（" + Path.GetFileName(draft.PhotoPath) + "）", draft);
                     if (BlenderPlugin.Find() != null && aiLogLabel != null)
                         aiLogLabel.Text = "已关联照片 " + Path.GetFileName(draft.PhotoPath) +
                             "。可在上方 AI 需求中提及「Blender」「照片」或「建模」，由多模态模型结合预览图生成并修正三维外观。";
@@ -1833,6 +1850,7 @@ namespace ElectroForge.Desktop
                     break;
                 }
             }
+            UpdateSelectedBlockVisualStatus(b);
         }
 
         private void ApplySelectedBlockProperties()
@@ -1885,16 +1903,21 @@ namespace ElectroForge.Desktop
             menu.Items.Add("电动丝杆升降台（60mm 推杆 + 平台）", null, delegate { LoadTemplateAssembly(BlockAssembly.DemoLiftPlatform(), "电动丝杆升降台（含 60mm 推杆，已自动接线）"); });
             menu.Items.Add("桌面双舵机机械臂（2×MG996R + 控制板）", null, delegate { LoadTemplateAssembly(BlockAssembly.DemoServoArm(), "桌面双舵机机械臂（含控制板与双舵机，已自动接线）"); });
             menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("工程基准 1：差速驱动爬坡试验台（12° 坡 + 500g 载荷）", null, delegate { LoadBenchmarkProject(EngineeringBenchmarks.CreateBenchClimber()); });
+            menu.Items.Add("工程基准 2：电动丝杆升降台（500g 举升 + 限位）", null, delegate { LoadBenchmarkProject(EngineeringBenchmarks.CreateBenchLift()); });
+            menu.Items.Add("工程基准 3：双舵机机械臂（两级可控关节 + 底座稳态）", null, delegate { LoadBenchmarkProject(EngineeringBenchmarks.CreateBenchArm()); });
+            menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("空白 3D 场地（从零拼装）", null, delegate { LoadBlankAssembly(); });
             menu.Show(anchor, new System.Drawing.Point(0, anchor.Height));
         }
 
-        private void LoadTemplateAssembly(BlockAssembly next, string desc)
+        private void LoadTemplateAssembly(BlockAssembly next, string desc, PhotoIntakeDraft photo = null)
         {
             if (runMode) ToggleRunMode();
             PushUndo();
             var prevEnv = assembly != null ? assembly.Environment : null;
             DriveController.Inherit(assembly, next);
+            lastPhotoDraft = photo;
             assembly = next;
             if (prevEnv != null) assembly.Environment = prevEnv;
             placeMode = false;
@@ -2061,7 +2084,6 @@ namespace ElectroForge.Desktop
             if (robot == null) return;
             DiscardAiDraft();
             LoadTemplateAssembly(robot, "机器人草稿");
-            lastPhotoDraft = null;
             host.Focus();
             viewport.Focus();
         }
@@ -2340,17 +2362,24 @@ namespace ElectroForge.Desktop
             selectedBlocks.Clear();
             if (runMode) ToggleRunMode();
             projectName = project == null || string.IsNullOrWhiteSpace(project.Name) ? "electroforge_machine" : project.Name;
+            benchmarkKey = EngineeringBenchmarks.ResolveBenchmarkKey(project);
+            benchmarkRuleVersion = !string.IsNullOrEmpty(benchmarkKey) ? EngineeringBenchmarks.ResolveRuleVersion(project) : 0;
+            // A stage refresh can re-render the same assembly. Keep its photo only while block IDs overlap.
+            if (lastPhotoDraft != null && (project == null || project.Blocks == null ||
+                !project.Blocks.Instances.Select(b => b.Id).Intersect(assembly.Instances.Select(b => b.Id)).Any()))
+                lastPhotoDraft = null;
             assembly = project != null && project.Blocks != null ? project.Blocks.Copy() : BlockAssembly.Create();
             SyncArenaPickerFromEnvironment();
             undoStack.Clear();
             redoStack.Clear();
             UpdateUndoButtons();
+            RefreshRunComparisonPanel();
             RebuildScene(true);
         }
 
         private void PushUndo(bool preserveCircuit = false)
         {
-            undoStack.Push(new EditSnapshot { Model = assembly.Copy(), PreserveCircuit = preserveCircuit });
+            undoStack.Push(new EditSnapshot { Model = assembly.Copy(), Photo = lastPhotoDraft, PreserveCircuit = preserveCircuit });
             redoStack.Clear();
             UpdateUndoButtons();
         }
@@ -2362,8 +2391,9 @@ namespace ElectroForge.Desktop
         {
             if (runMode || source.Count == 0) return;
             var edit = source.Pop();
-            destination.Push(new EditSnapshot { Model = assembly.Copy(), PreserveCircuit = edit.PreserveCircuit });
+            destination.Push(new EditSnapshot { Model = assembly.Copy(), Photo = lastPhotoDraft, PreserveCircuit = edit.PreserveCircuit });
             assembly = edit.Model;
+            lastPhotoDraft = edit.Photo;
             SyncArenaPickerFromEnvironment();
             UpdateUndoButtons();
             CommitAndRefresh(false, edit.PreserveCircuit);
@@ -2380,6 +2410,7 @@ namespace ElectroForge.Desktop
         {
             PushUndo();
             var prevEnv = assembly != null ? assembly.Environment : null;
+            lastPhotoDraft = null;
             assembly = BlockAssembly.DemoCar();
             if (prevEnv != null) assembly.Environment = prevEnv;
             SyncArenaPickerFromEnvironment();
@@ -2392,6 +2423,7 @@ namespace ElectroForge.Desktop
             if (assembly.Instances.Count == 0) return;
             PushUndo();
             var prevEnv = assembly.Environment;
+            lastPhotoDraft = null;
             assembly = BlockAssembly.Create();
             assembly.Environment = prevEnv;
             CommitAndRefresh(true);
@@ -2549,7 +2581,10 @@ namespace ElectroForge.Desktop
                 liveTimer.Stop();
                 ReleaseDriveKeys();
                 if (liveSession != null && liveSession.RecordedFrames != null)
+                {
                     lastRecordedFrames = liveSession.RecordedFrames.Count;
+                    RecordRunComparison(liveSession.RecordedFrames);
+                }
                 runMode = false;
                 replayMode = false;
                 SetBuildToolsEnabled(true);
@@ -2720,7 +2755,7 @@ namespace ElectroForge.Desktop
                     else
                     {
                         var c = BlockCenter(b);
-                        group.Children.Add(CreateCompositeBlockVisual(b, c.X, c.Y, c.Z, powerState, false, 1.0, null));
+                        group.Children.Add(CreateCompositeBlockVisual(b, c.X - bodySpec.LocalOriginX, c.Y - bodySpec.LocalOriginY, c.Z - bodySpec.LocalOriginZ, powerState, false, 1.0, null));
                     }
                 }
 
@@ -2729,7 +2764,7 @@ namespace ElectroForge.Desktop
                 liveBodyTransforms.Add(xform);
                 var centers = bodySpec.Blocks.Select(BlockCenter).ToList();
                 liveLocalCenters.Add(bodySpec.IsCenteredLocal || centers.Count == 0 ? new Point3D() :
-                    new Point3D(centers.Average(p => p.X), centers.Average(p => p.Y), centers.Average(p => p.Z)));
+                    new Point3D(centers.Average(p => p.X) - bodySpec.LocalOriginX, centers.Average(p => p.Y) - bodySpec.LocalOriginY, centers.Average(p => p.Z) - bodySpec.LocalOriginZ));
                 viewport.Children.Add(group);
             }
         }
@@ -2788,13 +2823,7 @@ namespace ElectroForge.Desktop
 
         private void FollowChassisCamera(SimFrame frame)
         {
-            if (pointerDown || frame == null || frame.Poses == null || frame.Poses.Length == 0) return;
-            var center = LiveCenter();
-            camTarget = new Point3D(
-                camTarget.X + (center.X - camTarget.X) * 0.32,
-                camTarget.Y + (center.Y - camTarget.Y) * 0.32,
-                camTarget.Z + (Math.Max(0.02, center.Z) - camTarget.Z) * 0.32);
-            ApplyCameraTransform();
+            ApplyObservationCameraMode(frame);
         }
 
         private Point3D LiveCenter()
@@ -3169,6 +3198,8 @@ namespace ElectroForge.Desktop
             UpdateSummary();
             RefreshAssemblyTree();
             RefreshWiringInspector();
+            RefreshJointEditorList();
+            RefreshPreSimInspection();
             DrawSelection();
             if (focusCamera)
             {
@@ -3179,25 +3210,41 @@ namespace ElectroForge.Desktop
         private void RenderConstraintVisuals()
         {
             if (assembly == null || assembly.Constraints == null) return;
+            var g = assembly.GridMeters > 0 ? assembly.GridMeters : BlockAssembly.DefaultGrid;
             foreach (var c in assembly.Constraints)
             {
+                var parent = assembly.Instances.FirstOrDefault(b => string.Equals(b.Id, c.ParentBlockId, StringComparison.OrdinalIgnoreCase));
                 var child = assembly.Instances.FirstOrDefault(b => string.Equals(b.Id, c.ChildBlockId, StringComparison.OrdinalIgnoreCase));
                 if (child == null) continue;
-                var pt = BlockCenter(child);
+                var childDef = BlockCatalog.Get(child.Type);
+                Point3D pt;
+                if (!childDef.IsArticulated && parent != null)
+                {
+                    var pv = BlockAssembly.ComputeConstraintPivot(parent, child, g);
+                    pt = new Point3D(pv[0], pv[1], pv[2]);
+                }
+                else
+                {
+                    pt = BlockCenter(child);
+                }
                 var ax = new Vector3D(c.AxisX, c.AxisY, c.AxisZ);
                 if (ax.Length < 1e-6) ax = new Vector3D(0, 1, 0);
                 ax.Normalize();
-                var col = c.Kind == BlockConstraint.Revolute ? Color.FromRgb(14, 165, 233)
+                var isSelected = !string.IsNullOrEmpty(selectedConstraintId) &&
+                    string.Equals(selectedConstraintId, c.Id, StringComparison.OrdinalIgnoreCase);
+                var col = !c.Enabled ? Color.FromRgb(148, 163, 184)
+                    : (c.Kind == BlockConstraint.Revolute ? Color.FromRgb(14, 165, 233)
                     : (c.Kind == BlockConstraint.Prismatic || c.Kind == BlockConstraint.SpringDamper ? Color.FromRgb(245, 158, 11)
-                    : Color.FromRgb(34, 197, 94));
+                    : Color.FromRgb(34, 197, 94)));
                 viewport.Children.Add(new ArrowVisual3D
                 {
-                    Point1 = pt - ax * 0.024,
-                    Point2 = pt + ax * 0.028,
-                    Diameter = 0.0032,
+                    Point1 = pt - ax * (isSelected ? 0.028 : 0.024),
+                    Point2 = pt + ax * (isSelected ? 0.036 : 0.028),
+                    Diameter = isSelected ? 0.0044 : 0.0032,
                     HeadLength = 2.6,
                     Fill = new SolidColorBrush(col)
                 });
+                RenderJointLimitVisuals(c, pt, ax, col);
             }
         }
 

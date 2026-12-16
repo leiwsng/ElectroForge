@@ -87,7 +87,9 @@ namespace ElectroForge.Desktop
         {
             var g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (var bg = new SolidBrush(Theme.SurfaceAlt)) g.FillRectangle(bg, ClientRectangle);
+            using (var bg = new LinearGradientBrush(new Rectangle(0, 0, Math.Max(1, Width), Math.Max(2, Height)),
+                Theme.Blend(Theme.SurfaceAlt, Color.White, Theme.IsLight ? 0.16f : 0.02f), Theme.SurfaceAlt, LinearGradientMode.Vertical))
+                g.FillRectangle(bg, ClientRectangle);
             using (var border = new Pen(Theme.Border))
                 g.DrawLine(border, 0, Height - 1, Width, Height - 1);
 
@@ -151,7 +153,20 @@ namespace ElectroForge.Desktop
                         break;
                 }
 
-                Theme.FillRounded(g, rect, 7, fill);
+                if (step.Status == WorkflowStepStatus.Active)
+                {
+                    if (!Theme.IsLight)
+                    {
+                        var aura = Rectangle.Inflate(rect, 1, 1);
+                        Theme.StrokeRounded(g, aura, 8, Color.FromArgb(60, Theme.Accent));
+                    }
+                    Theme.FillRoundedGradient(g, rect, 7, Theme.Blend(fill, Color.White, 0.08f), fill);
+                    Theme.DrawTopBevel(g, rect, 7, 36);
+                }
+                else
+                {
+                    Theme.FillRounded(g, rect, 7, fill);
+                }
                 Theme.StrokeRounded(g, rect, 7, borderCol);
 
                 // Step number badge circle

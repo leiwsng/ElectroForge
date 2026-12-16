@@ -6,12 +6,14 @@ from pathlib import Path
 import bpy
 from mathutils import Vector
 
-folder = Path(sys.argv[-1])
+args = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else [sys.argv[-1]]
+tri_view = "--triview" in args
+folder = Path([a for a in args if not a.startswith("--")][0])
 parts = json.loads((folder / "parts.json").read_text(encoding="utf-8-sig"))
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
 points, faces = [], []
-for part in parts:
+for idx, part in enumerate(parts):
     shape = part["shape"]
     if shape == "box":
         bpy.ops.mesh.primitive_cube_add(size=1)
@@ -25,6 +27,14 @@ for part in parts:
     obj.scale = part["size"]
     obj.rotation_euler = part.get("rotation") or (0, 0, 0)
     obj.location = part["center"]
+    color = part.get("color")
+    if isinstance(color, list) and len(color) == 3:
+        mat = bpy.data.materials.new(name=f"SolidMat_{idx}")
+        mat.use_nodes = True
+        bsdf = mat.node_tree.nodes.get("Principled BSDF")
+        if bsdf is not None:
+            bsdf.inputs["Base Color"].default_value = (float(color[0]), float(color[1]), float(color[2]), 1.0)
+        obj.data.materials.append(mat)
     bpy.context.view_layer.update()
     mesh = obj.data
     mesh.calc_loop_triangles()
@@ -39,7 +49,7 @@ bpy.ops.wm.obj_export(filepath=str(folder / "model.obj"), forward_axis='Y',
 
 low = Vector(tuple(min(p[i] for p in points) for i in range(3)))
 high = Vector(tuple(max(p[i] for p in points) for i in range(3)))
-span = (high - low).length
+span = max(1e-4, (high - low).length)
 target = (high + low) * .5
 bpy.ops.object.camera_add(location=target + Vector((1, -1.5, 1)) * span)
 cam = scene.camera = bpy.context.object
@@ -61,3 +71,36 @@ scene.render.image_settings.file_format = 'PNG'
 scene.render.filepath = "//preview.png"  # Relative to the saved .blend, even in paths containing template braces.
 bpy.ops.wm.save_as_mainfile(filepath=str(folder / "model.blend"))
 bpy.ops.render.render(write_still=True)
+
+if tri_view:
+    tile = 256
+    scene.render.resolution_x = scene.render.resolution_y = tile
+    views = [
+        ("front", Vector((0, -2.0, 0))),
+        ("side", Vector((2.0, 0, 0))),
+        ("iso", Vector((1.0, -1.5, 1.0))),
+    ]
+    tiles = []
+    for name, offset in views:
+        cam.location = target + offset * span
+        cam.rotation_euler = (target - cam.location).to_track_quat('-Z', 'Y').to_euler()
+        vp = folder / f"_tile_{name}.png"
+        scene.render.filepath = f"//_tile_{name}.png"
+        bpy.ops.render.render(write_still=True)
+        img = bpy.data.images.load(str(vp))
+        tiles.append((img, list(img.pixels)))
+    stitched = bpy.data.images.new("TriView", width=tile * 3, height=tile, alpha=True)
+    buf = [0.0] * (tile * 3 * tile * 4)
+    for vi, (_, px) in enumerate(tiles):
+        for row in range(tile):
+            src_off = row * tile * 4
+            dst_off = (row * tile * 3 + vi * tile) * 4
+            buf[dst_off:dst_off + tile * 4] = px[src_off:src_off + tile * 4]
+    stitched.pixels = buf
+    stitched.filepath_raw = str(folder / "preview_triview.png")
+    stitched.file_format = 'PNG'
+    stitched.save()
+    for name, _ in views:
+        vp = folder / f"_tile_{name}.png"
+        if vp.exists():
+            vp.unlink()

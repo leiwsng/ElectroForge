@@ -50,8 +50,10 @@ Invoke-Compiler ($common + @('/target:library', "/out:$core", "/resource:$PSScri
 $wpfRoot = Join-Path (Split-Path -Parent $compiler) 'WPF'
 $wpf = 'PresentationFramework.dll', 'PresentationCore.dll', 'WindowsBase.dll', 'WindowsFormsIntegration.dll' |
     ForEach-Object { '/r:' + (Join-Path $wpfRoot $_) }
+$appIcon = Join-Path $PSScriptRoot 'src\Desktop\ElectroForge.ico'
 Invoke-Compiler ($common + @('/target:winexe', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.Xaml.dll',
     "/win32manifest:$(Join-Path $PSScriptRoot 'src\Desktop\ElectroForge.manifest')",
+    "/win32icon:$appIcon", "/resource:$appIcon,ElectroForge.ico",
     "/r:$core", "/r:$stage\HelixToolkit.Wpf.dll", "/out:$stage\ElectroForge.exe") + $wpf + $desktopSources)
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'src\Desktop\ElectroForge.exe.config') -Destination $stage
 Invoke-Compiler ($common + @('/target:exe', "/r:$core", "/out:$tools\ElectroForge.Cli.exe") + (Join-Path $PSScriptRoot 'src\Cli\Program.cs'))

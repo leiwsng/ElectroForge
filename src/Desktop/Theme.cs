@@ -160,51 +160,51 @@ namespace ElectroForge.Desktop
             if (palette == ForgePalette.PhosphorScope)
             {
                 IsLight = false;
-                AppBg = Color.FromArgb(8, 14, 18);
-                Surface = Color.FromArgb(12, 21, 27);
-                SurfaceAlt = Color.FromArgb(17, 29, 37);
-                SurfaceHover = Color.FromArgb(24, 41, 52);
-                SurfaceSunken = Color.FromArgb(6, 11, 14);
-                Border = Color.FromArgb(28, 50, 62);
-                BorderStrong = Color.FromArgb(46, 80, 98);
+                AppBg = Color.FromArgb(7, 10, 16);
+                Surface = Color.FromArgb(13, 19, 30);
+                SurfaceAlt = Color.FromArgb(19, 28, 44);
+                SurfaceHover = Color.FromArgb(27, 39, 60);
+                SurfaceSunken = Color.FromArgb(9, 13, 21);
+                Border = Color.FromArgb(32, 47, 70);
+                BorderStrong = Color.FromArgb(52, 74, 108);
 
-                Ink = Color.FromArgb(228, 247, 239);
-                InkSoft = Color.FromArgb(184, 220, 208);
-                Muted = Color.FromArgb(122, 162, 154);
-                Faint = Color.FromArgb(78, 112, 108);
+                Ink = Color.FromArgb(236, 245, 252);
+                InkSoft = Color.FromArgb(194, 214, 232);
+                Muted = Color.FromArgb(128, 154, 180);
+                Faint = Color.FromArgb(82, 104, 128);
 
                 Accent = Color.FromArgb(16, 185, 129);
                 AccentHover = Color.FromArgb(52, 211, 153);
                 AccentPressed = Color.FromArgb(5, 150, 105);
                 AccentOnPrimary = Color.FromArgb(4, 22, 16);
-                AccentSoft = Color.FromArgb(14, 48, 40);
-                AccentSoftHover = Color.FromArgb(20, 64, 52);
-                AccentBorder = Color.FromArgb(36, 148, 112);
+                AccentSoft = Color.FromArgb(14, 44, 42);
+                AccentSoftHover = Color.FromArgb(20, 60, 56);
+                AccentBorder = Color.FromArgb(34, 150, 114);
                 Teal = Color.FromArgb(56, 189, 248);
-                TealSoft = Color.FromArgb(14, 46, 66);
+                TealSoft = Color.FromArgb(14, 42, 66);
 
-                ChromeTop = Color.FromArgb(6, 11, 14);
-                ChromeBottom = Color.FromArgb(10, 18, 23);
-                ChromeText = Color.FromArgb(232, 250, 242);
-                ChromeMuted = Color.FromArgb(118, 160, 152);
-                ChromeLine = Color.FromArgb(22, 42, 52);
+                ChromeTop = Color.FromArgb(8, 12, 19);
+                ChromeBottom = Color.FromArgb(13, 19, 30);
+                ChromeText = Color.FromArgb(240, 247, 255);
+                ChromeMuted = Color.FromArgb(132, 156, 182);
+                ChromeLine = Color.FromArgb(26, 38, 58);
 
                 Success = Color.FromArgb(52, 211, 153);
-                SuccessSoft = Color.FromArgb(14, 48, 38);
+                SuccessSoft = Color.FromArgb(14, 46, 38);
                 Warning = Color.FromArgb(251, 191, 36);
-                WarningSoft = Color.FromArgb(58, 44, 14);
+                WarningSoft = Color.FromArgb(56, 42, 16);
                 Danger = Color.FromArgb(248, 113, 113);
-                DangerSoft = Color.FromArgb(64, 24, 30);
+                DangerSoft = Color.FromArgb(62, 24, 34);
 
-                Canvas = Color.FromArgb(9, 16, 20);
-                CanvasDot = Color.FromArgb(28, 54, 66);
-                Symbol = Color.FromArgb(218, 245, 234);
-                Wire = Color.FromArgb(52, 211, 153);
-                WireSoft = Color.FromArgb(24, 92, 72);
-                Ground = Color.FromArgb(124, 164, 158);
+                Canvas = Color.FromArgb(9, 14, 22);
+                CanvasDot = Color.FromArgb(30, 48, 72);
+                Symbol = Color.FromArgb(236, 246, 255);
+                Wire = Color.FromArgb(45, 212, 191);
+                WireSoft = Color.FromArgb(24, 88, 92);
+                Ground = Color.FromArgb(132, 158, 182);
                 TraceA = Color.FromArgb(52, 211, 153);
                 TraceB = Color.FromArgb(56, 189, 248);
-                ChartGrid = Color.FromArgb(22, 44, 54);
+                ChartGrid = Color.FromArgb(26, 42, 64);
             }
             else if (palette == ForgePalette.GbPaper)
             {
@@ -257,53 +257,53 @@ namespace ElectroForge.Desktop
             }
             else
             {
-                // WarmForge (Default signature theme: Charcoal Anvil + Molten Amber + Oscilloscope Teal)
+                // WarmForge (Default signature theme: Deep Obsidian + Molten Amber + Electric Cyan)
                 IsLight = false;
-                AppBg = Color.FromArgb(17, 17, 20);
-                Surface = Color.FromArgb(24, 24, 29);
-                SurfaceAlt = Color.FromArgb(31, 31, 38);
-                SurfaceHover = Color.FromArgb(42, 41, 50);
-                SurfaceSunken = Color.FromArgb(13, 13, 16);
-                Border = Color.FromArgb(50, 49, 60);
-                BorderStrong = Color.FromArgb(76, 73, 88);
+                AppBg = Color.FromArgb(10, 12, 18);
+                Surface = Color.FromArgb(17, 20, 30);
+                SurfaceAlt = Color.FromArgb(24, 29, 43);
+                SurfaceHover = Color.FromArgb(33, 40, 58);
+                SurfaceSunken = Color.FromArgb(12, 15, 22);
+                Border = Color.FromArgb(39, 47, 68);
+                BorderStrong = Color.FromArgb(62, 74, 104);
 
-                Ink = Color.FromArgb(245, 243, 239);
-                InkSoft = Color.FromArgb(214, 211, 205);
-                Muted = Color.FromArgb(156, 152, 145);
-                Faint = Color.FromArgb(110, 107, 102);
+                Ink = Color.FromArgb(244, 246, 251);
+                InkSoft = Color.FromArgb(204, 212, 228);
+                Muted = Color.FromArgb(142, 152, 174);
+                Faint = Color.FromArgb(94, 104, 126);
 
                 Accent = Color.FromArgb(245, 158, 11);
                 AccentHover = Color.FromArgb(251, 191, 36);
                 AccentPressed = Color.FromArgb(217, 119, 6);
-                AccentOnPrimary = Color.FromArgb(18, 15, 10);
-                AccentSoft = Color.FromArgb(54, 38, 16);
-                AccentSoftHover = Color.FromArgb(72, 50, 20);
-                AccentBorder = Color.FromArgb(184, 120, 18);
-                Teal = Color.FromArgb(45, 212, 191);
-                TealSoft = Color.FromArgb(18, 52, 52);
+                AccentOnPrimary = Color.FromArgb(18, 14, 8);
+                AccentSoft = Color.FromArgb(52, 36, 16);
+                AccentSoftHover = Color.FromArgb(68, 48, 20);
+                AccentBorder = Color.FromArgb(190, 124, 20);
+                Teal = Color.FromArgb(56, 189, 248);
+                TealSoft = Color.FromArgb(16, 44, 68);
 
-                ChromeTop = Color.FromArgb(13, 13, 16);
-                ChromeBottom = Color.FromArgb(19, 19, 24);
-                ChromeText = Color.FromArgb(246, 244, 240);
-                ChromeMuted = Color.FromArgb(152, 148, 140);
-                ChromeLine = Color.FromArgb(38, 37, 46);
+                ChromeTop = Color.FromArgb(11, 14, 21);
+                ChromeBottom = Color.FromArgb(16, 20, 30);
+                ChromeText = Color.FromArgb(246, 248, 252);
+                ChromeMuted = Color.FromArgb(142, 152, 174);
+                ChromeLine = Color.FromArgb(32, 39, 56);
 
                 Success = Color.FromArgb(52, 211, 153);
-                SuccessSoft = Color.FromArgb(18, 52, 42);
+                SuccessSoft = Color.FromArgb(16, 48, 40);
                 Warning = Color.FromArgb(251, 191, 36);
-                WarningSoft = Color.FromArgb(58, 42, 16);
+                WarningSoft = Color.FromArgb(56, 40, 16);
                 Danger = Color.FromArgb(248, 113, 113);
-                DangerSoft = Color.FromArgb(66, 26, 32);
+                DangerSoft = Color.FromArgb(64, 24, 34);
 
-                Canvas = Color.FromArgb(19, 19, 23);
-                CanvasDot = Color.FromArgb(54, 52, 64);
-                Symbol = Color.FromArgb(238, 235, 228);
-                Wire = Color.FromArgb(45, 212, 191);
-                WireSoft = Color.FromArgb(34, 96, 94);
-                Ground = Color.FromArgb(156, 152, 145);
+                Canvas = Color.FromArgb(12, 15, 23);
+                CanvasDot = Color.FromArgb(38, 48, 70);
+                Symbol = Color.FromArgb(242, 245, 252);
+                Wire = Color.FromArgb(56, 189, 248);
+                WireSoft = Color.FromArgb(28, 76, 108);
+                Ground = Color.FromArgb(148, 158, 178);
                 TraceA = Color.FromArgb(245, 158, 11);
-                TraceB = Color.FromArgb(45, 212, 191);
-                ChartGrid = Color.FromArgb(38, 37, 47);
+                TraceB = Color.FromArgb(56, 189, 248);
+                ChartGrid = Color.FromArgb(30, 38, 56);
             }
         }
 
@@ -389,11 +389,39 @@ namespace ElectroForge.Desktop
             return path;
         }
 
+        public static Color Blend(Color a, Color b, float t)
+        {
+            if (t <= 0f) return a;
+            if (t >= 1f) return b;
+            return Color.FromArgb(
+                (int)Math.Round(a.A + (b.A - a.A) * t),
+                (int)Math.Round(a.R + (b.R - a.R) * t),
+                (int)Math.Round(a.G + (b.G - a.G) * t),
+                (int)Math.Round(a.B + (b.B - a.B) * t));
+        }
+
         public static void FillRounded(Graphics g, Rectangle bounds, int radius, Color fill)
         {
             if (bounds.Width <= 0 || bounds.Height <= 0) return;
             using (var path = Rounded(bounds, radius))
             using (var brush = new SolidBrush(fill)) g.FillPath(brush, path);
+        }
+
+        public static void FillRoundedGradient(Graphics g, Rectangle bounds, int radius, Color top, Color bottom)
+        {
+            if (bounds.Width <= 0 || bounds.Height <= 0) return;
+            using (var path = Rounded(bounds, radius))
+            using (var brush = new LinearGradientBrush(bounds, top, bottom, LinearGradientMode.Vertical))
+                g.FillPath(brush, path);
+        }
+
+        public static void DrawTopBevel(Graphics g, Rectangle bounds, int radius, int alpha = 34)
+        {
+            if (bounds.Width <= radius * 2 + 2 || bounds.Height <= 4) return;
+            var y = bounds.Top + 1;
+            var inset = Math.Max(2, radius / 2);
+            using (var pen = new Pen(Color.FromArgb(alpha, 255, 255, 255), 1f))
+                g.DrawLine(pen, bounds.Left + inset, y, bounds.Right - inset, y);
         }
 
         public static void StrokeRounded(Graphics g, Rectangle bounds, int radius, Color stroke)
@@ -808,22 +836,67 @@ namespace ElectroForge.Desktop
             control.HandleCreated += delegate { apply(); };
         }
 
+        private static Icon cachedAppIcon;
+        private static bool appIconLoaded;
+
+        public static Icon AppIcon
+        {
+            get
+            {
+                if (!appIconLoaded)
+                {
+                    appIconLoaded = true;
+                    try
+                    {
+                        var stream = typeof(Theme).Assembly.GetManifestResourceStream("ElectroForge.ico");
+                        if (stream != null)
+                        {
+                            using (stream) cachedAppIcon = new Icon(stream);
+                        }
+                    }
+                    catch { }
+                    if (cachedAppIcon == null)
+                    {
+                        try { cachedAppIcon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); }
+                        catch { }
+                    }
+                }
+                return cachedAppIcon;
+            }
+        }
+
+        private static int ToColorRef(Color c)
+        {
+            return (c.B << 16) | (c.G << 8) | c.R;
+        }
+
         public static void ApplyDarkTitleBar(Form form)
         {
             if (form == null) return;
+            if (AppIcon != null) form.Icon = AppIcon;
             Action apply = delegate
             {
-                if (!form.IsHandleCreated) return;
+                if (!form.IsHandleCreated || form.IsDisposed) return;
                 try
                 {
                     var enabled = IsLight ? 0 : 1;
                     if (DwmSetWindowAttribute(form.Handle, 20, ref enabled, sizeof(int)) != 0)
                         DwmSetWindowAttribute(form.Handle, 19, ref enabled, sizeof(int));
+                    var corner = 2; // DWMWCP_ROUND on Windows 11
+                    DwmSetWindowAttribute(form.Handle, 33, ref corner, sizeof(int));
+                    var caption = ToColorRef(ChromeTop);
+                    var text = ToColorRef(ChromeText);
+                    var border = ToColorRef(BorderStrong);
+                    DwmSetWindowAttribute(form.Handle, 35, ref caption, sizeof(int));
+                    DwmSetWindowAttribute(form.Handle, 36, ref text, sizeof(int));
+                    DwmSetWindowAttribute(form.Handle, 34, ref border, sizeof(int));
                 }
                 catch { }
             };
             if (form.IsHandleCreated) apply();
             form.HandleCreated += delegate { apply(); };
+            Changed += apply;
+            form.Disposed += delegate { Changed -= apply; };
         }
     }
 }

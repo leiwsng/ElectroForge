@@ -68,6 +68,8 @@ namespace ElectroForge.Desktop
         internal bool HasForgeElectricalSync { get { return forgeView != null && forgeView.HasElectricalSync; } }
         internal int ForgeRecordedFrames { get { return forgeView != null ? forgeView.RecordedFrameCount : 0; } }
         internal BlockAssembly CurrentForgeBlocks { get { return forgeView != null ? forgeView.CurrentBlocks : (currentProject != null ? currentProject.Blocks : null); } }
+        internal string CurrentForgeBenchmarkKey { get { return forgeView != null ? forgeView.CurrentBenchmarkKey : (currentProject != null ? currentProject.BenchmarkKey : null); } }
+        internal int CurrentForgeBenchmarkRuleVersion { get { return forgeView != null ? forgeView.CurrentBenchmarkRuleVersion : (currentProject != null ? currentProject.BenchmarkRuleVersion : 0); } }
 
         internal void ToggleForgeRunMode() { if (forgeView != null) forgeView.ToggleRunModePublic(); }
         internal bool HandleDriveKey(Keys key) { return IsForgeRunMode && forgeView.HandleForgeShortcut(key); }

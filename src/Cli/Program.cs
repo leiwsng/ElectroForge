@@ -357,8 +357,8 @@ namespace ElectroForge.Cli
                     }
                     case "blocks-add-constraint":
                     {
-                        if (args.Length < 6 || args.Length > 12)
-                            throw new ArgumentException("用法：blocks-add-constraint <工程> <输出> <kind> <parentId> <childId> [ax] [ay] [az] [damping] [stiffness] [gearRatio]");
+                        if (args.Length < 6 || args.Length > 16)
+                            throw new ArgumentException("用法：blocks-add-constraint <工程> <输出> <kind> <parentId> <childId> [ax] [ay] [az] [damping] [stiffness] [gearRatio] [hasLimits] [lowerLimit] [upperLimit] [enabled]");
                         var bp = ProjectStore.Load(args[1]);
                         if (bp.Blocks == null) throw new InvalidDataException("工程未包含 3D 装配（blocks）。");
                         var ax = args.Length > 6 ? ParseNumber(args[6]) : 0.0;
@@ -367,10 +367,76 @@ namespace ElectroForge.Cli
                         var damp = args.Length > 9 ? ParseNumber(args[9]) : 0.015;
                         var stiff = args.Length > 10 ? ParseNumber(args[10]) : 0.0;
                         var gr = args.Length > 11 ? ParseNumber(args[11]) : 0.0;
+                        var hasLim = args.Length > 12 && ParseBoolArg(args[12]);
+                        var loLim = args.Length > 13 ? ParseNumber(args[13]) : 0.0;
+                        var hiLim = args.Length > 14 ? ParseNumber(args[14]) : 0.0;
+                        var enabled = args.Length <= 15 || ParseBoolArg(args[15]);
                         var cst = bp.Blocks.AddConstraint(args[3], args[4], args[5], ax, ay, az,
-                            damping: damp, stiffness: stiff, gearRatio: gr);
+                            hasLimits: hasLim, lowerLimit: loLim, upperLimit: hiLim,
+                            damping: damp, stiffness: stiff, gearRatio: gr, enabled: enabled);
                         ProjectStore.Save(args[2], bp);
                         Emit(cst);
+                        break;
+                    }
+                    case "blocks-update-constraint":
+                    {
+                        if (args.Length < 14 || args.Length > 15)
+                            throw new ArgumentException("用法：blocks-update-constraint <工程> <输出> <constraintId> <kind|-> <ax|-> <ay|-> <az|-> <hasLimits|-> <lowerLimit|-> <upperLimit|-> <damping|-> <stiffness|-> <enabled|-> [reverseAxis]");
+                        var bp = ProjectStore.Load(args[1]);
+                        if (bp.Blocks == null) throw new InvalidDataException("工程未包含 3D 装配（blocks）。");
+                        var cid = args[3];
+                        var kind = args[4] == "-" ? null : args[4];
+                        double? ax = args[5] == "-" ? (double?)null : ParseNumber(args[5]);
+                        double? ay = args[6] == "-" ? (double?)null : ParseNumber(args[6]);
+                        double? az = args[7] == "-" ? (double?)null : ParseNumber(args[7]);
+                        bool? hasLim = args[8] == "-" ? (bool?)null : ParseBoolArg(args[8]);
+                        double? loLim = args[9] == "-" ? (double?)null : ParseNumber(args[9]);
+                        double? hiLim = args[10] == "-" ? (double?)null : ParseNumber(args[10]);
+                        double? damp = args[11] == "-" ? (double?)null : ParseNumber(args[11]);
+                        double? stiff = args[12] == "-" ? (double?)null : ParseNumber(args[12]);
+                        bool? enabled = args[13] == "-" ? (bool?)null : ParseBoolArg(args[13]);
+                        var reverse = args.Length > 14 && args[14] != "-" && ParseBoolArg(args[14]);
+                        var updated = bp.Blocks.UpdateConstraint(cid, kind: kind, axisX: ax, axisY: ay, axisZ: az,
+                            hasLimits: hasLim, lowerLimit: loLim, upperLimit: hiLim,
+                            damping: damp, stiffness: stiff, enabled: enabled);
+                        if (reverse) updated = bp.Blocks.ReverseConstraintAxis(cid);
+                        ProjectStore.Save(args[2], bp);
+                        Emit(updated);
+                        break;
+                    }
+                    case "blocks-set-constraint-enabled":
+                    {
+                        Require(args, 5);
+                        var bp = ProjectStore.Load(args[1]);
+                        if (bp.Blocks == null) throw new InvalidDataException("工程未包含 3D 装配（blocks）。");
+                        var updated = bp.Blocks.SetConstraintEnabled(args[3], ParseBoolArg(args[4]));
+                        ProjectStore.Save(args[2], bp);
+                        Emit(updated);
+                        break;
+                    }
+                    case "blocks-remove-constraint":
+                    {
+                        Require(args, 4);
+                        var bp = ProjectStore.Load(args[1]);
+                        if (bp.Blocks == null) throw new InvalidDataException("工程未包含 3D 装配（blocks）。");
+                        if (!bp.Blocks.RemoveConstraint(args[3]))
+                            throw new InvalidDataException("未找到指定机械约束：" + args[3]);
+                        ProjectStore.Save(args[2], bp);
+                        Emit(new BlockConstraintRemoveOutput
+                        {
+                            RemovedConstraintId = args[3],
+                            RemainingConstraintCount = bp.Blocks.Constraints == null ? 0 : bp.Blocks.Constraints.Count
+                        });
+                        break;
+                    }
+                    case "blocks-presim-inspect":
+                    {
+                        if (args.Length < 2 || args.Length > 3)
+                            throw new ArgumentException("用法：blocks-presim-inspect <工程> [powerOn:true|false]");
+                        var bp = ProjectStore.Load(args[1]);
+                        if (bp.Blocks == null) throw new InvalidDataException("工程未包含 3D 装配（blocks）。");
+                        var powerOn = args.Length <= 2 || ParseBoolArg(args[2]);
+                        Emit(bp.Blocks.InspectPreSimulation(powerOn));
                         break;
                     }
                     case "blocks-auto-constraints":
@@ -397,7 +463,8 @@ namespace ElectroForge.Cli
                             Constraints = bp.Blocks.Constraints ?? new List<BlockConstraint>(),
                             CandidateMates = mates,
                             Wires = bp.Blocks.Wires ?? new List<BlockWire>(),
-                            PowerTopology = BlockPowerTopology.Analyze(bp.Blocks, true)
+                            PowerTopology = BlockPowerTopology.Analyze(bp.Blocks, true),
+                            PreSimulationInspection = bp.Blocks.InspectPreSimulation(true)
                         });
                         break;
                     }
@@ -410,6 +477,19 @@ namespace ElectroForge.Cli
                         BlockCircuitSync.SyncToProject(carProj.Blocks, carProj, out netCount);
                         ProjectStore.Save(args[1], carProj);
                         Emit(carProj.Blocks.Summarize());
+                        break;
+                    }
+                    case "blocks-create-benchmark":
+                    {
+                        Require(args, 3);
+                        var key = (args[1] ?? "").Trim().ToLowerInvariant();
+                        Project benchProj;
+                        if (key == EngineeringBenchmarks.ClimberKey) benchProj = EngineeringBenchmarks.CreateBenchClimber();
+                        else if (key == EngineeringBenchmarks.LiftKey) benchProj = EngineeringBenchmarks.CreateBenchLift();
+                        else if (key == EngineeringBenchmarks.ArmKey) benchProj = EngineeringBenchmarks.CreateBenchArm();
+                        else throw new ArgumentException("未知工程基准：" + args[1] + "（支持 bench-climber、bench-lift、bench-arm）。");
+                        ProjectStore.Save(args[2], benchProj);
+                        Emit(benchProj.Blocks.InspectPreSimulation(true));
                         break;
                     }
                     case "blocks-export-component":
@@ -440,6 +520,15 @@ namespace ElectroForge.Cli
                         Emit(new BlockComponentImportOutput { Summary = summary, ImportedIds = importedIds });
                         break;
                     }
+                    case "blocks-export-obj":
+                    {
+                        Require(args, 3);
+                        var srcProj = ProjectStore.Load(args[1]);
+                        if (srcProj.Blocks == null) throw new InvalidDataException("工程未包含 3D 装配（blocks）。");
+                        BlenderPlugin.ExportAssemblyObjToFile(srcProj.Blocks, args[2]);
+                        Console.WriteLine("{\"file\":" + Json.ToString(args[2]) + ",\"blocks\":" + srcProj.Blocks.Instances.Count + "}");
+                        break;
+                    }
                     case "blender-status":
                         Emit(BlenderPlugin.GetStatus());
                         break;
@@ -453,20 +542,24 @@ namespace ElectroForge.Cli
                     }
                     case "blender-render":
                     {
-                        Require(args, 3);
+                        if (args.Length < 3 || args.Length > 4)
+                            throw new ArgumentException("用法：blender-render <parts.json> <输出目录> [triView:true|false]");
                         var solids = Json.FromString<Solid[]>(File.ReadAllText(args[1]));
-                        var folder = BlenderPlugin.Render(solids, args[2], System.Threading.CancellationToken.None);
-                        Console.WriteLine("{\"directory\":" + Json.ToString(Path.GetFileName(folder)) + "}");
+                        var tri = args.Length > 3 && ParseBoolArg(args[3]);
+                        var folder = BlenderPlugin.Render(solids, args[2], System.Threading.CancellationToken.None, tri);
+                        Console.WriteLine("{\"directory\":" + Json.ToString(Path.GetFileName(folder)) + ",\"triView\":" + (tri ? "true" : "false") + "}");
                         break;
                     }
                     case "blender-model":
                     {
-                        Require(args, 5);
+                        if (args.Length < 5 || args.Length > 6)
+                            throw new ArgumentException("用法：blender-model <工程> <blockId> <parts.json> <输出目录> [triView:true|false]");
                         var sourceProject = ProjectStore.Load(args[1]);
                         var solids = Json.FromString<Solid[]>(File.ReadAllText(args[3]));
-                        var folder = BlenderPlugin.Model(sourceProject.Blocks, args[2], solids, args[4], System.Threading.CancellationToken.None);
+                        var tri = args.Length > 5 && ParseBoolArg(args[5]);
+                        var folder = BlenderPlugin.Model(sourceProject.Blocks, args[2], solids, args[4], System.Threading.CancellationToken.None, tri);
                         ProjectStore.Save(Path.Combine(folder, "model.efproj"), sourceProject);
-                        Console.WriteLine("{\"directory\":" + Json.ToString(Path.GetFileName(folder)) + "}");
+                        Console.WriteLine("{\"directory\":" + Json.ToString(Path.GetFileName(folder)) + ",\"triView\":" + (tri ? "true" : "false") + "}");
                         break;
                     }
                     case "photo-match":
@@ -725,6 +818,14 @@ namespace ElectroForge.Cli
             [DataMember(Name = "values", EmitDefaultValue = false)] public List<double> Values;
         }
 
+        private static bool ParseBoolArg(string text)
+        {
+            var s = (text ?? "").Trim().ToLowerInvariant();
+            if (s == "true" || s == "1" || s == "yes" || s == "on") return true;
+            if (s == "false" || s == "0" || s == "no" || s == "off") return false;
+            throw new ArgumentException("无效的布尔参数：" + text);
+        }
+
         [DataContract]
         private sealed class BlockInspectionOutput
         {
@@ -734,6 +835,14 @@ namespace ElectroForge.Cli
             [DataMember(Name = "candidateMates", Order = 4)] public List<MateCandidate> CandidateMates;
             [DataMember(Name = "wires", Order = 5)] public List<BlockWire> Wires;
             [DataMember(Name = "powerTopology", EmitDefaultValue = false, Order = 6)] public PowerTopologyReport PowerTopology;
+            [DataMember(Name = "preSimulationInspection", EmitDefaultValue = false, Order = 7)] public AssemblyInspectionReport PreSimulationInspection;
+        }
+
+        [DataContract]
+        private sealed class BlockConstraintRemoveOutput
+        {
+            [DataMember(Name = "removedConstraintId", Order = 1)] public string RemovedConstraintId;
+            [DataMember(Name = "remainingConstraintCount", Order = 2)] public int RemainingConstraintCount;
         }
 
         [DataContract]

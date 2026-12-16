@@ -309,17 +309,77 @@ tool("add_block_constraint", "Add an explicit mechanical constraint (fixed, revo
   damping: z.number().finite().min(0).default(0.015),
   stiffness: z.number().finite().min(0).default(0),
   gearRatio: z.number().finite().default(0),
-}, async ({ project, output, kind, parentBlockId, childBlockId, axisX, axisY, axisZ, damping, stiffness, gearRatio }) => {
+  hasLimits: z.boolean().default(false),
+  lowerLimit: z.number().finite().default(0),
+  upperLimit: z.number().finite().default(0),
+  enabled: z.boolean().default(true),
+}, async ({ project, output, kind, parentBlockId, childBlockId, axisX, axisY, axisZ, damping, stiffness, gearRatio, hasLimits, lowerLimit, upperLimit, enabled }) => {
   const input = await readPath(project, ".efproj")
   return writeProject(output, async target => ({
     file: relative(root, target),
     constraint: JSON.parse(await command([
       "blocks-add-constraint", input, target, kind, parentBlockId, childBlockId,
       String(axisX), String(axisY), String(axisZ), String(damping), String(stiffness), String(gearRatio),
+      String(hasLimits), String(lowerLimit), String(upperLimit), String(enabled),
     ])),
   }))
 })
-tool("inspect_block_assembly", "Inspect a Forge3D assembly including part instances, parameters, explicit constraints, auto-detected candidate mates, and 3D wires", {
+tool("update_block_constraint", "Update an existing mechanical joint/constraint (kind, local axis, reverseAxis, limits, damping, stiffness, enabled) in a new .efproj copy", {
+  project: projectArg,
+  output: projectArg,
+  constraintId: z.string().uuid(),
+  kind: z.enum(["fixed", "revolute", "prismatic", "gear", "spring_damper", "universal"]).optional(),
+  axisX: z.number().finite().optional(),
+  axisY: z.number().finite().optional(),
+  axisZ: z.number().finite().optional(),
+  hasLimits: z.boolean().optional(),
+  lowerLimit: z.number().finite().optional(),
+  upperLimit: z.number().finite().optional(),
+  damping: z.number().finite().min(0).optional(),
+  stiffness: z.number().finite().min(0).optional(),
+  enabled: z.boolean().optional(),
+  reverseAxis: z.boolean().default(false),
+}, async ({ project, output, constraintId, kind, axisX, axisY, axisZ, hasLimits, lowerLimit, upperLimit, damping, stiffness, enabled, reverseAxis }) => {
+  const input = await readPath(project, ".efproj")
+  const opt = v => (v === undefined ? "-" : String(v))
+  return writeProject(output, async target => ({
+    file: relative(root, target),
+    constraint: JSON.parse(await command([
+      "blocks-update-constraint", input, target, constraintId,
+      opt(kind), opt(axisX), opt(axisY), opt(axisZ),
+      opt(hasLimits), opt(lowerLimit), opt(upperLimit),
+      opt(damping), opt(stiffness), opt(enabled), String(Boolean(reverseAxis)),
+    ])),
+  }))
+})
+tool("set_block_constraint_enabled", "Enable or disable an existing mechanical constraint in a new .efproj copy", {
+  project: projectArg,
+  output: projectArg,
+  constraintId: z.string().uuid(),
+  enabled: z.boolean(),
+}, async ({ project, output, constraintId, enabled }) => {
+  const input = await readPath(project, ".efproj")
+  return writeProject(output, async target => ({
+    file: relative(root, target),
+    constraint: JSON.parse(await command(["blocks-set-constraint-enabled", input, target, constraintId, String(enabled)])),
+  }))
+})
+tool("remove_block_constraint", "Remove an existing mechanical constraint by ID in a new .efproj copy", {
+  project: projectArg,
+  output: projectArg,
+  constraintId: z.string().uuid(),
+}, async ({ project, output, constraintId }) => {
+  const input = await readPath(project, ".efproj")
+  return writeProject(output, async target => ({
+    file: relative(root, target),
+    ...JSON.parse(await command(["blocks-remove-constraint", input, target, constraintId])),
+  }))
+})
+tool("presim_inspect_assembly", "Run read-only pre-simulation assembly inspection classifying face-fixed welds, explicit joints, and independent rigid bodies, and locating floating parts, over-constraints, faulty actuators, and CoM stability warnings", {
+  project: projectArg,
+  powerOn: z.boolean().default(true),
+}, async ({ project, powerOn }) => JSON.parse(await command(["blocks-presim-inspect", await readPath(project, ".efproj"), String(powerOn)])))
+tool("inspect_block_assembly", "Inspect a Forge3D assembly including part instances, parameters, explicit constraints, auto-detected candidate mates, pre-simulation inspection, and 3D wires", {
   project: projectArg,
 }, async ({ project }) => JSON.parse(await command(["blocks-inspect", await readPath(project, ".efproj")])))
 tool("export_block_component", "Export selected 3D blocks and their internal wires/constraints into a normalized reusable .efproj component", {
@@ -349,6 +409,14 @@ tool("import_block_component", "Inspect and import a reusable 3D component .efpr
     return { file: relative(root, target), ...res }
   })
 })
+tool("export_assembly_obj", "Export the 3D assembly visual geometry (custom Blender VisualMesh when attached, standard SI geometry otherwise) to a Wavefront .obj file inside the workspace (works offline without Blender)", {
+  project: projectArg,
+  output: z.string().min(1).max(200),
+}, async ({ project, output }) => {
+  const input = await readPath(project, ".efproj")
+  const target = await writePath(output, ".obj")
+  return JSON.parse(await command(["blocks-export-obj", input, target]))
+})
 tool("blender_status", "Check local Blender availability and detection source (env/config/auto/none) without starting it", {},
   async () => {
     const s = JSON.parse(await command(["blender-status"]))
@@ -356,17 +424,18 @@ tool("blender_status", "Check local Blender availability and detection source (e
   })
 
 const xyz = z.array(z.number().finite()).length(3)
+const rgb = z.array(z.number().finite().min(0).max(1)).length(3)
 const solidSchema = z.array(z.object({
-  shape: z.enum(["box", "sphere", "cylinder"]), size: xyz, center: xyz, rotation: xyz.optional()
+  shape: z.enum(["box", "sphere", "cylinder"]), size: xyz, center: xyz, rotation: xyz.optional(), color: rgb.optional()
 }).strict()).min(1).max(16)
 
 server.registerTool("blender_render", {
-  description: "Run background Blender Cycles to build/modify declarative 3D solids, render preview.png, and export model.obj/model.blend/parts.json inside the project directory. Local XYZ meters, Euler radians.",
-  inputSchema: { parts: solidSchema }
-}, async ({ parts }) => {
+  description: "Run background Blender Cycles to build/modify declarative 3D solids (with optional RGB color hint and tri-view preview_triview.png), render preview.png, and export model.obj/model.blend/parts.json inside the project directory. Local XYZ meters, Euler radians.",
+  inputSchema: { parts: solidSchema, triView: z.boolean().default(false) }
+}, async ({ parts, triView }) => {
   try {
     const { directory } = await withRequest(parts, async request =>
-      JSON.parse(await command(["blender-render", request, root])))
+      JSON.parse(await command(["blender-render", request, root, String(Boolean(triView))])))
     const files = {}
     for (const name of ["model.obj", "model.blend", "parts.json", "preview.png"]) {
       const path = join(directory, name)

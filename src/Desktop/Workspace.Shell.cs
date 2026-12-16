@@ -69,22 +69,32 @@ namespace ElectroForge.Desktop
 
         private Control Explorer()
         {
+            var host = new UiSurfaceCard { Dock = DockStyle.Fill, Margin = new Padding(0, 0, 8, 0) };
             var panel = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6,
-                Margin = new Padding(0, 0, 8, 0), BackColor = Theme.Surface };
-            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
+                Margin = Padding.Empty, BackColor = Theme.Surface };
+            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
             panel.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 112));
+            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 114));
             panel.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 158));
+            panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 0));
             panel.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
             var head = new Panel { Dock = DockStyle.Fill, BackColor = Theme.SurfaceAlt, Margin = Padding.Empty };
             head.Paint += delegate(object sender, PaintEventArgs e)
             {
-                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                Theme.DrawIcon(e.Graphics, "chip", new RectangleF(12, 9, 18, 18), Theme.Accent);
-                Theme.Label(e.Graphics, "元件与工程", Theme.BodyBold, new Rectangle(38, 0, head.Width - 44, head.Height), Theme.Ink,
+                var g = e.Graphics;
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                using (var bg = new System.Drawing.Drawing2D.LinearGradientBrush(
+                    new Rectangle(0, 0, Math.Max(1, head.Width), Math.Max(2, head.Height)),
+                    Theme.Blend(Theme.SurfaceAlt, Color.White, Theme.IsLight ? 0.22f : 0.04f), Theme.SurfaceAlt,
+                    System.Drawing.Drawing2D.LinearGradientMode.Vertical))
+                    g.FillRectangle(bg, head.ClientRectangle);
+                var badge = new Rectangle(10, 7, 24, 24);
+                Theme.FillRounded(g, badge, 7, Theme.AccentSoft);
+                Theme.StrokeRounded(g, badge, 7, Theme.AccentBorder);
+                Theme.DrawIcon(g, "chip", new RectangleF(14, 11, 16, 16), Theme.Accent);
+                Theme.Label(g, "元件与工程", Theme.BodyBold, new Rectangle(42, 0, head.Width - 48, head.Height), Theme.Ink,
                     TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
-                using (var pen = new Pen(Theme.Border)) e.Graphics.DrawLine(pen, 0, head.Height - 1, head.Width, head.Height - 1);
+                using (var pen = new Pen(Theme.Border)) g.DrawLine(pen, 0, head.Height - 1, head.Width, head.Height - 1);
             };
             panel.Controls.Add(head, 0, 0);
             panel.Controls.Add(librarySearch, 0, 1);
@@ -147,7 +157,7 @@ namespace ElectroForge.Desktop
             var body = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Surface, Padding = new Padding(4, 4, 4, 0), Margin = Padding.Empty };
             body.Controls.Add(explorer);
             panel.Controls.Add(body, 0, 3);
-            libraryDetail = new LibraryDetail { Dock = DockStyle.Fill, Margin = Padding.Empty };
+            libraryDetail = new LibraryDetail { Dock = DockStyle.Fill, Margin = Padding.Empty, Visible = false };
             libraryDetail.PlaceRequested += PlaceFromDetail;
             libraryDetail.MapRequested += symbol => ShowLibraryBrowser(new[] { symbol });
             libraryDetail.FavoriteRequested += ToggleFavorite;
@@ -160,7 +170,8 @@ namespace ElectroForge.Desktop
                 using (var pen = new Pen(Theme.Border)) e.Graphics.DrawLine(pen, 0, 0, hint.Width, 0);
             };
             panel.Controls.Add(hint, 0, 5);
-            return panel;
+            host.Controls.Add(panel);
+            return host;
         }
 
         private void ActivateExplorerNode(TreeNode node)

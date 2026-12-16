@@ -151,7 +151,7 @@ namespace ElectroForge.Core
                 Number = 4,
                 Title = "测量分析",
                 Detail = inspectDetail,
-                Tooltip = "展开结果抽屉查看波形/电压表，或在画布 Ctrl+点击添加探针",
+                Tooltip = "打开独立结果窗口查看数值和波形，或在画布 Ctrl+点击添加探针",
                 Status = inspectStatus
             });
 
@@ -179,7 +179,7 @@ namespace ElectroForge.Core
             else if (dirty)
                 summary.NextActionHint = "仿真已完成 · 可点击「测量分析」看波形，或按 Ctrl+S 保存工程";
             else
-                summary.NextActionHint = "工程已求解并保存 · 可导出高清 PNG / 实验报告，或切换「积木 3D」做机电联调";
+                summary.NextActionHint = "工程已求解并保存 · 点击「保存交付」导出仿真 CSV、原理图或实验报告";
 
             return summary;
         }

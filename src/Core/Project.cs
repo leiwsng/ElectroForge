@@ -82,6 +82,8 @@ namespace ElectroForge.Core
         [DataMember(Name = "acSweep", EmitDefaultValue = false, Order = 15)] public AcSweep AcSweep { get; set; }
         [DataMember(Name = "mechanical", EmitDefaultValue = false, Order = 16)] public MechanicalWorld Mechanical { get; set; }
         [DataMember(Name = "blocks", EmitDefaultValue = false, Order = 17)] public BlockAssembly Blocks { get; set; }
+        [DataMember(Name = "benchmarkKey", EmitDefaultValue = false, Order = 31)] public string BenchmarkKey { get; set; }
+        [DataMember(Name = "benchmarkRuleVersion", EmitDefaultValue = false, Order = 32)] public int BenchmarkRuleVersion { get; set; }
 
         public static Project Create(string name)
         {

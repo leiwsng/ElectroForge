@@ -58,7 +58,6 @@ namespace ElectroForge.Desktop
         private readonly Dictionary<string, string[]> canvasReadings =
             new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
         private readonly TreeNode instrumentsNode = new TreeNode("虚拟仪器");
-        private string activeInstrumentId;
         private Simulation scopeResult, meterResult, acResult;
         private int resultSequence, scopeSequence, meterSequence, acSequence;
         private bool instrumentRunning;
@@ -73,24 +72,24 @@ namespace ElectroForge.Desktop
         {
             window.MinimumSize = new Size(560, 420);
             window.KeyPreview = true;
-            window.Activated += delegate { SetActiveInstrument(instrumentId); };
-            window.VisibleChanged += delegate
-            {
-                if (!window.Visible && activeInstrumentId == instrumentId) SetActiveInstrument(null);
-            };
+            var follow = new UiCheck { Text = "实时联动", Switch = true,
+                AutoSize = true, Margin = new Padding(4, 6, 18, 2), Checked = live.Checked };
+            EventHandler sync = delegate { follow.Checked = live.Checked; };
+            live.CheckedChanged += sync;
+            follow.CheckedChanged += delegate { live.Checked = follow.Checked; };
+            window.Disposed += delegate { live.CheckedChanged -= sync; };
+            var switcher = Button("切换仪器 ▾", (sender, args) => ShowInstrumentList((Control)sender, instrumentId, false));
+            var compare = Button("并排对比 ▾", (sender, args) => ShowInstrumentList((Control)sender, instrumentId, true));
+            var tools = ScopePanel.Row(follow, switcher, compare);
+            tools.Dock = DockStyle.Bottom;
+            tools.Padding = new Padding(12, 4, 8, 5);
+            window.Controls.Add(tools);
             window.KeyDown += async (sender, args) =>
             {
                 if (args.KeyCode != Keys.F5) return;
                 args.SuppressKeyPress = true;
                 await RunInstrument(instrumentId);
             };
-        }
-
-        private void SetActiveInstrument(string id)
-        {
-            if (activeInstrumentId == id) return;
-            activeInstrumentId = id;
-            RefreshInstrumentMarkers();
         }
 
         private SchematicInstrument FindInstrument(Project project, string id)
@@ -132,19 +131,61 @@ namespace ElectroForge.Desktop
             }
         }
 
+        private void ShowInstrumentList(Control anchor, string current, bool compare)
+        {
+            var snapshot = view.DisplayedProject;
+            if (snapshot == null || snapshot.Oscilloscopes == null) return;
+            var menu = Theme.Menu();
+            foreach (var item in snapshot.Oscilloscopes.Where(item => item.Id != current))
+            {
+                var other = item.Id;
+                menu.Items.Add(InstrumentTitle(snapshot, item) + "  ·  " + Wiring(snapshot, item), null,
+                    delegate { OpenInstrumentPanel(other, compare ? current : null); });
+            }
+            if (menu.Items.Count == 0) menu.Items.Add("请先在原理图放置另一台仪器").Enabled = false;
+            menu.Closed += delegate { menu.Dispose(); };
+            menu.Show(anchor, new Point(0, anchor.Height));
+        }
+
+        private static void TileInstruments(Form first, Form second)
+        {
+            var area = Screen.FromControl(first).WorkingArea;
+            var horizontal = area.Width >= first.MinimumSize.Width + second.MinimumSize.Width;
+            int width = horizontal ? area.Width / 2 : area.Width;
+            int height = horizontal ? area.Height : area.Height / 2;
+            var pair = new[] { first, second };
+            for (int i = 0; i < pair.Length; i++)
+            {
+                var form = pair[i];
+                form.WindowState = FormWindowState.Normal;
+                form.StartPosition = FormStartPosition.Manual;
+                int w = Math.Min(width, form.Width), h = Math.Min(height, form.Height);
+                int left = horizontal ? area.Left + width - (i == 0 ? w : 0) : area.Left + (width - w) / 2;
+                int top = horizontal ? area.Top + (height - h) / 2 : area.Top + height - (i == 0 ? h : 0);
+                form.Bounds = new Rectangle(left, top, w, h);
+            }
+        }
+
         /// <summary>Opens (or focuses) the independent panel of one placed instrument.</summary>
-        private void OpenInstrumentPanel(string id)
+        private void OpenInstrumentPanel(string id, string compareWith = null)
         {
             var project = view.DisplayedProject ?? Snapshot();
             var instrument = FindInstrument(project, id);
             if (instrument == null) { ShowMessage("仪器已从工程移除。", true); return; }
             var window = EnsureInstrumentWindow(project, instrument);
-            PlaceInstrumentWindow(window.Form);
-            window.Form.Show(this);
+            foreach (var other in instrumentWindows.Values)
+                if (other != window && other.Instrument.Id != compareWith && other.Form.Visible)
+                    other.Form.Hide();
+            InstrumentWindow first;
+            if (compareWith != null && instrumentWindows.TryGetValue(compareWith, out first))
+                TileInstruments(first.Form, window.Form);
+            else
+                PlaceInstrumentWindow(window.Form);
+            if (window.Form.WindowState == FormWindowState.Minimized) window.Form.WindowState = FormWindowState.Normal;
+            if (!window.Form.Visible) window.Form.Show(this);
             window.Form.Activate();
             tabs.SelectedIndex = 0;
             view.SelectItem(id);
-            SetActiveInstrument(id);
             RefreshInstruments(project);
         }
 
@@ -159,7 +200,15 @@ namespace ElectroForge.Desktop
                 case SchematicInstrument.Scope:
                     window.Scope = new ScopePanel(instrument, PersistInstrumentSettings,
                         () => RunInstrumentFromUi(instrument.Id), () => OpenSimulationSettings(1));
-                    window.Form = CreateToolWindow(title, 1040, 620, window.Scope);
+                    window.Scope.ReadoutChanged += delegate
+                    {
+                        string[] readings;
+                        if (!canvasReadings.TryGetValue(instrument.Id, out readings)) return;
+                        readings[0] = window.Scope.CanvasReadingA == "无信号" ? "—" : window.Scope.CanvasReadingA;
+                        readings[2] = window.Scope.CanvasReadingB == "无信号" ? "—" : window.Scope.CanvasReadingB;
+                        RefreshInstrumentMarkers();
+                    };
+                    window.Form = CreateToolWindow(title, 1040, 650, window.Scope);
                     break;
                 case SchematicInstrument.FunctionGenerator:
                     window.FuncGen = new FunctionGeneratorPanel(instrument, PersistElectricalInstrumentSettings,
@@ -218,13 +267,11 @@ namespace ElectroForge.Desktop
             canvasReadings.Remove(id);
             window.Form.Hide();
             window.Form.Dispose();
-            if (activeInstrumentId == id) activeInstrumentId = null;
         }
 
         private void CloseAllInstrumentPanels()
         {
             foreach (var id in instrumentWindows.Keys.ToArray()) CloseInstrumentPanel(id);
-            activeInstrumentId = null;
         }
 
         private void SyncInstrumentWindows(Project project)
@@ -237,8 +284,14 @@ namespace ElectroForge.Desktop
                 var instrument = FindInstrument(project, window.Instrument.Id);
                 if (instrument == null) continue;
                 window.Rebind(instrument);
-                window.Form.Text = InstrumentTitle(project, instrument) + " · " + project.Name;
+                window.Form.Text = InstrumentWindowTitle(project, instrument);
             }
+        }
+
+        private string InstrumentWindowTitle(Project snapshot, SchematicInstrument instrument)
+        {
+            return InstrumentTitle(snapshot, instrument) + " · " + snapshot.Name +
+                (running || instrumentRunning ? " · 求解中…" : simPaused ? " · 已暂停" : live.Checked ? " · 实时联动" : " · 手动测量");
         }
 
         private void PersistInstrumentSettings(SchematicInstrument instrument)
@@ -260,6 +313,7 @@ namespace ElectroForge.Desktop
             dirty = true;
             revision++;
             Text = "ElectroForge · " + name.Text.Trim() + " *";
+            results.ShowResult(null);
             InvalidateInstruments();
             if (view.DisplayedProject != null) view.Project = view.DisplayedProject;
             RefreshChrome();
@@ -288,7 +342,7 @@ namespace ElectroForge.Desktop
 
         private void ShowSimulation(Simulation result, Project snapshot)
         {
-            results.ShowResult(result);
+            results.ShowResult(result, snapshot);
             view.SetLiveSimulation(result, snapshot);
             RememberInstrumentResult(result, snapshot);
         }
@@ -309,25 +363,30 @@ namespace ElectroForge.Desktop
                 return;
             }
             SyncInstrumentWindows(snapshot);
-            foreach (var window in instrumentWindows.Values.ToArray())
+            canvasReadings.Clear();
+            foreach (var item in snapshot.Oscilloscopes ?? new List<SchematicInstrument>())
             {
-                var instrument = FindInstrument(snapshot, window.Instrument.Id);
-                if (instrument == null) { CloseInstrumentPanel(window.Instrument.Id); continue; }
-                if (window.Scope != null) RefreshScopePanel(window, snapshot);
-                else if (window.FuncGen != null) RefreshFuncGenPanel(window, snapshot);
-                else if (window.Multimeter != null) RefreshMultimeterPanel(window, snapshot);
-                else if (window.Bode != null) RefreshBodePanel(window, snapshot);
-                else if (window.Wattmeter != null) RefreshWattmeterPanel(window, snapshot);
-                else if (window.Logic != null) RefreshLogicPanel(window, snapshot);
-                else RefreshMeterPanel(window, snapshot);
+                InstrumentWindow window;
+                instrumentWindows.TryGetValue(item.Id, out window);
+                switch (item.EffectiveKind)
+                {
+                    case SchematicInstrument.Scope: RefreshScopePanel(window, snapshot, item); break;
+                    case SchematicInstrument.Multimeter: RefreshMultimeterPanel(window, snapshot, item); break;
+                    case SchematicInstrument.Wattmeter: RefreshWattmeterPanel(window, snapshot, item); break;
+                    case SchematicInstrument.Ammeter:
+                    case SchematicInstrument.Voltmeter: RefreshMeterPanel(window, snapshot, item); break;
+                    case SchematicInstrument.BodePlotter: if (window != null) RefreshBodePanel(window, snapshot); break;
+                    case SchematicInstrument.LogicAnalyzer: if (window != null) RefreshLogicPanel(window, snapshot); break;
+                    case SchematicInstrument.FunctionGenerator: if (window != null) RefreshFuncGenPanel(window, snapshot); break;
+                }
             }
             RefreshInstrumentTree(snapshot);
             RefreshInstrumentMarkers();
         }
 
-        private void RefreshScopePanel(InstrumentWindow window, Project snapshot)
+        private void RefreshScopePanel(InstrumentWindow window, Project snapshot, SchematicInstrument instrument)
         {
-            var id = window.Instrument.Id;
+            var id = instrument.Id;
             string positive, reference, message;
             Signal a = null, b = null;
             string targetA, targetB;
@@ -344,11 +403,12 @@ namespace ElectroForge.Desktop
             }
             else targetB = "B 未接线 · 接 B+（默认对地）或同时接 B− 差分";
             var readings = new string[4];
-            readings[0] = a == null ? "—" : ReadingNow(scopeResult, a, window.Instrument);
+            readings[0] = a == null ? "—" : ReadingNow(scopeResult, a, instrument.CursorSeconds);
             readings[1] = "—";
-            readings[2] = b == null ? "—" : ReadingNow(scopeResult, b, window.Instrument);
+            readings[2] = b == null ? "—" : ReadingNow(scopeResult, b, instrument.Cursor2Seconds);
             readings[3] = "—";
             canvasReadings[id] = readings;
+            if (window == null) return;
             if (scopeResult == null)
             {
                 window.Scope.ShowIdle("尚未运行瞬态 · 按 F5 或点击运行瞬态", targetA, targetB);
@@ -356,7 +416,7 @@ namespace ElectroForge.Desktop
             }
             message = "运行 #" + scopeSequence + " · " + InstrumentSource(scopeResult) +
                 " · 波形为各自通道的差分电压";
-            window.Scope.ShowResult(scopeResult, a, b, targetA, targetB, message);
+            window.Scope.ShowResult(scopeResult, a, b, targetA, targetB, message, snapshot);
         }
 
         private void RefreshFuncGenPanel(InstrumentWindow window, Project snapshot)
@@ -373,9 +433,8 @@ namespace ElectroForge.Desktop
             window.FuncGen.ShowStatus(connection, status);
         }
 
-        private void RefreshMultimeterPanel(InstrumentWindow window, Project snapshot)
+        private void RefreshMultimeterPanel(InstrumentWindow window, Project snapshot, SchematicInstrument instrument)
         {
-            var instrument = window.Instrument;
             var mode = instrument.EffectiveMeterMode;
             var ac = mode == SchematicInstrument.ModeAcV || mode == SchematicInstrument.ModeAcI;
             var result = ac ? scopeResult : meterResult;
@@ -385,11 +444,11 @@ namespace ElectroForge.Desktop
             var ok = InstrumentModels.TryReadMultimeter(snapshot, result, instrument, out reading, out unit, out target, out note, out stats);
             var formatted = !ok ? "—" : double.IsPositiveInfinity(reading) ? "OL" :
                 unit == "Ω" ? InstrumentFormat.Compact(reading, "Ω") : InstrumentFormat.Reading(reading, unit);
-            canvasReadings[instrument.Id] = new[] { formatted, "—" };
+            canvasReadings[instrument.Id] = new[] { formatted + (ok && ac ? " RMS" : ""), "—" };
             var status = result == null
                 ? (ac ? "尚未运行瞬态 · 点击「测量」或按 F5 采集交流有效值" : "尚未运行工作点 · 点击「测量」或按 F5 读取直流值")
                 : "运行 #" + (ac ? scopeSequence : meterSequence) + " · " + InstrumentSource(result);
-            window.Multimeter.ShowResult(ok, reading, unit, target, status, note, stats);
+            if (window != null) window.Multimeter.ShowResult(ok, reading, unit, target, status, note, stats);
         }
 
         private void RefreshBodePanel(InstrumentWindow window, Project snapshot)
@@ -401,12 +460,11 @@ namespace ElectroForge.Desktop
             var status = acResult == null
                 ? "尚未运行交流扫频 · 点击「运行交流扫频」或按 F5"
                 : "运行 #" + acSequence + " · " + InstrumentSource(acResult) + (ok ? "" : " · 请检查 IN+/OUT+ 接线");
-            window.Bode.ShowResult(acResult, reading, target + (note == null ? "" : " · " + note), status);
+            window.Bode.ShowResult(acResult, reading, target + (note == null ? "" : " · " + note), status, snapshot);
         }
 
-        private void RefreshWattmeterPanel(InstrumentWindow window, Project snapshot)
+        private void RefreshWattmeterPanel(InstrumentWindow window, Project snapshot, SchematicInstrument instrument)
         {
-            var instrument = window.Instrument;
             var result = instrument.AcMode ? scopeResult : meterResult;
             WattmeterReading reading;
             string target, note;
@@ -416,7 +474,7 @@ namespace ElectroForge.Desktop
             var status = result == null
                 ? (instrument.AcMode ? "尚未运行瞬态 · 点击「测量功率」采集交流功率" : "尚未运行工作点 · 点击「测量功率」读取直流功率")
                 : "运行 #" + (instrument.AcMode ? scopeSequence : meterSequence) + " · " + InstrumentSource(result);
-            window.Wattmeter.ShowResult(reading, target, status, note);
+            if (window != null) window.Wattmeter.ShowResult(reading, target, status, note);
         }
 
         private void RefreshLogicPanel(InstrumentWindow window, Project snapshot)
@@ -431,10 +489,10 @@ namespace ElectroForge.Desktop
             window.Logic.ShowResult(capture, target, status);
         }
 
-        private string ReadingNow(Simulation result, Signal signal, SchematicInstrument instrument)
+        private string ReadingNow(Simulation result, Signal signal, double? cursor)
         {
             if (result == null || signal == null) return "—";
-            var seconds = instrument.CursorSeconds ?? 0;
+            var seconds = cursor ?? 0;
             try
             {
                 if (result.Analysis == "tran" && (seconds < result.Time[0] || seconds > result.Time[result.Time.Count - 1]))
@@ -444,52 +502,58 @@ namespace ElectroForge.Desktop
             catch (InvalidDataException) { return "—"; }
         }
 
-        private void RefreshMeterPanel(InstrumentWindow window, Project snapshot)
+        private void RefreshMeterPanel(InstrumentWindow window, Project snapshot, SchematicInstrument instrument)
         {
-            var instrument = window.Instrument;
             var ac = instrument.AcMode;
             var result = ac ? scopeResult : meterResult;
             Signal signal;
             string target, note;
             var wired = InstrumentModels.TryRead(snapshot, result, instrument, out signal, out target, out note);
-            var readings = new string[2];
-            readings[0] = signal == null ? "—" : InstrumentFormat.Reading(SimulationProbes.ReadValue(result, signal), signal.Unit);
-            readings[1] = "—";
-            canvasReadings[instrument.Id] = readings;
+            var stats = signal != null && ac ? SignalMetrics.AnalyzeLastPeriods(result.Time, signal) : null;
+            var reading = signal == null ? "—" : ac ? InstrumentFormat.Compact(stats.Rms, signal.Unit) + " RMS" :
+                InstrumentFormat.Reading(SimulationProbes.ReadValue(result, signal), signal.Unit);
+            canvasReadings[instrument.Id] = new[] { reading, "—" };
+            if (window == null) return;
             var status = result == null
                 ? (ac ? "尚未运行瞬态 · 按 F5 采集交流有效值" : "尚未运行工作点 · 按 F5 读取直流值")
                 : "运行 #" + (ac ? scopeSequence : meterSequence) + " · " + InstrumentSource(result) +
                   (wired ? "" : " · 接线不完整");
-            WaveformStatistics stats = null;
-            if (signal != null && ac && result.Analysis == "tran")
-                stats = SignalMetrics.AnalyzeLastPeriods(result.Time, signal);
             window.Meter.ShowResult(result, signal, target, status, note, stats);
         }
 
         private void RefreshInstrumentMarkers()
         {
-            var markers = new List<Tuple<InstrumentTerminal, string>>();
-            var project = view.DisplayedProject;
-            if (project != null && activeInstrumentId != null)
+            view.SetInstrumentReadings(canvasReadings);
+        }
+
+        // A single solve serves every instrument requiring the same analysis.
+        private async Task<string> RefreshLiveModes(Project snapshot, ISolver solver, string primary,
+            int expectedRevision, CancellationToken token)
+        {
+            if (snapshot.Oscilloscopes == null) return "";
+            var errors = new List<string>();
+            foreach (var mode in snapshot.Oscilloscopes.Select(InstrumentAnalysisMode).Distinct())
             {
-                var instrument = FindInstrument(project, activeInstrumentId);
-                InstrumentWindow window;
-                var visible = instrumentWindows.TryGetValue(activeInstrumentId, out window) && window.Form.Visible;
-                if (instrument != null && visible)
+                if (mode == primary) continue;
+                if (token.IsCancellationRequested || !live.Checked || simPaused || revision != expectedRevision) break;
+                try
                 {
-                    string[] readings;
-                    if (!canvasReadings.TryGetValue(activeInstrumentId, out readings)) readings = new string[0];
-                    var ports = SchematicInstrument.Ports(instrument.EffectiveKind);
-                    for (var pin = 0; pin < ports.Length; pin++)
-                    {
-                        var reading = pin < readings.Length ? readings[pin] : "—";
-                        if (string.IsNullOrEmpty(reading) || reading == "—") continue;
-                        var text = ports[pin] + " · " + reading;
-                        markers.Add(Tuple.Create(new InstrumentTerminal(instrument.Id, pin), text));
-                    }
+                    var extra = await Task.Run(() => ExecuteSolver(solver, snapshot, mode, token));
+                    if (token.IsCancellationRequested || !live.Checked || simPaused || revision != expectedRevision) break;
+                    RememberInstrumentResult(extra, snapshot);
+                }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception error)
+                {
+                    if (revision != expectedRevision) break;
+                    if (mode == "tran") scopeResult = null;
+                    else if (mode == "ac") acResult = null;
+                    else meterResult = null;
+                    errors.Add(mode + " · " + error.Message);
+                    RefreshInstruments(snapshot);
                 }
             }
-            view.SetInstrumentMarkers(markers.ToArray());
+            return string.Join(" / ", errors);
         }
 
         private async void RunInstrumentFromUi(string id) { await RunInstrument(id); }
@@ -557,21 +621,23 @@ namespace ElectroForge.Desktop
             try
             {
                 var firstBuild = instrumentsNode.Nodes.Count == 0;
-                var expanded = instrumentsNode.Nodes.Cast<TreeNode>().Where(node => node.IsExpanded).Select(node => node.Text).ToArray();
+                var open = firstBuild || instrumentsNode.IsExpanded;
+                var expanded = instrumentsNode.Nodes.Cast<TreeNode>().Where(node => node.IsExpanded)
+                    .Select(node => node.Name).ToArray();
                 instrumentsNode.Nodes.Clear();
-                var place = new TreeNode("放置到原理图");
-                AddInstrumentPlaceNode(place, SchematicInstrument.Scope, SchematicEditor.ScopeItem, "放置示波器");
-                AddInstrumentPlaceNode(place, SchematicInstrument.FunctionGenerator, SchematicEditor.FunctionGeneratorItem, "放置函数信号发生器");
-                AddInstrumentPlaceNode(place, SchematicInstrument.Multimeter, SchematicEditor.MultimeterItem, "放置数字万用表");
-                AddInstrumentPlaceNode(place, SchematicInstrument.Voltmeter, SchematicEditor.VoltmeterItem, "放置电压表");
-                AddInstrumentPlaceNode(place, SchematicInstrument.Ammeter, SchematicEditor.AmmeterItem, "放置电流表");
-                AddInstrumentPlaceNode(place, SchematicInstrument.BodePlotter, SchematicEditor.BodePlotterItem, "放置波特图仪");
-                AddInstrumentPlaceNode(place, SchematicInstrument.Wattmeter, SchematicEditor.WattmeterItem, "放置功率表");
-                AddInstrumentPlaceNode(place, SchematicInstrument.LogicAnalyzer, SchematicEditor.LogicAnalyzerItem, "放置逻辑分析仪");
-                instrumentsNode.Nodes.Add(place);
-                var placed = new TreeNode("已放置仪器 (0)");
                 var instruments = project == null ? new List<SchematicInstrument>() : project.Oscilloscopes ?? new List<SchematicInstrument>();
-                placed.Text = "已放置仪器 (" + instruments.Count + ")";
+                var placed = instrumentsNode.Nodes.Add("placed", "已放置 (" + instruments.Count + ")");
+                var meters = instrumentsNode.Nodes.Add("meters", "表计与功率");
+                var charts = instrumentsNode.Nodes.Add("charts", "波形与时序");
+                var sources = instrumentsNode.Nodes.Add("sources", "信号源");
+                AddInstrumentPlaceNode(meters, SchematicInstrument.Multimeter, SchematicEditor.MultimeterItem, "数字万用表");
+                AddInstrumentPlaceNode(meters, SchematicInstrument.Voltmeter, SchematicEditor.VoltmeterItem, "电压表");
+                AddInstrumentPlaceNode(meters, SchematicInstrument.Ammeter, SchematicEditor.AmmeterItem, "电流表");
+                AddInstrumentPlaceNode(meters, SchematicInstrument.Wattmeter, SchematicEditor.WattmeterItem, "功率表");
+                AddInstrumentPlaceNode(charts, SchematicInstrument.Scope, SchematicEditor.ScopeItem, "示波器");
+                AddInstrumentPlaceNode(charts, SchematicInstrument.BodePlotter, SchematicEditor.BodePlotterItem, "波特图仪");
+                AddInstrumentPlaceNode(charts, SchematicInstrument.LogicAnalyzer, SchematicEditor.LogicAnalyzerItem, "逻辑分析仪");
+                AddInstrumentPlaceNode(sources, SchematicInstrument.FunctionGenerator, SchematicEditor.FunctionGeneratorItem, "函数信号发生器");
                 var numbers = new Dictionary<string, int>(StringComparer.Ordinal);
                 foreach (var instrument in instruments)
                 {
@@ -582,11 +648,11 @@ namespace ElectroForge.Desktop
                     node.Tag = instrument;
                     node.ToolTipText = "双击定位并在独立面板中打开";
                 }
-                if (instruments.Count == 0) placed.Nodes.Add("尚未放置 · 从上方选择仪器").Tag = null;
-                instrumentsNode.Nodes.Add(placed);
-                if (firstBuild || expanded.Contains("放置到原理图")) place.Expand();
-                placed.Expand();
-                instrumentsNode.Expand();
+                if (instruments.Count == 0) placed.Nodes.Add("尚未放置");
+                foreach (TreeNode group in instrumentsNode.Nodes)
+                    if (expanded.Contains(group.Name) || (firstBuild && group == placed)) group.Expand();
+                if (open) instrumentsNode.Expand();
+                else instrumentsNode.Collapse(true);
             }
             finally { explorer.EndUpdate(); }
         }
@@ -642,7 +708,7 @@ namespace ElectroForge.Desktop
             OpenInstrumentPanel(id);
             view.SelectItem(id);
             view.FitAll();
-            ShowMessage("已定位 " + id.Substring(0, Math.Min(8, id.Length)) + "… · 面板已打开");
+            ShowMessage("已定位仪器 · 选择「并排对比」可同时观察两台仪器");
         }
     }
 }

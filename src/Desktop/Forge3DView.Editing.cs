@@ -82,6 +82,7 @@ namespace ElectroForge.Desktop
                 }
             }
             DrawSelection();
+            UpdateJointPairHint();
             statusLabel.Text = selectedBlocks.Count == 0 ? "点击积木选择，Ctrl+单击可多选" :
                 "已选 " + selectedBlocks.Count + " 块 · Ctrl+单击增减 · G 移动 · Ctrl+D 复制 · Delete 删除";
         }

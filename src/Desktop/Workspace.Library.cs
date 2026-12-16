@@ -111,7 +111,14 @@ namespace ElectroForge.Desktop
         private void UpdateLibraryDetail()
         {
             if (libraryDetail == null) return;
-            var symbol = explorer.SelectedNode == null ? null : explorer.SelectedNode.Tag as KiCadLibrarySymbol;
+            var selected = explorer.SelectedNode == null ? null : explorer.SelectedNode.Tag;
+            var symbol = selected as KiCadLibrarySymbol;
+            var type = selected as string;
+            var show = symbol != null || SchematicEditor.IsInstrumentItem(type) ||
+                (type != null && (Array.IndexOf(Circuit.Kinds, type) >= 0 || type == SchematicEditor.GroundItem));
+            var panel = (TableLayoutPanel)libraryDetail.Parent;
+            panel.RowStyles[4].Height = show ? 158 : 0;
+            libraryDetail.Visible = show;
             if (symbol != null)
             {
                 libraryDetail.Show(symbol, libraryState.IsFavorite(symbol.Id));

@@ -184,7 +184,14 @@ namespace ElectroForge.Core
             if (targetProject.Junctions != null) targetProject.Junctions.Clear();
 
             var blockToDesignator = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            int srcRow = 0, swRow = 0, loadRow = 0;
+            const double topRailY = 112.0;
+            const double branchCenterY = 160.0;
+            const double rowStepY = 192.0;
+            const double loadStartX = 624.0;
+            const double loadColStepX = 176.0;
+            const int loadsPerRow = 6;
+            int srcRow = 0, swRow = 0, benchIdx = 0;
+            var loadParts = new List<Part>();
 
             foreach (var b in assembly.Instances)
             {
@@ -202,9 +209,9 @@ namespace ElectroForge.Core
                     var posNet = netFor(b.Id, "+");
                     var negNet = netFor(b.Id, "-");
                     var v = targetProject.Add(Circuit.Battery, emfNet, negNet, volts);
-                    v.X = 112; v.Y = 120 + srcRow * 144; v.Rotation = 1;
+                    v.X = 112; v.Y = branchCenterY + srcRow * rowStepY; v.Rotation = 1;
                     var r = targetProject.Add(Circuit.Resistor, emfNet, posNet, rInt);
-                    r.X = 240; r.Y = 88 + srcRow * 144;
+                    r.X = 272; r.Y = topRailY + srcRow * rowStepY;
                     b.Designator = v.Designator;
                     blockToDesignator[b.Id] = r.Designator;
                     srcRow++;
@@ -213,7 +220,7 @@ namespace ElectroForge.Core
                 {
                     var closed = MechanicalPhysicsCalculator.GetParam(b, "closed", 1.0) > 0.5 ? 1 : 0;
                     var sw = targetProject.Add(Circuit.ManualSwitch, netFor(b.Id, "IN"), netFor(b.Id, "OUT"), closed);
-                    sw.X = 384; sw.Y = 88 + swRow * 112;
+                    sw.X = 448; sw.Y = topRailY + swRow * rowStepY;
                     b.Designator = sw.Designator;
                     blockToDesignator[b.Id] = sw.Designator;
                     swRow++;
@@ -224,16 +231,16 @@ namespace ElectroForge.Core
                          b.Type.Equals("linear_actuator", StringComparison.OrdinalIgnoreCase))
                 {
                     var m = targetProject.Add(Circuit.DcMotor, netFor(b.Id, "M+"), netFor(b.Id, "M-"), MotorModel.DefaultDamping);
-                    m.X = 560; m.Y = 120 + loadRow * 128; m.Rotation = 1;
+                    m.Rotation = 1;
+                    loadParts.Add(m);
                     b.Designator = m.Designator;
                     blockToDesignator[b.Id] = m.Designator;
-                    loadRow++;
                 }
                 else if (b.Type.Equals("bench_source", StringComparison.OrdinalIgnoreCase))
                 {
                     var volts = Math.Max(0.0, MechanicalPhysicsCalculator.GetParam(b, "voltageV", 5.0));
                     var v = targetProject.Add(Circuit.Voltage, netFor(b.Id, "+"), netFor(b.Id, "-"), volts);
-                    v.X = 112; v.Y = 120 + srcRow * 144; v.Rotation = 1;
+                    v.X = 112; v.Y = branchCenterY + srcRow * rowStepY; v.Rotation = 1;
                     b.Designator = v.Designator;
                     blockToDesignator[b.Id] = v.Designator;
                     srcRow++;
@@ -242,45 +249,88 @@ namespace ElectroForge.Core
                 {
                     var ohms = Math.Max(0.01, MechanicalPhysicsCalculator.GetParam(b, "resistanceOhm", 1000.0));
                     var r = targetProject.Add(Circuit.Resistor, netFor(b.Id, "1"), netFor(b.Id, "2"), ohms);
-                    r.X = 320 + (loadRow % 3) * 144; r.Y = 88 + (loadRow / 3) * 128;
+                    r.X = 272 + (benchIdx % 3) * 160; r.Y = topRailY + (benchIdx / 3) * 160;
                     b.Designator = r.Designator;
                     blockToDesignator[b.Id] = r.Designator;
-                    loadRow++;
+                    benchIdx++;
                 }
                 else if (b.Type.Equals("bench_capacitor", StringComparison.OrdinalIgnoreCase))
                 {
                     var farads = Math.Max(1e-12, MechanicalPhysicsCalculator.GetParam(b, "capacitanceF", 1e-6));
                     var c = targetProject.Add(Circuit.Capacitor, netFor(b.Id, "+"), netFor(b.Id, "-"), farads);
-                    c.X = 320 + (loadRow % 3) * 144; c.Y = 120 + (loadRow / 3) * 128; c.Rotation = 1;
+                    c.X = 272 + (benchIdx % 3) * 160; c.Y = branchCenterY + (benchIdx / 3) * 160; c.Rotation = 1;
                     b.Designator = c.Designator;
                     blockToDesignator[b.Id] = c.Designator;
-                    loadRow++;
+                    benchIdx++;
                 }
                 else if (b.Type.Equals("bench_inductor", StringComparison.OrdinalIgnoreCase))
                 {
                     var henries = Math.Max(1e-9, MechanicalPhysicsCalculator.GetParam(b, "inductanceH", 1e-3));
                     var l = targetProject.Add(Circuit.Inductor, netFor(b.Id, "1"), netFor(b.Id, "2"), henries);
-                    l.X = 320 + (loadRow % 3) * 144; l.Y = 88 + (loadRow / 3) * 128;
+                    l.X = 272 + (benchIdx % 3) * 160; l.Y = topRailY + (benchIdx / 3) * 160;
                     b.Designator = l.Designator;
                     blockToDesignator[b.Id] = l.Designator;
-                    loadRow++;
+                    benchIdx++;
                 }
                 else if (b.Type.Equals("bench_diode", StringComparison.OrdinalIgnoreCase))
                 {
                     var dio = targetProject.Add(Circuit.SwitchingDiode, netFor(b.Id, "A"), netFor(b.Id, "K"), 0.7);
-                    dio.X = 320 + (loadRow % 3) * 144; dio.Y = 88 + (loadRow / 3) * 128;
+                    dio.X = 272 + (benchIdx % 3) * 160; dio.Y = topRailY + (benchIdx / 3) * 160;
                     b.Designator = dio.Designator;
                     blockToDesignator[b.Id] = dio.Designator;
-                    loadRow++;
+                    benchIdx++;
                 }
                 else if (d.Terminals.Contains("VCC") && d.Terminals.Contains("GND"))
                 {
                     var loadOhms = b.Type.Equals("hinge_servo", StringComparison.OrdinalIgnoreCase) ? 20.0 : 500.0;
                     var r = targetProject.Add(Circuit.Resistor, netFor(b.Id, "VCC"), netFor(b.Id, "GND"), loadOhms);
-                    r.X = 704; r.Y = 120 + loadRow * 112; r.Rotation = 1;
+                    r.Rotation = 1;
+                    loadParts.Add(r);
                     b.Designator = r.Designator;
                     blockToDesignator[b.Id] = r.Designator;
-                    loadRow++;
+                }
+            }
+
+            // Place parallel vertical loads side-by-side, keeping same-net groups contiguous on one row
+            if (loadParts.Count > 0)
+            {
+                var groups = new List<List<Part>>();
+                var groupByKey = new Dictionary<string, List<Part>>(StringComparer.OrdinalIgnoreCase);
+                foreach (var lp in loadParts)
+                {
+                    var key = (lp.Positive ?? "") + "|" + (lp.Negative ?? "");
+                    List<Part> grp;
+                    if (!groupByKey.TryGetValue(key, out grp))
+                    {
+                        grp = new List<Part>();
+                        groupByKey[key] = grp;
+                        groups.Add(grp);
+                    }
+                    grp.Add(lp);
+                }
+                // Ground-referenced groups first so the main power/ground rails run cleanly from left to right
+                var orderedGroups = groups
+                    .OrderByDescending(g => string.Equals(g[0].Negative, "0", StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                int row = 0, col = 0;
+                foreach (var grp in orderedGroups)
+                {
+                    if (col > 0 && grp.Count <= loadsPerRow && col + grp.Count > loadsPerRow)
+                    {
+                        row++;
+                        col = 0;
+                    }
+                    foreach (var lp in grp)
+                    {
+                        if (col >= loadsPerRow)
+                        {
+                            row++;
+                            col = 0;
+                        }
+                        lp.X = loadStartX + col * loadColStepX;
+                        lp.Y = branchCenterY + row * rowStepY;
+                        col++;
+                    }
                 }
             }
 
@@ -289,6 +339,26 @@ namespace ElectroForge.Core
             {
                 if (targetProject.Wires == null) targetProject.Wires = new List<SchematicWire>();
                 if (targetProject.Grounds == null) targetProject.Grounds = new List<GroundSymbol>();
+
+                var partById = targetProject.Parts.ToDictionary(p => p.Id, StringComparer.OrdinalIgnoreCase);
+                var gndById = new Dictionary<string, GroundSymbol>(StringComparer.OrdinalIgnoreCase);
+                Func<SchematicTerminal, Tuple<double, double>> pinPos = term =>
+                {
+                    GroundSymbol gs;
+                    if (gndById.TryGetValue(term.Id, out gs)) return Tuple.Create(gs.X, gs.Y);
+                    Part p;
+                    if (!partById.TryGetValue(term.Id, out p)) return Tuple.Create(0.0, 0.0);
+                    var cx = p.X ?? 0.0;
+                    var cy = p.Y ?? 0.0;
+                    var side = term.Pin == 0 ? -1.0 : 1.0;
+                    switch (p.Rotation % 4)
+                    {
+                        case 1: return Tuple.Create(cx, cy + side * 48.0);
+                        case 2: return Tuple.Create(cx - side * 48.0, cy);
+                        case 3: return Tuple.Create(cx, cy - side * 48.0);
+                        default: return Tuple.Create(cx + side * 48.0, cy);
+                    }
+                };
 
                 var netPins = new Dictionary<string, List<SchematicTerminal>>(StringComparer.OrdinalIgnoreCase);
                 foreach (var p in targetProject.Parts)
@@ -312,21 +382,64 @@ namespace ElectroForge.Core
                 List<SchematicTerminal> gndPins;
                 if (netPins.TryGetValue("0", out gndPins) && gndPins.Count > 0)
                 {
-                    var gnd = new GroundSymbol { Id = Guid.NewGuid().ToString("D"), X = 112, Y = 264 + Math.Max(0, loadRow - 1) * 64 };
+                    gndPins.Sort((a, b) =>
+                    {
+                        var pa = pinPos(a);
+                        var pb = pinPos(b);
+                        var cy = pa.Item2.CompareTo(pb.Item2);
+                        return cy != 0 ? cy : pa.Item1.CompareTo(pb.Item1);
+                    });
+                    var anchor = pinPos(gndPins[0]);
+                    var gnd = new GroundSymbol { Id = Guid.NewGuid().ToString("D"), X = anchor.Item1, Y = anchor.Item2 + 32.0 };
                     targetProject.Grounds.Add(gnd);
+                    gndById[gnd.Id] = gnd;
                     gndPins.Insert(0, new SchematicTerminal(gnd.Id, 0));
                 }
 
                 foreach (var kv in netPins)
                 {
                     var pins = kv.Value;
-                    for (var i = 1; i < pins.Count; i++)
+                    if (pins.Count < 2) continue;
+                    // Sort deterministically so Prim MST breaks ties cleanly left-to-right along rails
+                    if (!string.Equals(kv.Key, "0", StringComparison.OrdinalIgnoreCase))
                     {
+                        pins.Sort((a, b) =>
+                        {
+                            var pa = pinPos(a);
+                            var pb = pinPos(b);
+                            var cy = pa.Item2.CompareTo(pb.Item2);
+                            return cy != 0 ? cy : pa.Item1.CompareTo(pb.Item1);
+                        });
+                    }
+                    var pts = pins.Select(pinPos).ToArray();
+                    var used = new bool[pins.Count];
+                    used[0] = true;
+                    for (var step = 1; step < pins.Count; step++)
+                    {
+                        int bestFrom = -1, bestTo = -1;
+                        var bestDist = double.MaxValue;
+                        for (var i = 0; i < pins.Count; i++)
+                        {
+                            if (!used[i]) continue;
+                            for (var j = 0; j < pins.Count; j++)
+                            {
+                                if (used[j]) continue;
+                                var dist = Math.Abs(pts[i].Item1 - pts[j].Item1) + Math.Abs(pts[i].Item2 - pts[j].Item2);
+                                if (dist < bestDist - 1e-6)
+                                {
+                                    bestDist = dist;
+                                    bestFrom = i;
+                                    bestTo = j;
+                                }
+                            }
+                        }
+                        if (bestTo < 0) break;
+                        used[bestTo] = true;
                         targetProject.Wires.Add(new SchematicWire
                         {
                             Id = Guid.NewGuid().ToString("D"),
-                            From = pins[i - 1],
-                            To = pins[i]
+                            From = pins[bestFrom],
+                            To = pins[bestTo]
                         });
                     }
                 }

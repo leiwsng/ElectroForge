@@ -18,7 +18,7 @@ namespace ElectroForge.Desktop
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.Selectable, true);
             Cursor = Cursors.Hand;
-            Radius = 6;
+            Radius = 7;
             Font = Theme.Body;
             BackColor = Theme.Surface;
             ForeColor = Theme.Ink;
@@ -163,8 +163,27 @@ namespace ElectroForge.Desktop
                 ink = Theme.Ink;
             }
             if (on && (Focused || isDefault) && Kind != ButtonKind.Primary) line = Theme.Accent;
-            Theme.FillRounded(g, box, Radius, fill);
-            if (line != fill) Theme.StrokeRounded(g, box, Radius, line);
+            if (on && Kind == ButtonKind.Primary)
+            {
+                var top = Theme.Blend(fill, Color.White, pressed ? 0.02f : 0.14f);
+                var bottom = Theme.Blend(fill, Color.Black, pressed ? 0.12f : 0.08f);
+                Theme.FillRoundedGradient(g, box, Radius, top, bottom);
+                Theme.DrawTopBevel(g, box, Radius, pressed ? 16 : 56);
+                Theme.StrokeRounded(g, box, Radius, Theme.Blend(fill, Color.Black, 0.14f));
+            }
+            else if (on && (Kind == ButtonKind.Normal || Kind == ButtonKind.Tinted))
+            {
+                var top = Theme.Blend(fill, Color.White, Theme.IsLight ? (pressed ? 0.0f : 0.25f) : (pressed ? 0.0f : 0.07f));
+                var bottom = Theme.Blend(fill, Color.Black, Theme.IsLight ? 0.03f : 0.06f);
+                Theme.FillRoundedGradient(g, box, Radius, top, bottom);
+                if (!pressed) Theme.DrawTopBevel(g, box, Radius, Theme.IsLight ? 60 : 22);
+                if (line != fill) Theme.StrokeRounded(g, box, Radius, line);
+            }
+            else
+            {
+                Theme.FillRounded(g, box, Radius, fill);
+                if (line != fill) Theme.StrokeRounded(g, box, Radius, line);
+            }
 
             var glyph = Kind == ButtonKind.Tinted ? Theme.Accent : ink;
             var iconSize = Math.Max(16, (int)Math.Round(16 * g.DpiX / 96));
@@ -230,8 +249,19 @@ namespace ElectroForge.Desktop
             g.SmoothingMode = SmoothingMode.AntiAlias;
             var box = new Rectangle(0, 0, Width - 1, Height - 1);
             var on = Enabled;
-            Theme.FillRounded(g, box, 5, on ? Theme.Surface : Theme.SurfaceAlt);
-            Theme.StrokeRounded(g, box, 5, !on ? Theme.Border : Focused ? Theme.Accent : hover ? Theme.BorderStrong : Theme.Border);
+            var baseFill = on ? (hover ? Theme.SurfaceHover : Theme.Surface) : Theme.SurfaceAlt;
+            if (on)
+            {
+                Theme.FillRoundedGradient(g, box, 6,
+                    Theme.Blend(baseFill, Color.White, Theme.IsLight ? 0.25f : 0.06f),
+                    Theme.Blend(baseFill, Color.Black, Theme.IsLight ? 0.03f : 0.06f));
+                Theme.DrawTopBevel(g, box, 6, Theme.IsLight ? 55 : 22);
+            }
+            else
+            {
+                Theme.FillRounded(g, box, 6, baseFill);
+            }
+            Theme.StrokeRounded(g, box, 6, !on ? Theme.Border : Focused ? Theme.Accent : hover ? Theme.BorderStrong : Theme.Border);
             var text = SelectedItem == null ? string.Empty : GetItemText(SelectedItem);
             Theme.Label(g, text, Font, new Rectangle(9, 0, Width - 30, Height), on ? Theme.Ink : Theme.Faint,
                 TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
@@ -391,10 +421,28 @@ namespace ElectroForge.Desktop
         internal UiNumeric()
         {
             BorderStyle = BorderStyle.FixedSingle;
-            BackColor = Theme.Surface;
+            BackColor = Theme.SurfaceSunken;
             ForeColor = Theme.Ink;
-            Font = Theme.Body;
+            Font = Theme.Mono;
             TextAlign = HorizontalAlignment.Right;
+            SyncInnerColors();
+        }
+
+        private void SyncInnerColors()
+        {
+            BackColor = Theme.SurfaceSunken;
+            ForeColor = Theme.Ink;
+            foreach (Control child in Controls)
+            {
+                child.BackColor = Theme.SurfaceSunken;
+                child.ForeColor = Theme.Ink;
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            SyncInnerColors();
         }
 
         protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); focused = true; PaintLine(); }
@@ -466,7 +514,10 @@ namespace ElectroForge.Desktop
         protected override void OnPaint(PaintEventArgs e)
         {
             var g = e.Graphics;
-            using (var strip = new SolidBrush(Theme.SurfaceAlt)) g.FillRectangle(strip, ClientRectangle);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var strip = new LinearGradientBrush(new Rectangle(0, 0, Math.Max(1, Width), Math.Max(2, Height)),
+                Theme.Blend(Theme.SurfaceAlt, Color.White, Theme.IsLight ? 0.18f : 0.03f), Theme.SurfaceAlt, LinearGradientMode.Vertical))
+                g.FillRectangle(strip, ClientRectangle);
             var bottom = TabCount > 0 ? GetTabRect(0).Bottom : 34;
             using (var border = new Pen(Theme.Border)) g.DrawLine(border, 0, bottom, Width, bottom);
             for (var i = 0; i < TabCount; i++)
@@ -474,15 +525,55 @@ namespace ElectroForge.Desktop
                 var rect = GetTabRect(i);
                 var selected = i == SelectedIndex;
                 var hot = i == hover && !selected;
-                using (var fill = new SolidBrush(selected ? Theme.Canvas : hot ? Theme.SurfaceHover : Theme.SurfaceAlt))
-                    g.FillRectangle(fill, rect);
-                Theme.Label(g, TabPages[i].Text, selected ? Theme.BodyBold : Theme.Body, rect,
+                var pill = new Rectangle(rect.Left + 4, rect.Top + 4, Math.Max(16, rect.Width - 8), Math.Max(16, rect.Height - 7));
+                if (selected)
+                {
+                    Theme.FillRoundedGradient(g, pill, 7,
+                        Theme.Blend(Theme.SurfaceHover, Color.White, Theme.IsLight ? 0.25f : 0.06f),
+                        Theme.Canvas);
+                    Theme.StrokeRounded(g, pill, 7, Theme.BorderStrong);
+                    Theme.DrawTopBevel(g, pill, 7, Theme.IsLight ? 60 : 28);
+                }
+                else if (hot)
+                {
+                    Theme.FillRounded(g, pill, 7, Theme.SurfaceHover);
+                }
+                Theme.Label(g, TabPages[i].Text, selected ? Theme.BodyBold : Theme.Body, pill,
                     selected ? Theme.Ink : hot ? Theme.Accent : Theme.Muted,
                     TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
                 if (selected)
+                {
+                    var bar = new Rectangle(rect.Left + 18, bottom - 2, Math.Max(12, rect.Width - 36), 2);
+                    using (var glow = new SolidBrush(Color.FromArgb(75, Theme.Accent)))
+                        g.FillRectangle(glow, bar.Left - 4, bar.Top - 1, bar.Width + 8, 3);
                     using (var fill = new SolidBrush(Theme.Accent))
-                        g.FillRectangle(fill, rect.Left + 14, rect.Bottom - 2, rect.Width - 28, 2);
+                        g.FillRectangle(fill, bar);
+                }
             }
+        }
+    }
+
+    /// <summary>Elevated rounded surface container with crisp 1px metallic border and subtle top bevel.</summary>
+    internal sealed class UiSurfaceCard : Panel
+    {
+        internal UiSurfaceCard()
+        {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
+                ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            Padding = new Padding(1, 1, 1, 1);
+            BackColor = Theme.Surface;
+        }
+
+        protected override void OnPaintBackground(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (var bg = new SolidBrush(Parent != null ? Parent.BackColor : Theme.AppBg))
+                g.FillRectangle(bg, ClientRectangle);
+            var box = new Rectangle(0, 0, Math.Max(1, Width - 1), Math.Max(1, Height - 1));
+            Theme.FillRounded(g, box, 8, Theme.Surface);
+            Theme.StrokeRounded(g, box, 8, Theme.Border);
+            Theme.DrawTopBevel(g, box, 8, Theme.IsLight ? 65 : 22);
         }
     }
 
@@ -752,22 +843,57 @@ namespace ElectroForge.Desktop
         private Rectangle runBtnRect;
         private int hoverStage = -1;
         private string hoverAction;
+        private bool busy;
+        private float busyPhase;
+        private readonly Timer busyTimer = new Timer { Interval = 33 };
 
         internal HeaderBar()
         {
             SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint |
                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             Dock = DockStyle.Fill;
-            Height = 52;
+            Height = 56;
             ActiveStage = 0;
+            busyTimer.Tick += delegate
+            {
+                busyPhase = (busyPhase + 0.055f) % 1.0f;
+                Invalidate();
+            };
         }
 
         public string ProjectName { get; set; }
         public bool Dirty { get; set; }
         public bool SolverReady { get; set; }
-        public bool Busy { get; set; }
+        public bool Busy
+        {
+            get { return busy; }
+            set
+            {
+                if (busy == value) return;
+                busy = value;
+                if (busy)
+                {
+                    if (!busyTimer.Enabled) busyTimer.Start();
+                }
+                else
+                {
+                    if (busyTimer.Enabled) busyTimer.Stop();
+                }
+                Invalidate();
+            }
+        }
         public bool PhysicsRunning { get; set; }
         public int ActiveStage { get; set; }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                busyTimer.Stop();
+                busyTimer.Dispose();
+            }
+            base.Dispose(disposing);
+        }
 
         public event Action<int> StageSelected;
         public event Action StartHubClicked;
@@ -835,8 +961,26 @@ namespace ElectroForge.Desktop
             g.SmoothingMode = SmoothingMode.AntiAlias;
             using (var chrome = new LinearGradientBrush(ClientRectangle, Theme.ChromeTop, Theme.ChromeBottom, LinearGradientMode.Vertical))
                 g.FillRectangle(chrome, ClientRectangle);
+            using (var topGlint = new Pen(Color.FromArgb(Theme.IsLight ? 90 : 18, 255, 255, 255), 1f))
+                g.DrawLine(topGlint, 0, 0, Width, 0);
             using (var rule = new LinearGradientBrush(new Rectangle(0, Height - 2, Math.Max(1, Width), 2), Theme.Accent, Theme.Teal, LinearGradientMode.Horizontal))
                 g.FillRectangle(rule, 0, Height - 2, Width, 2);
+            if (Busy && Width > 60)
+            {
+                var barW = Math.Max(110, Width / 4);
+                var sweepX = (int)((Width + barW) * busyPhase) - barW;
+                var sweepRect = new Rectangle(sweepX, Height - 3, barW, 3);
+                using (var glow = new LinearGradientBrush(sweepRect, Color.FromArgb(0, Theme.Accent), Color.FromArgb(240, Color.White), LinearGradientMode.Horizontal))
+                {
+                    var blend = new ColorBlend
+                    {
+                        Positions = new[] { 0f, 0.5f, 1f },
+                        Colors = new[] { Color.FromArgb(0, Theme.Accent), Color.FromArgb(235, Color.White), Color.FromArgb(0, Theme.Teal) }
+                    };
+                    glow.InterpolationColors = blend;
+                    g.FillRectangle(glow, sweepRect);
+                }
+            }
 
             var compact = Width < 1180;
             var ultraCompact = Width < 960;
@@ -844,9 +988,13 @@ namespace ElectroForge.Desktop
 
             // 1. Left: ElectroForge Mark + Wordmark + Active Project Pill
             var mark = new Rectangle(12, midY - 14, 28, 28);
+            using (var auraPath = Theme.Rounded(new Rectangle(mark.X - 2, mark.Y - 2, mark.Width + 4, mark.Height + 4), 10))
+            using (var aura = new SolidBrush(Color.FromArgb(Theme.IsLight ? 28 : 42, Theme.Accent)))
+                g.FillPath(aura, auraPath);
             using (var path = Theme.Rounded(mark, 8))
-            using (var fill = new LinearGradientBrush(mark, Theme.AccentHover, Theme.Accent, LinearGradientMode.ForwardDiagonal))
+            using (var fill = new LinearGradientBrush(mark, Theme.Blend(Theme.AccentHover, Color.White, 0.14f), Theme.Accent, LinearGradientMode.ForwardDiagonal))
                 g.FillPath(fill, path);
+            Theme.DrawTopBevel(g, mark, 8, 64);
             Theme.DrawIcon(g, "bolt", new RectangleF(mark.X + 6, mark.Y + 6, 16, 16), Theme.AccentOnPrimary);
 
             var wordmarkWidth = Theme.Measure("ElectroForge", Theme.Title).Width;
@@ -897,17 +1045,39 @@ namespace ElectroForge.Desktop
                 runLabel = ultraCompact ? "运行 F5" : "运行仿真 F5";
                 runIcon = "play";
             }
+            if (Busy)
+            {
+                runLabel = ultraCompact ? "求解中…" : "正在求解…";
+            }
             var runW = Theme.Measure(runLabel, Theme.SmallBold).Width + 34;
             runBtnRect = new Rectangle(Width - runW - 12, midY - 15, runW, 30);
             var runFill = Busy
-                ? Theme.SurfaceAlt
+                ? Theme.AccentSoft
                 : (ActiveStage == 1 && PhysicsRunning)
                     ? (hoverAction == "run" ? Theme.Danger : Theme.Warning)
                     : (hoverAction == "run" ? Theme.AccentHover : Theme.Accent);
-            Theme.FillRounded(g, runBtnRect, 8, runFill);
-            Theme.DrawIcon(g, runIcon, new RectangleF(runBtnRect.X + 9, runBtnRect.Y + 8, 14, 14), Busy ? Theme.Muted : Theme.AccentOnPrimary);
-            Theme.Label(g, runLabel, Theme.SmallBold, new Rectangle(runBtnRect.X + 24, runBtnRect.Y, runBtnRect.Width - 28, runBtnRect.Height),
-                Busy ? Theme.Muted : Theme.AccentOnPrimary, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+            if (Busy)
+            {
+                Theme.FillRounded(g, runBtnRect, 8, runFill);
+                Theme.StrokeRounded(g, runBtnRect, 8, Theme.AccentBorder);
+                var spinRect = new RectangleF(runBtnRect.X + 9, runBtnRect.Y + 8, 13, 13);
+                using (var track = new Pen(Color.FromArgb(65, Theme.Accent), 2f))
+                using (var arc = new Pen(Theme.Accent, 2.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                {
+                    g.DrawEllipse(track, spinRect);
+                    g.DrawArc(arc, spinRect, busyPhase * 360f, 120f);
+                }
+                Theme.Label(g, runLabel, Theme.SmallBold, new Rectangle(runBtnRect.X + 25, runBtnRect.Y, runBtnRect.Width - 29, runBtnRect.Height),
+                    Theme.Accent, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+            }
+            else
+            {
+                Theme.FillRoundedGradient(g, runBtnRect, 8, Theme.Blend(runFill, Color.White, 0.14f), Theme.Blend(runFill, Color.Black, 0.08f));
+                Theme.DrawTopBevel(g, runBtnRect, 8, 56);
+                Theme.DrawIcon(g, runIcon, new RectangleF(runBtnRect.X + 9, runBtnRect.Y + 8, 14, 14), Theme.AccentOnPrimary);
+                Theme.Label(g, runLabel, Theme.SmallBold, new Rectangle(runBtnRect.X + 24, runBtnRect.Y, runBtnRect.Width - 28, runBtnRect.Height),
+                    Theme.AccentOnPrimary, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
+            }
 
             var cmdLabel = ultraCompact ? "命令 Ctrl+K" : "命令箱 Ctrl+K";
             var cmdW = Theme.Measure(cmdLabel, Theme.Small).Width + 32;
@@ -965,7 +1135,10 @@ namespace ElectroForge.Desktop
                 var active = i == ActiveStage;
                 var hot = i == hoverStage && !active;
                 if (active)
-                    Theme.FillRounded(g, pill, 6, Theme.Accent);
+                {
+                    Theme.FillRoundedGradient(g, pill, 6, Theme.Blend(Theme.Accent, Color.White, 0.12f), Theme.Blend(Theme.Accent, Color.Black, 0.08f));
+                    Theme.DrawTopBevel(g, pill, 6, 52);
+                }
                 else if (hot)
                     Theme.FillRounded(g, pill, 6, Theme.SurfaceHover);
 
