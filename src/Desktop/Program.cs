@@ -1,7 +1,9 @@
 ﻿using System;
 using System.Windows.Forms;
 
+#if !NET && !NETFRAMEWORK
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8")]
+#endif
 
 namespace ElectroForge.Desktop
 {

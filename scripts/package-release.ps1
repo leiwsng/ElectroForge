@@ -78,7 +78,7 @@ $notesPath = Join-Path $releaseDir 'RELEASE_NOTES.md'
 ## 核心特性
 - **2D 电路工作台（ngspice 47 / libngspice 进程内加速）**：原理图绘制、KiCad 9.0 符号库、ERC、DC/瞬态/AC 扫频/参数扫描/蒙特卡洛/逻辑分析仪、示波器/万用表/相量图实时联动、KiCad 9 / Multisim / SPICE 导出。
 - **3D 机电沙盒（MuJoCo 4.1.0）**：原生倾斜静态斜坡（真实竖直重力）、多独立装配体独立电路网络与自定义控制通道、TB6612 / MOSFET / H 桥 / I²t 过流熔断器 / 3D 碰撞·限位·测距·光敏闭环传感器、PWM/PID/脚本状态机与步进电机控制层、带车体碰撞包络截断的 2 秒轨迹预测、仿真驱动迭代过障优化。
-- **AI 原生、工程包与故障诊断**：内置 CLI + MCP 服务器、多候选方案实算验证（严格区分 `verified_pass`/`verified_fail`/`unverified` 与零母线电压拦截）、原子替换工程数据包导出（`.zip` 防覆盖丢数据）、照片数字孪生与 20 组仿真合成样本故障诊断评测。
+- **AI 原生、工程包与故障诊断**：内置 CLI + MCP 服务器、多候选方案实算验证（严格区分 ``verified_pass``/``verified_fail``/``unverified`` 与零母线电压拦截）、原子替换工程数据包导出（``.zip`` 防覆盖丢数据）、照片数字孪生与 20 组仿真合成样本故障诊断评测。
 
 ## 快速启动
 1. 解压 ``$stageName.zip`` 到任意目录（支持中文路径）。
