@@ -8,9 +8,41 @@ It combines a real **ngspice 47** circuit workbench (now powered by in-process *
 
 ---
 
-## Live Simulation Demos (Real MuJoCo 4.1.0 + libngspice 47)
+## 30-Second Quick Start (No CLI / No Build Tools)
 
-> Every trajectory, current curve, raycast, and oscilloscope trace below is recorded directly from real MuJoCo 4.1.0 & in-process `libngspice 47` runs via [`scripts/generate-demo-gifs.ps1`](scripts/generate-demo-gifs.ps1).
+For students, teachers, and makers on Windows x64:
+
+1. Download `ElectroForge-v*-win-x64-portable.zip` from [**GitHub Releases**](https://github.com/leiwsng/ElectroForge/releases) (bundles `libngspice 47`, `MuJoCo 4.1.0`, KiCad 9 symbols, and sample projects).
+2. Extract anywhere and double-click **`ElectroForge.exe`**.
+3. Pick a **2D Circuit** or **3D Sandbox** template (including the closed-loop PID rover) and press **F5** to run (**F1** for offline guide).
+
+---
+
+## 1-Minute MCP Setup for AI Agents (Claude Desktop / Cursor / Gemini CLI / Codex)
+
+After extracting the portable ZIP (run `npm ci` once inside `tools/mcp`, requires Node.js ≥ 20), paste this into your MCP client config (`claude_desktop_config.json`, `.cursor/mcp.json`, or `~/.gemini/settings.json`):
+
+```json
+{
+  "mcpServers": {
+    "electroforge": {
+      "command": "node",
+      "args": [
+        "C:/ElectroForge/tools/mcp/server.mjs",
+        "C:/ElectroForge/examples"
+      ]
+    }
+  }
+}
+```
+
+> The second argument sandboxes AI file access to your project folder. `server.mjs` automatically locates the bundled `ElectroForge.Cli.exe` and `libngspice`.
+
+---
+
+## Live Application Demos (Captured Directly from ElectroForge.exe)
+
+> Recorded directly from the live `ElectroForge.exe` WinForms + HelixToolkit 3D + Scope windows via `ElectroForge.exe --record-demos` ([`scripts/generate-demo-gifs.ps1`](scripts/generate-demo-gifs.ps1)).
 
 ### 1. 2D Overcurrent Fuse Trip → 3D 12° Slope Stall & Gravity Rollback
 ![2D I2t overcurrent fuse trip causing 3D 12-degree slope stall and rollback](docs/assets/demo-slope-fuse-trip.gif)
@@ -59,9 +91,12 @@ Measured via `ElectroForge.Cli.exe benchmark-cosim 500` (see [full benchmark rep
 
 ---
 
-## Modern .NET 8/10 Multi-Targeting & Quick Start
+## Modern .NET 8/10 Multi-Targeting & Source Build (Developers)
 
 `ElectroForge.Core` has **zero `.NET Framework`-only dependencies** (`System.Web.Extensions` and `Microsoft.VisualBasic` completely removed) and ships SDK-style multi-target projects ([`ElectroForge.sln`](ElectroForge.sln) targeting `net8.0` / `net8.0-windows` alongside `net481`, verified by `.github/workflows/dotnet8-ci.yml`).
+
+<details>
+<summary>Expand developer build, test & MCP regression commands</summary>
 
 ```powershell
 # 1. Fetch & SHA-256 verify ngspice 47 (CLI + in-process ngspice.dll) and MuJoCo 4.1.0
@@ -78,6 +113,8 @@ npm.cmd --prefix mcp ci
 npm.cmd --prefix mcp test
 node ./scripts/agent/run-llm-e2e.mjs
 ```
+
+</details>
 
 ---
 

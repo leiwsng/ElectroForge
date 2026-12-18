@@ -10,9 +10,42 @@
 
 ---
 
-## 实机仿真动态演示（真实 MuJoCo 4.1.0 + libngspice 47 数据驱动）
+## 30 秒开箱体验（无需命令行 / 无需安装环境）
 
-> 以下动态画面全部由 [`scripts/generate-demo-gifs.ps1`](scripts/generate-demo-gifs.ps1) 调用真实 MuJoCo 4.1.0 与进程内 `libngspice 47` 实跑录制，无任何伪造曲线。
+面向学生、老师与创客，**不需要** PowerShell、Node.js 或编译器：
+
+1. 前往 [**GitHub Releases**](https://github.com/leiwsng/ElectroForge/releases) 下载最新便携包 `ElectroForge-v*-win-x64-portable.zip`（已内置 `libngspice 47`、`MuJoCo 4.1.0`、KiCad 9 符号库与 10 套电路课程案例）。
+2. 解压到任意文件夹，双击 **`ElectroForge.exe`** 即可运行。
+3. 在启动台任选 **2D 电路示例**（按 **F5** 仿真）或 **3D 积木模板**（含 PID 定距闭环小车，按 **F5** 试跑），按 **F1** 随时打开离线中文手册。
+
+---
+
+## AI 用户 1 分钟接入 MCP（Claude Desktop / Cursor / Gemini CLI / Codex）
+
+解压便携包（首次使用在 `tools/mcp` 目录执行一次 `npm ci`，需 Node.js ≥ 20）后，将以下配置直接粘贴到你的 AI 客户端 MCP 配置文件中（如 `claude_desktop_config.json` / `.cursor/mcp.json` / `~/.gemini/settings.json`）：
+
+```json
+{
+  "mcpServers": {
+    "electroforge": {
+      "command": "node",
+      "args": [
+        "C:/ElectroForge/tools/mcp/server.mjs",
+        "C:/ElectroForge/examples"
+      ]
+    }
+  }
+}
+```
+
+> - 第 2 个参数为允许 AI 读写的工程目录（MCP 自动限制路径沙盒，不会越权访问其他目录）；便携包内会自动发现同级 `ElectroForge.Cli.exe` 与 `libngspice`。
+> - 接入后可直接对 AI 说：*“读取 `divider.efproj`，在输出节点并联一个 2 kΩ 电阻，用真实 ngspice 跑直流工作点并告诉我修改前后的 `v(out)`。”*
+
+---
+
+## 实机仿真动态演示（真实 ElectroForge.exe 窗口录制）
+
+> 以下动态画面全部通过 `ElectroForge.exe --record-demos`（由 [`scripts/generate-demo-gifs.ps1`](scripts/generate-demo-gifs.ps1) 调用）从真实运行中的桌面窗口直接录制。
 
 ### 1. 2D 过流熔断 → 3D 12° 原生斜坡小车瞬间失速滑落
 ![2D 过流熔断与 3D 12° 斜坡失速滑落实时联动](docs/assets/demo-slope-fuse-trip.gif)
@@ -115,7 +148,12 @@ flowchart LR
 
 ---
 
-## 快速开始（一键拉取依赖 / 构建 / 打包发布）
+## 开发者从源码构建（可选）
+
+普通用户请直接使用上方的便携发布包；如需二次开发、修改源码或跑全量回归，展开下方命令：
+
+<details>
+<summary>展开源码一键拉取依赖、编译、打包与 E2E 回归命令</summary>
 
 ```powershell
 # 1. 自动下载并 SHA-256 校验 ngspice 47 (含进程内 ngspice.dll) 与 MuJoCo 4.1.0 运行库
@@ -132,9 +170,11 @@ npm.cmd --prefix mcp ci
 npm.cmd --prefix mcp test
 node ./scripts/agent/run-llm-e2e.mjs
 
-# 5. 可选：从真实仿真重新生成 3 段动态演示 GIF
+# 5. 可选：启动真实 ElectroForge.exe 重新录制 3 段实机 GIF
 ./scripts/generate-demo-gifs.ps1
 ```
+
+</details>
 
 ---
 
