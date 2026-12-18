@@ -272,6 +272,84 @@ try {
     assert.equal(emDiag.report.topFaultId, "battery_undervoltage")
     assert.ok(emDiag.report.candidates[0].score < 0.25)
   }
+  // Test AI schematic instrument placement, layout audit, tidy layout, and auto-routing
+  await call("place_instrument", { project: "base.efproj", output: "ai-inst-1.efproj", kind: "scope", x: 180, y: 180 })
+  await call("place_instrument", { project: "ai-inst-1.efproj", output: "ai-inst-2.efproj", kind: "voltmeter", x: 180, y: 180 })
+  const withVm = (await call("read_project", { project: "ai-inst-2.efproj" })).structuredContent
+  const scopeId = withVm.oscilloscopes[0].id
+  const vmId = withVm.oscilloscopes[1].id
+  const r2Id = withVm.parts[2].id
+  await call("connect_wire", { project: "ai-inst-2.efproj", output: "ai-inst-3.efproj", from: { id: vmId, pin: 0 }, to: { id: r2Id, pin: 0 } })
+  await call("connect_wire", { project: "ai-inst-3.efproj", output: "ai-inst-4.efproj", from: { id: vmId, pin: 1 }, to: { id: r2Id, pin: 1 } })
+  await call("connect_wire", { project: "ai-inst-4.efproj", output: "ai-inst-5.efproj", from: { id: scopeId, pin: 0 }, to: { id: r2Id, pin: 0 } })
+  const messyAudit = (await call("audit_schematic_layout", { project: "ai-inst-5.efproj" })).structuredContent.report
+  assert.ok(messyAudit.itemOverlaps > 0, "Stacked instruments should report overlaps")
+  const tidied = (await call("tidy_schematic_layout", { project: "ai-inst-5.efproj", output: "ai-inst-tidy.efproj" })).structuredContent
+  assert.equal(tidied.report.itemOverlaps, 0)
+  assert.equal(tidied.report.wireBodyCollisions, 0)
+  assert.equal(tidied.report.instrumentDockingIssues, 0)
+  assert.ok(tidied.report.score >= 90, `Expected tidy score >= 90, got ${tidied.report.score}`)
+  const tidyOp = (await call("simulate", { project: "ai-inst-tidy.efproj", analysis: "op" })).structuredContent
+  const tidyVout = tidyOp.signals.find(s => s.name === "v(out)").values[0]
+  assert.ok(Math.abs(tidyVout - 2.499875) < 1e-4, `Expected loaded divider ~2.499875 V after tidy, got ${tidyVout}`)
+  await call("rotate_schematic_item", { project: "ai-inst-tidy.efproj", output: "ai-inst-rot.efproj", target: "R2", rotation: 1 })
+  const routed = (await call("auto_route_schematic", { project: "ai-inst-rot.efproj", output: "ai-inst-routed.efproj" })).structuredContent
+  assert.equal(routed.report.wireBodyCollisions, 0)
+
+  // Test all 5 AI usability upgrades end-to-end: create_project, search_kicad_symbols, batch_edit (with configure_instrument + set_transient + set_ac_sweep + tidy_layout), render_schematic_png, multi-terminal opamp
+  const kicadHits = (await call("search_kicad_symbols", { query: "1N4148", limit: 10 })).structuredContent.symbols
+  assert.ok(kicadHits.some(s => s.id === "Diode:1N4148" && s.hasSimulationModel), "search_kicad_symbols should find Diode:1N4148")
+  const created = (await call("create_project", { name: "AI 一键RC滤波器", output: "ai-blank.efproj" })).structuredContent
+  assert.equal(created.file, "ai-blank.efproj")
+  const batched = (await call("batch_edit", {
+    project: "ai-blank.efproj",
+    output: "ai-rc-complete.efproj",
+    operations: [
+      { operation: "add_part", id: "r1", target: "R1", kind: "resistor", positive: "in", negative: "out", value: 1000, librarySymbol: "Device:R" },
+      { operation: "add_part", id: "c1", target: "C1", kind: "capacitor", positive: "out", negative: "0", value: 1e-6, librarySymbol: "Device:C" },
+      { operation: "place_instrument", id: "fg1", kind: "funcgen", x: 100, y: 180 },
+      { operation: "configure_instrument", target: "fg1", waveform: "sine", amplitude: 5, frequencyHz: 1000, offsetVolts: 0 },
+      { operation: "place_instrument", id: "sc1", kind: "scope", x: 100, y: 180 },
+      { operation: "configure_instrument", target: "sc1", timebaseMsPerDiv: 0.5, timeOffsetSeconds: 0.001, rangeA: 2 },
+      { operation: "connect_wire", from: { id: "fg1", pin: 0 }, to: { id: "r1", pin: 0 } },
+      { operation: "connect_wire", from: { id: "fg1", pin: 1 }, to: { id: "c1", pin: 1 } },
+      { operation: "connect_wire", from: { id: "sc1", pin: 0 }, to: { id: "c1", pin: 0 } },
+      { operation: "connect_wire", from: { id: "sc1", pin: 1 }, to: { id: "c1", pin: 1 } },
+      { operation: "set_transient", x: 0.004, y: 0.00005 },
+      { operation: "set_ac_sweep", kind: "dec", value: 25, x: 10, y: 10000 },
+      { operation: "set_environment", x: 300, y: 27 },
+      { operation: "tidy_layout" },
+    ],
+  })).structuredContent
+  assert.equal(batched.audit.itemOverlaps, 0)
+  assert.equal(batched.audit.wireBodyCollisions, 0)
+  assert.ok(batched.audit.score >= 90, `Expected batch tidy score >= 90, got ${batched.audit.score}`)
+  assert.equal(batched.project.oscilloscopes.find(i => i.kind === "funcgen").frequencyHz, 1000)
+  assert.equal(batched.project.oscilloscopes.find(i => i.kind === "scope").timeOffsetSeconds, 0.001)
+  const batchTran = (await call("simulate", { project: "ai-rc-complete.efproj", analysis: "tran" })).structuredContent
+  assert.ok(batchTran.timeSeconds.length > 50)
+  const batchAc = (await call("simulate", { project: "ai-rc-complete.efproj", analysis: "ac" })).structuredContent
+  assert.ok(batchAc.frequencyHz.length > 20)
+  const badBatch = await call("batch_edit", {
+    project: "ai-rc-complete.efproj",
+    output: "ai-rc-rollback.efproj",
+    operations: [
+      { operation: "set_parameter", target: "R1", value: 2000 },
+      { operation: "configure_instrument", target: "nonexistent", frequencyHz: 500 },
+    ],
+  })
+  assert.equal(badBatch.isError, true, "Invalid batch_edit must fail atomically")
+  const rendered = await call("render_schematic_png", { project: "ai-rc-complete.efproj", pngOutput: "ai-rc-complete.png", width: 1200, height: 760 })
+  assert.equal(rendered.isError, undefined, rendered.content[0]?.text)
+  assert.equal(rendered.content[1]?.mimeType, "image/png")
+  const pngBytes = Buffer.from(rendered.content[1].data, "base64")
+  assert.ok(pngBytes.length > 4000 && pngBytes[0] === 0x89 && pngBytes[1] === 0x50 && pngBytes[2] === 0x4E && pngBytes[3] === 0x47, "Rendered schematic must be a valid PNG")
+  const withOpamp = (await call("add_part", { project: "ai-blank.efproj", output: "ai-opamp.efproj", kind: "opamp", nets: ["in_p", "in_n", "out"], value: 1e5 })).structuredContent
+  assert.equal(withOpamp.parts[0].kind, "opamp")
+  assert.equal(withOpamp.parts[0].positiveNet, "in_p")
+  assert.equal(withOpamp.parts[0].negativeNet, "in_n")
+  assert.equal(withOpamp.parts[0].controlPositiveNet, "out")
+
   assert.equal((await call("read_project", { project: "base.efproj" })).structuredContent.parts.length, 3)
   console.log("MCP stdio, ngspice instrument readouts, terminal wiring, registered modules, fan assembly, and workspace boundary: OK")
 } finally {

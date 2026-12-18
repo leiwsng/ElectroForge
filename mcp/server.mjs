@@ -109,7 +109,7 @@ const kind = z.enum(["voltage", "pulse", "sine", "resistor", "capacitor", "induc
   "dc_motor", "conveyor_drive", "hoist_drive", "logic_inverter", "polarized_capacitor", "ntc_thermistor", "platinum_rtd",
   "vcvs", "vccs", "opamp", "bjt_npn", "transformer"])
 const net = z.string().min(1).max(31).regex(/^(?:0|[A-Za-z][A-Za-z0-9_]{0,30})$/)
-const terminal = z.object({ id: z.string().uuid(), pin: z.number().int().min(0).max(31) })
+const terminal = z.object({ id: z.string().min(1).max(64), pin: z.number().int().min(0).max(31) })
 const position = z.number().finite().min(-10000000).max(10000000)
 const measurement = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("voltage"), positive: net }),
@@ -126,6 +126,13 @@ async function measure(project, request) {
   return withRequest(request, async batch => JSON.parse(await command(["measure", input, batch])))
 }
 
+tool("create_project", "Create a new blank ElectroForge 2D/3D project file (.efproj) inside the project directory", {
+  name: z.string().min(1).max(80),
+  output: projectArg,
+}, async ({ name, output }) => writeProject(output, async target => ({
+  file: relative(root, target),
+  project: JSON.parse(await command(["create", name, target])),
+})))
 tool("read_project", "Read a local ElectroForge project using the common engineering model", { project: projectArg },
   async ({ project }) => JSON.parse(await command(["read", await readPath(project, ".efproj")])))
 tool("validate_project", "Validate topology and parameters without running SPICE", { project: projectArg },
@@ -589,10 +596,140 @@ tool("sandbox_bind_channel", "Bind a 3D actuator or MOSFET block to a custom nam
     binding: JSON.parse(await command(["blocks-bind-channel", input, target, blockId, channel, reversed ? "1" : "0"])),
   }))
 })
-tool("add_part", "Add an electrical component to a new copy of the project", {
-  ...editShape, target: editShape.target.optional(), kind,
-  positive: net.optional(), negative: net.optional(), value: z.number().finite(),
+tool("add_part", "Add an electrical component (2-terminal or multi-terminal opamp/bjt_npn/vcvs/vccs/transformer) to a new copy of the project", {
+  ...editShape, target: editShape.target.optional(), id: z.string().min(1).max(64).optional(), kind,
+  positive: net.optional(), negative: net.optional(), nets: z.array(net).min(1).max(8).optional(),
+  value: z.number().finite(),
+  x: position.optional(), y: position.optional(), rotation: z.number().int().min(0).max(3).optional(),
+  frequencyHz: z.number().finite().positive().optional(), phaseDegrees: z.number().finite().optional(),
+  librarySymbol: z.string().min(1).max(240).optional(),
 }, args => edit(args, "add_part"))
+tool("batch_edit", "Apply up to 128 schematic edits atomically in one transaction (add parts, place/configure instruments, wire terminals, set simulation parameters, tidy layout) and output a single fresh .efproj copy", {
+  ...copyShape,
+  deviceFile: projectArg.optional(),
+  operations: z.array(z.object({
+    operation: z.enum([
+      "add_part", "connect", "set_parameter", "remove_part", "clear_circuit",
+      "place_ground", "place_instrument", "configure_instrument",
+      "move_part", "move_item", "rotate_item", "mirror_item",
+      "connect_wire", "remove_wire", "branch_wire", "disconnect_terminal", "remove_item", "set_wire_route",
+      "place_module", "bind_port",
+      "set_environment", "set_transient", "set_dc_sweep", "set_ac_sweep", "inject_fault",
+      "auto_route", "tidy_layout",
+    ]),
+    target: z.string().min(1).max(64).optional(),
+    id: z.string().min(1).max(64).optional(),
+    kind: z.string().min(1).max(64).optional(),
+    positive: net.optional(),
+    negative: net.optional(),
+    value: z.number().finite().optional(),
+    x: position.optional(),
+    y: position.optional(),
+    port: net.optional(),
+    net: net.optional(),
+    nets: z.array(net).min(1).max(32).optional(),
+    from: terminal.optional(),
+    to: terminal.optional(),
+    rotation: z.number().int().min(0).max(3).optional(),
+    route: z.array(z.object({ x: position, y: position })).max(64).optional(),
+    librarySymbol: z.string().min(1).max(240).optional(),
+    waveform: z.enum(["sine", "square", "triangle"]).optional(),
+    amplitude: z.number().finite().positive().optional(),
+    frequencyHz: z.number().finite().positive().optional(),
+    phaseDegrees: z.number().finite().optional(),
+    offsetVolts: z.number().finite().optional(),
+    dutyPercent: z.number().finite().min(5).max(95).optional(),
+    meterMode: z.enum(["dcv", "acv", "dci", "aci", "ohm"]).optional(),
+    acMode: z.boolean().optional(),
+    timebaseMsPerDiv: z.number().finite().min(0).optional(),
+    timeOffsetSeconds: z.number().finite().min(0).optional(),
+    rangeA: z.number().finite().min(0).optional(),
+    rangeB: z.number().finite().min(0).optional(),
+    thresholdVolts: z.number().finite().positive().optional(),
+  })).min(1).max(128),
+}, async ({ project, output, deviceFile, operations }) => {
+  const input = await readPath(project, ".efproj")
+  const definition = deviceFile === undefined ? [] : [await readPath(deviceFile, ".efdevice")]
+  return withRequest({ operations }, batch => writeProject(output, async target => {
+    const out = JSON.parse(await command(["batch-edit", input, batch, target, ...definition]))
+    return { file: relative(root, target), ...out }
+  }))
+})
+tool("configure_instrument", "Configure a placed virtual instrument's parameters (function generator waveform/frequency/amplitude/offset/duty, multimeter mode, scope timebase/offset/ranges, wattmeter AC/DC, logic threshold) in a new project copy", {
+  ...copyShape,
+  target: z.string().min(1).max(64),
+  waveform: z.enum(["sine", "square", "triangle"]).optional(),
+  amplitude: z.number().finite().positive().optional(),
+  frequencyHz: z.number().finite().positive().optional(),
+  offsetVolts: z.number().finite().optional(),
+  dutyPercent: z.number().finite().min(5).max(95).optional(),
+  meterMode: z.enum(["dcv", "acv", "dci", "aci", "ohm"]).optional(),
+  acMode: z.boolean().optional(),
+  timebaseMsPerDiv: z.number().finite().min(0).optional(),
+  timeOffsetSeconds: z.number().finite().min(0).optional(),
+  rangeA: z.number().finite().min(0).optional(),
+  rangeB: z.number().finite().min(0).optional(),
+  thresholdVolts: z.number().finite().positive().optional(),
+}, args => edit(args, "configure_instrument"))
+tool("set_transient", "Set transient simulation stop time and step (in seconds) in a new project copy", {
+  ...copyShape,
+  stopSeconds: z.number().finite().positive(),
+  stepSeconds: z.number().finite().positive(),
+}, ({ project, output, stopSeconds, stepSeconds }) => edit({ project, output, x: stopSeconds, y: stepSeconds }, "set_transient"))
+tool("set_ac_sweep", "Configure AC frequency sweep parameters (source designator, spacing dec/lin/oct, points, startHz, stopHz) in a new project copy", {
+  ...copyShape,
+  source: z.string().min(1).max(40).optional(),
+  spacing: z.enum(["dec", "lin", "oct"]).default("dec"),
+  points: z.number().int().min(2).max(2000).default(40),
+  startHz: z.number().finite().positive(),
+  stopHz: z.number().finite().positive(),
+}, ({ project, output, source, spacing, points, startHz, stopHz }) =>
+  edit({ project, output, target: source, kind: spacing, value: points, x: startHz, y: stopHz }, "set_ac_sweep"))
+tool("set_dc_sweep", "Configure DC sweep parameters (voltage source designator, start/stop/step in volts) in a new project copy", {
+  ...copyShape,
+  source: z.string().min(1).max(40),
+  startVolts: z.number().finite(),
+  stopVolts: z.number().finite(),
+  stepVolts: z.number().finite().positive(),
+}, ({ project, output, source, startVolts, stopVolts, stepVolts }) =>
+  edit({ project, output, target: source, x: startVolts, y: stopVolts, value: stepVolts }, "set_dc_sweep"))
+tool("set_environment", "Set ambient temperature (deg C) and illuminance (lux) in a new project copy", {
+  ...copyShape,
+  tempC: z.number().finite().min(-100).max(250),
+  lux: z.number().finite().min(0).max(10_000_000),
+}, ({ project, output, tempC, lux }) => edit({ project, output, x: lux, y: tempC }, "set_environment"))
+tool("search_kicad_symbols", "Search the bundled official KiCad 9.0.0 symbol libraries by model number or keyword (e.g. 1N4148, R, C, LED) and return symbol IDs and mapped ElectroForge simulation kinds", {
+  query: z.string().max(80),
+  limit: z.number().int().min(1).max(50).default(15),
+}, async ({ query, limit }) => ({
+  symbols: JSON.parse(await command(["search-kicad", query, String(limit)])),
+}))
+server.registerTool("render_schematic_png", {
+  description: "Render a publication-grade GB/T 4728 2D schematic PNG headlessly and return both the layout audit JSON and an inline image/png for multimodal visual inspection",
+  inputSchema: {
+    project: projectArg,
+    pngOutput: projectArg,
+    width: z.number().int().min(400).max(3600).default(1600),
+    height: z.number().int().min(300).max(2400).default(1000),
+  },
+}, async ({ project, pngOutput, width, height }) => {
+  try {
+    const input = await readPath(project, ".efproj")
+    const outPng = await newFile(pngOutput, ".png")
+    const report = JSON.parse(await command(["render-schematic", input, outPng, String(width), String(height)]))
+    const pngBase64 = (await readFile(outPng)).toString("base64")
+    const data = { file: relative(root, outPng), width: report.width, height: report.height, audit: report.audit }
+    return {
+      content: [
+        { type: "text", text: JSON.stringify(data) },
+        { type: "image", data: pngBase64, mimeType: "image/png" },
+      ],
+      structuredContent: data,
+    }
+  } catch (error) {
+    return { isError: true, content: [{ type: "text", text: error.message }] }
+  }
+})
 tool("connect_ports", "Set the two network names for a component in a new copy", {
   ...editShape, positive: z.string().max(31), negative: z.string().max(31),
 }, args => edit(args, "connect"))
@@ -607,6 +744,44 @@ tool("resolve_nets", "Resolve every top-level component, module, and GND termina
 tool("place_ground", "Place an independent one-terminal GND symbol in a new project copy", {
   ...copyShape, x: position, y: position,
 }, args => edit(args, "place_ground"))
+const instrumentKind = z.enum(["scope", "voltmeter", "ammeter", "funcgen", "multimeter", "bode", "wattmeter", "logic"])
+const routePoint = z.object({ x: position, y: position })
+tool("place_instrument", "Place a virtual instrument (scope, voltmeter, ammeter, funcgen, multimeter, bode, wattmeter, or logic analyzer) on the schematic in a new project copy", {
+  ...copyShape, kind: instrumentKind, x: position, y: position,
+}, args => edit(args, "place_instrument"))
+tool("move_schematic_item", "Move any schematic item (part, instrument, module, ground, or junction) by ID or designator in a new project copy", {
+  ...copyShape, target: z.string().min(1).max(64), x: position, y: position,
+}, args => edit(args, "move_item"))
+tool("rotate_schematic_item", "Rotate a schematic part or instrument (0=0deg, 1=90deg, 2=180deg, 3=270deg) in a new project copy", {
+  ...copyShape, target: z.string().min(1).max(64), rotation: z.number().int().min(0).max(3).optional(),
+}, args => edit(args, "rotate_item"))
+tool("mirror_schematic_item", "Mirror a schematic part horizontally in a new project copy", {
+  ...copyShape, target: z.string().min(1).max(64),
+}, args => edit(args, "mirror_item"))
+tool("set_wire_route", "Set explicit orthogonal waypoints for a schematic wire in a new project copy", {
+  ...copyShape, target: z.string().uuid(), route: z.array(routePoint).max(64),
+}, args => edit(args, "set_wire_route"))
+tool("audit_schematic_layout", "Audit schematic layout quality (score 0-100, item overlaps, wire-body collisions, wire crossings, instrument docking)", {
+  project: projectArg,
+}, async ({ project }) => ({
+  report: JSON.parse(await command(["audit-layout", await readPath(project, ".efproj")])),
+}))
+tool("auto_route_schematic", "Auto-route all schematic wires orthogonally around component and instrument bodies in a new project copy", copyShape,
+  async ({ project, output }) => {
+    const input = await readPath(project, ".efproj")
+    return writeProject(output, async target => ({
+      file: relative(root, target),
+      report: JSON.parse(await command(["auto-route", input, target])),
+    }))
+  })
+tool("tidy_schematic_layout", "Automatically arrange components left-to-right, dock virtual instruments in perimeter bays, and auto-route wires cleanly in a new project copy", copyShape,
+  async ({ project, output }) => {
+    const input = await readPath(project, ".efproj")
+    return writeProject(output, async target => ({
+      file: relative(root, target),
+      report: JSON.parse(await command(["tidy-layout", input, target])),
+    }))
+  })
 tool("connect_wire", "Wire two schematic terminals by stable item ID and zero-based pin index", {
   ...copyShape, from: terminal, to: terminal,
 }, args => edit(args, "connect_wire"))

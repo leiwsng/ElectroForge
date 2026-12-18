@@ -60,6 +60,8 @@ namespace ElectroForge.Desktop
         private readonly TreeNode instrumentsNode = new TreeNode("虚拟仪器");
         private Simulation scopeResult, meterResult, acResult;
         private int resultSequence, scopeSequence, meterSequence, acSequence;
+        private int scopeRevision, meterRevision, acRevision;
+        private int instrumentRefreshCount;
         private bool instrumentRunning;
 
         private void AddInstruments()
@@ -336,6 +338,7 @@ namespace ElectroForge.Desktop
             view.SetLiveSimulation(null, null);
             var hadResults = scopeResult != null || meterResult != null || acResult != null;
             scopeResult = meterResult = acResult = null;
+            scopeRevision = meterRevision = acRevision = 0;
             if (resetPanels) CloseAllInstrumentPanels();
             if ((hadResults || resetPanels) && view.DisplayedProject != null) RefreshInstruments(view.DisplayedProject);
         }
@@ -347,16 +350,51 @@ namespace ElectroForge.Desktop
             RememberInstrumentResult(result, snapshot);
         }
 
+        private void StoreInstrumentResult(Simulation result, int sourceRevision)
+        {
+            if (result == null) return;
+            if (result.Analysis == "tran") { scopeResult = result; scopeSequence = ++resultSequence; scopeRevision = sourceRevision; }
+            if (result.Analysis == "op") { meterResult = result; meterSequence = ++resultSequence; meterRevision = sourceRevision; }
+            if (result.Analysis == "ac") { acResult = result; acSequence = ++resultSequence; acRevision = sourceRevision; }
+        }
+
+        private string ApplySimulationBatch(Simulation primary, Tuple<string, Simulation, Exception>[] extraResults,
+            Project snapshot, int expectedRevision)
+        {
+            results.ShowResult(primary, snapshot);
+            view.SetLiveSimulation(primary, snapshot);
+            StoreInstrumentResult(primary, expectedRevision);
+            var errors = new List<string>();
+            if (extraResults != null)
+            {
+                foreach (var entry in extraResults)
+                {
+                    if (entry.Item3 != null)
+                    {
+                        if (entry.Item1 == "tran") { scopeResult = null; scopeRevision = 0; }
+                        else if (entry.Item1 == "ac") { acResult = null; acRevision = 0; }
+                        else { meterResult = null; meterRevision = 0; }
+                        errors.Add(entry.Item1 + " · " + entry.Item3.Message);
+                    }
+                    else if (entry.Item2 != null)
+                    {
+                        StoreInstrumentResult(entry.Item2, expectedRevision);
+                    }
+                }
+            }
+            RefreshInstruments(snapshot);
+            return string.Join(" / ", errors);
+        }
+
         private void RememberInstrumentResult(Simulation result, Project snapshot)
         {
-            if (result.Analysis == "tran") { scopeResult = result; scopeSequence = ++resultSequence; }
-            if (result.Analysis == "op") { meterResult = result; meterSequence = ++resultSequence; }
-            if (result.Analysis == "ac") { acResult = result; acSequence = ++resultSequence; }
+            StoreInstrumentResult(result, revision);
             RefreshInstruments(snapshot);
         }
 
         private void RefreshInstruments(Project snapshot)
         {
+            instrumentRefreshCount++;
             if (snapshot == null)
             {
                 RefreshInstrumentMarkers();
@@ -526,36 +564,6 @@ namespace ElectroForge.Desktop
             view.SetInstrumentReadings(canvasReadings);
         }
 
-        // A single solve serves every instrument requiring the same analysis.
-        private async Task<string> RefreshLiveModes(Project snapshot, ISolver solver, string primary,
-            int expectedRevision, CancellationToken token)
-        {
-            if (snapshot.Oscilloscopes == null) return "";
-            var errors = new List<string>();
-            foreach (var mode in snapshot.Oscilloscopes.Select(InstrumentAnalysisMode).Distinct())
-            {
-                if (mode == primary) continue;
-                if (token.IsCancellationRequested || !live.Checked || simPaused || revision != expectedRevision) break;
-                try
-                {
-                    var extra = await Task.Run(() => ExecuteSolver(solver, snapshot, mode, token));
-                    if (token.IsCancellationRequested || !live.Checked || simPaused || revision != expectedRevision) break;
-                    RememberInstrumentResult(extra, snapshot);
-                }
-                catch (OperationCanceledException) { throw; }
-                catch (Exception error)
-                {
-                    if (revision != expectedRevision) break;
-                    if (mode == "tran") scopeResult = null;
-                    else if (mode == "ac") acResult = null;
-                    else meterResult = null;
-                    errors.Add(mode + " · " + error.Message);
-                    RefreshInstruments(snapshot);
-                }
-            }
-            return string.Join(" / ", errors);
-        }
-
         private async void RunInstrumentFromUi(string id) { await RunInstrument(id); }
 
         private async Task RunInstrument(string id)
@@ -587,14 +595,15 @@ namespace ElectroForge.Desktop
                 var result = await Task.Run(() => ExecuteSolver(solver, snapshot, analysis, token));
                 if (token.IsCancellationRequested || revision != runRevision) return;
                 if (result.Analysis != analysis) throw new InvalidOperationException("求解器返回的分析与仪器请求不一致。");
-                if (result.Analysis == "tran") { scopeResult = result; scopeSequence = ++resultSequence; }
-                else if (result.Analysis == "ac") { acResult = result; acSequence = ++resultSequence; }
-                else { meterResult = result; meterSequence = ++resultSequence; }
+                StoreInstrumentResult(result, runRevision);
                 RefreshInstruments(snapshot);
                 ShowMessage(InstrumentTitle(project, instrument) + " · " + InstrumentSource(result) + " · " +
                     result.ElapsedMilliseconds.ToString(CultureInfo.InvariantCulture) + " ms");
             }
-            catch (OperationCanceledException) { ShowMessage("已停止仿真"); }
+            catch (OperationCanceledException)
+            {
+                if (revision == runRevision) ShowMessage("已停止仿真");
+            }
             catch (Exception error) { if (revision == runRevision) ShowMessage(error.Message, true); }
             finally
             {

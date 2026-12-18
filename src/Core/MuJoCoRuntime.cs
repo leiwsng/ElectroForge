@@ -87,6 +87,10 @@ namespace ElectroForge.Core
         private static readonly object LoadLock = new object();
         private static IntPtr cachedHandle = IntPtr.Zero;
         private static string cachedDllPath;
+        private static int probeCount;
+
+        public static int ProbeCount { get { return System.Threading.Interlocked.CompareExchange(ref probeCount, 0, 0); } }
+        public static void ResetProbeCount() { System.Threading.Interlocked.Exchange(ref probeCount, 0); }
 
         private static IntPtr EnsureLoaded(string dllPath)
         {
@@ -106,6 +110,8 @@ namespace ElectroForge.Core
 
         public static string FindDll()
         {
+            if (string.Equals(Environment.GetEnvironmentVariable("ELECTROFORGE_DISABLE_MUJOCO"), "1", StringComparison.OrdinalIgnoreCase))
+                return null;
             var candidates = new List<string>();
             var env = Environment.GetEnvironmentVariable("ELECTROFORGE_MUJOCO");
             if (!string.IsNullOrWhiteSpace(env))
@@ -137,6 +143,7 @@ namespace ElectroForge.Core
 
         public static MuJoCoStatus Probe()
         {
+            System.Threading.Interlocked.Increment(ref probeCount);
             var dll = FindDll();
             if (dll == null)
             {

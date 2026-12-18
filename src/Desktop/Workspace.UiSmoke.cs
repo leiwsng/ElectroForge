@@ -174,6 +174,52 @@ namespace ElectroForge.Desktop
                     testScope.ShowResult(transient, series, null, "ramp", "未接", "统计区间测试");
                     check(testScope.StatsTextA.Contains("峰值 2 V") && testScope.StatsTextA.Contains("平均 1 V"),
                         "0.5 ms/格时仅统计画面起始 2 ms", testScope.StatsTextA);
+
+                    // P1: delayed step (flat 0..6 ms, 5 V step 6..10 ms) - flat-window hint, pan/jump, cursors, stats, CSV export, reset
+                    var stepTime = new List<double>();
+                    var stepVals = new List<double>();
+                    for (var i = 0; i <= 100; i++)
+                    {
+                        var t = i * 0.0001; // 0..10 ms
+                        stepTime.Add(t);
+                        stepVals.Add(t < 0.006 ? 0.0 : 5.0);
+                    }
+                    var delayedSig = new Signal { Name = "v(step)", Unit = "V", Values = stepVals };
+                    var delayedSim = new Simulation { Analysis = "tran", Solver = "ngspice-test", Time = stepTime, Signals = new List<Signal> { delayedSig } };
+                    testScope.ShowResult(delayedSim, delayedSig, delayedSig, "V(step) − GND", "V(step) − GND", "延迟阶跃测试");
+                    check(testScope.WindowHintText.Contains("当前窗口无变化") && testScope.WindowHintText.Contains("6"),
+                        "固定时基初始平直窗口显示无变化提示并标出变化时刻", testScope.WindowHintText);
+                    check(testScope.StatsTextA.Contains("峰值 0 V"), "平直窗口统计为 0 V", testScope.StatsTextA);
+                    check(testScope.JumpToFirstChange(), "跳到变化定位到阶跃窗口", null);
+                    check(string.IsNullOrEmpty(testScope.WindowHintText) &&
+                        testScope.ScopeStartSeconds >= 0.005 && testScope.ScopeStartSeconds <= 0.006 &&
+                        testScope.ScopeEndSeconds >= 0.007,
+                        "跳转后窗口覆盖阶跃且无变化提示消失",
+                        (testScope.ScopeStartSeconds * 1000).ToString("F2", CultureInfo.InvariantCulture) + "–" +
+                        (testScope.ScopeEndSeconds * 1000).ToString("F2", CultureInfo.InvariantCulture) + " ms");
+                    testScope.SetCursorSeconds(false, 0.0056);
+                    testScope.SetCursorSeconds(true, 0.0066);
+                    check(testScope.CanvasReadingA.Replace(" ", "").StartsWith("0", StringComparison.Ordinal) &&
+                        testScope.CanvasReadingB.Replace(" ", "").StartsWith("5", StringComparison.Ordinal),
+                        "平移窗口内双游标读数与阶跃一致",
+                        testScope.CanvasReadingA + " / " + testScope.CanvasReadingB);
+                    check(testScope.StatsTextA.Contains("峰值 5 V") && testScope.StatsTextA.Contains("峰峰 5 V"),
+                        "平移窗口统计反映阶跃幅值", testScope.StatsTextA);
+                    var scopedCsv = Path.Combine(output, "delayed-step-window.csv");
+                    var scopedNotes = testScope.ExportTo(scopedCsv);
+                    var csvLines = File.ReadAllLines(scopedCsv);
+                    var firstRowT = double.Parse(csvLines[1].Split(',')[0], CultureInfo.InvariantCulture);
+                    var lastRowT = double.Parse(csvLines[csvLines.Length - 1].Split(',')[0], CultureInfo.InvariantCulture);
+                    var notesBody = File.ReadAllText(scopedNotes);
+                    check(Math.Abs(firstRowT - testScope.ScopeStartSeconds) < 1e-6 &&
+                        Math.Abs(lastRowT - testScope.ScopeEndSeconds) < 1e-6 &&
+                        notesBody.Contains("示波器显示窗口"),
+                        "延迟阶跃导出 CSV 与说明范围与显示窗口一致",
+                        firstRowT + ".." + lastRowT + " s (" + (csvLines.Length - 1) + " 行)");
+                    testScope.ResetToFullRange();
+                    check(testScope.TimebaseText == "全程" && Math.Abs(testScope.ScopeStartSeconds) < 1e-9 &&
+                        Math.Abs(testScope.ScopeEndSeconds - 0.01) < 1e-9 && string.IsNullOrEmpty(testScope.WindowHintText),
+                        "回到全程恢复完整时程", testScope.TimebaseText);
                 }
 
                 // --- A second scope stays independent ---------------------------------------
@@ -347,10 +393,77 @@ namespace ElectroForge.Desktop
                 sandbox.Blocks = BlockAssembly.DemoCar();
                 sandbox.Blocks.Environment = BlockEnvironment.Default();
                 int netCount;
+                // P1 verification: pure 2D startup & simulation never probe MuJoCo until first 3D entry
+                check(MuJoCoRuntime.ProbeCount == 0 && modelView == null,
+                    "纯 2D 启动与仿真全程未探测 MuJoCo", "ProbeCount=" + MuJoCoRuntime.ProbeCount);
+
+                // P1 verification: batched parallel live-sync refresh & rapid-edit stale-reading guard
+                var syncProject = CreateWorkspaceSample(Samples.Divider);
+                SetProject(syncProject, null);
+                AddSchematicItem(SchematicEditor.VoltmeterItem, new PointF(740, 140));
+                AddSchematicItem(SchematicEditor.ScopeItem, new PointF(560, 96));
+                var syncVolt = view.DisplayedProject.Oscilloscopes[0];
+                var syncScope = view.DisplayedProject.Oscilloscopes[1];
+                WireInstrument(syncVolt.Id, 0, view.DisplayedProject.Parts[2].Id, 0);
+                WireInstrument(syncVolt.Id, 1, view.DisplayedProject.Parts[2].Id, 1);
+                WireInstrument(syncScope.Id, 0, view.DisplayedProject.Parts[2].Id, 0);
+                WireInstrument(syncScope.Id, 1, view.DisplayedProject.Parts[2].Id, 1);
+                check(BuildCommands().Any(c => c.Title == "整理布局与避障布线"), "命令箱包含整理布局与避障布线", null);
+                TidySchematicLayout();
+                Pump(120);
+                var tidyAudit = SchematicLayout.Audit(Snapshot(false));
+                check(tidyAudit.ItemOverlaps == 0 && tidyAudit.WireBodyCollisions == 0 && tidyAudit.Score >= 90,
+                    "桌面一键整理布局与避障布线无重叠无穿件",
+                    "score=" + tidyAudit.Score + " overlaps=" + tidyAudit.ItemOverlaps + " bodyHits=" + tidyAudit.WireBodyCollisions);
+                UndoSchematic();
+                Pump(80);
+                OpenInstrumentPanel(syncVolt.Id);
+                Pump(150);
+                live.Checked = true;
+                rerun.Stop();
+                var refreshesBefore = instrumentRefreshCount;
+                PumpTask(() => Run(false, "op"));
+                var refreshesDelta = instrumentRefreshCount - refreshesBefore;
+                check(meterResult != null && scopeResult != null &&
+                    meterRevision == revision && scopeRevision == revision && refreshesDelta == 1,
+                    "实时联动并发求解 op+tran 且仅刷新仪器列表一次",
+                    "refreshes=" + refreshesDelta + " rev=" + revision);
+
+                // Rapid consecutive edits while live solve is in flight must never leave stale readings
+                SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+                var inFlight = Run(false, "op");
+                Pump(15);
+                project.Parts[2].Value = 3000;
+                circuit.Rows[2].Cells[4].Value = "3000";
+                Changed();
+                Pump(15);
+                project.Parts[2].Value = 4000;
+                circuit.Rows[2].Cells[4].Value = "4000";
+                Changed();
+                var settleDeadline = Environment.TickCount + 15000;
+                while ((running || rerun.Enabled || !inFlight.IsCompleted || lastSolvedRevision != revision) &&
+                    Environment.TickCount < settleDeadline)
+                {
+                    Application.DoEvents();
+                    Thread.Sleep(10);
+                }
+                Pump(150);
+                var voltWinAfterBurst = instrumentWindows[syncVolt.Id];
+                var expectedBurst = 5.0 * (4000.0 * 1e7 / (4000.0 + 1e7)) / (1000.0 + (4000.0 * 1e7 / (4000.0 + 1e7)));
+                var burstReading = voltWinAfterBurst.Meter.ReadingText;
+                check(lastSolvedRevision == revision && meterRevision == revision && scopeRevision == revision &&
+                    burstReading.StartsWith("3.999", StringComparison.Ordinal),
+                    "快速连续编辑后无旧读数且收敛至最终阻值 4 kΩ",
+                    "reading=" + burstReading + " expected≈" + expectedBurst.ToString("F6", CultureInfo.InvariantCulture) + " V");
+                live.Checked = false;
+                rerun.Stop();
+                CloseAllInstrumentPanels();
+
                 BlockCircuitSync.SyncToProject(sandbox.Blocks, sandbox, out netCount);
                 SetProject(sandbox, null);
                 SetStage(1);
                 Pump(400);
+                check(MuJoCoRuntime.ProbeCount >= 1, "首次进入 3D 后触发 MuJoCo 探测", "ProbeCount=" + MuJoCoRuntime.ProbeCount);
                 check(BuildCommands().Any(c => c.Shortcut == "F5" && c.Title.Contains("试跑")), "3D 命令箱 F5 试跑", null);
                 var forge = modelView.Controls.OfType<Forge3DView>().Single();
                 var beforeWires = Json.ToString(project.Blocks.Wires);
@@ -457,6 +570,112 @@ namespace ElectroForge.Desktop
             var terminal = new SchematicTerminal(instrumentId, pin);
             ChangeSchematic(() => SchematicConnections.Connect(Snapshot(), terminal, new SchematicTerminal(itemId, itemPin)));
             Pump(80);
+        }
+
+        internal static int RunBench2D(string outputJsonPath)
+        {
+            MuJoCoRuntime.ResetProbeCount();
+            var startupSw = System.Diagnostics.Stopwatch.StartNew();
+            using (var ws = new Workspace(false))
+            {
+                ws.Show();
+                ws.live.Checked = false;
+                ws.rerun.Stop();
+                ws.Pump(60);
+                startupSw.Stop();
+                var startupMs = startupSw.Elapsed.TotalMilliseconds;
+                var probeAfterStartup = MuJoCoRuntime.ProbeCount;
+                var mujocoDisabled = string.Equals(Environment.GetEnvironmentVariable("ELECTROFORGE_DISABLE_MUJOCO"), "1", StringComparison.OrdinalIgnoreCase);
+
+                var lines = new List<string>();
+                lines.Add("{");
+                lines.Add("  \"mujocoDisabled\": " + (mujocoDisabled ? "true" : "false") + ",");
+                lines.Add("  \"startup2dMs\": " + startupMs.ToString("F2", CultureInfo.InvariantCulture) + ",");
+                lines.Add("  \"mujocoProbeCountIn2D\": " + probeAfterStartup.ToString(CultureInfo.InvariantCulture) + ",");
+                lines.Add("  \"instrumentLatency\": [");
+
+                var counts = new[] { 1, 4, 8 };
+                for (var ci = 0; ci < counts.Length; ci++)
+                {
+                    var count = counts[ci];
+                    var proj = ws.CreateWorkspaceSample(Samples.Divider);
+                    ws.SetProject(proj, null);
+                    for (var k = 0; k < count; k++)
+                    {
+                        var kind = (k % 2 == 0) ? SchematicEditor.VoltmeterItem : SchematicEditor.ScopeItem;
+                        ws.AddSchematicItem(kind, new PointF(540 + (k % 4) * 70, 90 + (k / 4) * 140));
+                        var inst = ws.view.DisplayedProject.Oscilloscopes.Last();
+                        ws.WireInstrument(inst.Id, 0, ws.view.DisplayedProject.Parts[2].Id, 0);
+                        ws.WireInstrument(inst.Id, 1, ws.view.DisplayedProject.Parts[2].Id, 1);
+                    }
+                    ws.live.Checked = true;
+                    ws.rerun.Stop();
+                    var samples = new List<double>();
+                    for (var iter = 0; iter < 5; iter++)
+                    {
+                        var ohms = 1000.0 + (iter + 1) * 500.0;
+                        ws.project.Parts[2].Value = ohms;
+                        ws.circuit.Rows[2].Cells[4].Value = ohms.ToString(CultureInfo.InvariantCulture);
+                        var sw = System.Diagnostics.Stopwatch.StartNew();
+                        ws.Changed();
+                        ws.rerun.Stop();
+                        SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+                        var solveTask = ws.Run(false, "op");
+                        var iterDeadline = Environment.TickCount + 15000;
+                        while (!solveTask.IsCompleted && Environment.TickCount < iterDeadline)
+                        {
+                            Application.DoEvents();
+                            Thread.Sleep(1);
+                        }
+                        solveTask.GetAwaiter().GetResult();
+                        sw.Stop();
+                        samples.Add(sw.Elapsed.TotalMilliseconds);
+                    }
+                    samples.Sort();
+                    var mean = samples.Average();
+                    var p95 = samples[(int)Math.Min(samples.Count - 1, Math.Ceiling(samples.Count * 0.95) - 1)];
+                    lines.Add("    { \"instruments\": " + count + ", \"meanMs\": " + mean.ToString("F2", CultureInfo.InvariantCulture) +
+                        ", \"p95Ms\": " + p95.ToString("F2", CultureInfo.InvariantCulture) + " }" + (ci < counts.Length - 1 ? "," : ""));
+                }
+                lines.Add("  ],");
+
+                // Rapid 5-edit burst stale reading check
+                var stale = 0;
+                ws.live.Checked = true;
+                ws.rerun.Stop();
+                SynchronizationContext.SetSynchronizationContext(new WindowsFormsSynchronizationContext());
+                var firstRun = ws.Run(false, "op");
+                for (var e = 1; e <= 5; e++)
+                {
+                    ws.Pump(10);
+                    var ohms = 1000.0 + e * 600.0; // final = 4000 ohms
+                    ws.project.Parts[2].Value = ohms;
+                    ws.circuit.Rows[2].Cells[4].Value = ohms.ToString(CultureInfo.InvariantCulture);
+                    ws.Changed();
+                    if (ws.meterRevision > 0 && ws.meterRevision != ws.revision) stale++;
+                    if (ws.scopeRevision > 0 && ws.scopeRevision != ws.revision) stale++;
+                }
+                var deadline = Environment.TickCount + 15000;
+                while ((ws.running || ws.rerun.Enabled || !firstRun.IsCompleted || ws.lastSolvedRevision != ws.revision) &&
+                    Environment.TickCount < deadline)
+                {
+                    Application.DoEvents();
+                    Thread.Sleep(10);
+                }
+                if (ws.lastSolvedRevision != ws.revision || ws.meterRevision != ws.revision || ws.scopeRevision != ws.revision)
+                    stale++;
+                lines.Add("  \"rapidEditStaleCount\": " + stale.ToString(CultureInfo.InvariantCulture) + ",");
+                lines.Add("  \"finalProbeCountIn2D\": " + MuJoCoRuntime.ProbeCount.ToString(CultureInfo.InvariantCulture));
+                lines.Add("}");
+                var dir = Path.GetDirectoryName(outputJsonPath);
+                if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+                File.WriteAllLines(outputJsonPath, lines.ToArray(), System.Text.Encoding.UTF8);
+                ws.live.Checked = false;
+                ws.rerun.Stop();
+                ws.CloseAllInstrumentPanels();
+                ws.Hide();
+                return probeAfterStartup == 0 && MuJoCoRuntime.ProbeCount == 0 && stale == 0 ? 0 : 1;
+            }
         }
 
         private void PumpTask(Func<Task> start)

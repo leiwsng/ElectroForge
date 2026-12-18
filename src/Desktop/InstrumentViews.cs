@@ -51,16 +51,19 @@ namespace ElectroForge.Desktop
         private readonly Waveform chart = new Waveform { AccessibleName = "双通道示波器波形" };
         private readonly UiBusyOverlay busyOverlay = new UiBusyOverlay { Visible = false };
         private readonly UiPicker timebase, rangeA, rangeB, cursorChoice;
-        private readonly UiNumeric cursorA, cursorB;
+        private readonly UiNumeric cursorA, cursorB, timeOffset;
         private readonly Label connectionA = Readout(Theme.TraceA, "A 通道连接");
         private readonly Label connectionB = Readout(Theme.TraceB, "B 通道连接");
         private readonly Label delta = Readout(Theme.InkSoft, "双游标差值");
         private readonly Label statsA = Readout(Theme.TraceA, "A 通道统计");
         private readonly Label statsB = Readout(Theme.TraceB, "B 通道统计");
+        private readonly Label windowHint = Readout(Theme.Warning, "当前窗口变化提示");
         private readonly Label source = Readout(Theme.Muted, "示波器求解状态");
-        private readonly UiButton run, settings, csv, png;
+        private readonly UiButton run, settings, csv, png, panLeft, panRight, fullRange, jumpChange;
+        private readonly FlowLayoutPanel hintBanner;
         private Simulation simulation;
         private Signal traceA, traceB;
+        private double? detectedChangeSeconds;
         private string labelA = "A · 未接线", labelB = "B · 未接线";
         private bool quiet;
 
@@ -74,6 +77,9 @@ namespace ElectroForge.Desktop
         internal string StatsTextB { get { return statsB.Text; } }
         internal string TimebaseText { get { return timebase.Text; } }
         internal string RangeAText { get { return rangeA.Text; } }
+        internal string WindowHintText { get { return hintBanner != null && hintBanner.Visible ? windowHint.Text : ""; } }
+        internal double ScopeStartSeconds { get { return chart.ScopeStart(); } }
+        internal double ScopeEndSeconds { get { return chart.ScopeEnd(); } }
         internal void SetCursorSeconds(bool second, double seconds)
         {
             var box = second ? cursorB : cursorA;
@@ -88,6 +94,38 @@ namespace ElectroForge.Desktop
             timebase.SelectedIndex = index;
             return true;
         }
+
+        internal void SetTimeOffsetSeconds(double seconds)
+        {
+            var milliseconds = Math.Max(0m, (decimal)seconds * 1000m);
+            timeOffset.Value = Math.Max(timeOffset.Minimum, Math.Min(timeOffset.Maximum, milliseconds));
+        }
+
+        internal void ResetToFullRange()
+        {
+            quiet = true;
+            try
+            {
+                timebase.SelectedIndex = 0;
+                timeOffset.Value = 0;
+                instrument.TimebaseMsPerDiv = 0;
+                instrument.TimeOffsetSeconds = 0;
+            }
+            finally { quiet = false; }
+            Persist();
+        }
+
+        internal bool JumpToFirstChange()
+        {
+            if (!detectedChangeSeconds.HasValue || simulation == null || simulation.Time == null || simulation.Time.Count < 2)
+                return false;
+            var division = MillisecondsPerDivision[Math.Max(0, timebase.SelectedIndex)];
+            if (division <= 0) return false;
+            var span = division * 4 / 1000.0;
+            var targetStart = Math.Max(simulation.Time[0], detectedChangeSeconds.Value - span * 0.25);
+            SetTimeOffsetSeconds(targetStart - simulation.Time[0]);
+            return true;
+        }
         /// <summary>Rebound whenever the project list is deep-copied by an edit.</summary>
         internal SchematicInstrument Instrument { get { return instrument; } set { instrument = value; } }
 
@@ -98,8 +136,8 @@ namespace ElectroForge.Desktop
             this.changed = changed;
             Dock = DockStyle.Fill;
             BackColor = Theme.Surface;
-            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 8, Padding = new Padding(12, 8, 12, 6) };
-            for (var row = 0; row < 4; row++) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 9, Padding = new Padding(12, 8, 12, 6) };
+            for (var row = 0; row < 5; row++) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
@@ -111,11 +149,27 @@ namespace ElectroForge.Desktop
             timebase.AccessibleName = "示波器时基";
             timebase.Width = 118;
             timebase.SelectedIndex = InstrumentFormat.Nearest(MillisecondsPerDivision, instrument.TimebaseMsPerDiv);
+            timeOffset = new UiNumeric
+            {
+                Width = 92,
+                Minimum = 0,
+                Maximum = 1000000,
+                DecimalPlaces = 3,
+                Increment = 0.5M,
+                Value = Math.Max(0, Math.Min(1000000, (decimal)Math.Max(0, instrument.TimeOffsetSeconds) * 1000)),
+                AccessibleName = "时间起点（毫秒）"
+            };
+            panLeft = Workspace.Button("◀", delegate { PanWindow(-1); });
+            panLeft.AccessibleName = "向左平移时间窗口";
+            panRight = Workspace.Button("▶", delegate { PanWindow(1); });
+            panRight.AccessibleName = "向右平移时间窗口";
+            fullRange = Workspace.Button("回到全程", delegate { ResetToFullRange(); });
             this.run = Workspace.Button("运行瞬态", "play", delegate { run(); }, true);
             settings = Workspace.Button("瞬态设置…", "settings", delegate { configure(); });
             csv = Workspace.Button("导出 CSV", "export", delegate { Export(); });
             png = Workspace.Button("导出波形 PNG", "export", delegate { ExportImage(); });
-            var toolbar = Row(this.run, settings, csv, png, Workspace.BarLabel("时基"), timebase);
+            var toolbar = Row(this.run, settings, csv, png, Workspace.BarLabel("时基"), timebase,
+                Workspace.BarLabel("起点(ms)"), panLeft, timeOffset, panRight, fullRange);
             layout.Controls.Add(toolbar, 0, 0);
 
             rangeA = RangePicker("A", instrument.RangeA);
@@ -131,11 +185,19 @@ namespace ElectroForge.Desktop
             layout.Controls.Add(Row(Workspace.BarLabel("双游标"), cursorChoice,
                 Workspace.BarLabel("A"), cursorA, Workspace.BarLabel("B"), cursorB, delta), 0, 3);
 
+            jumpChange = Workspace.Button("跳到变化", delegate { JumpToFirstChange(); });
+            var jumpFull = Workspace.Button("回到全程", delegate { ResetToFullRange(); });
+            hintBanner = Row(windowHint, jumpChange, jumpFull);
+            hintBanner.Visible = false;
+            hintBanner.BackColor = Theme.SurfaceAlt;
+            hintBanner.Padding = new Padding(6, 2, 6, 2);
+            layout.Controls.Add(hintBanner, 0, 4);
+
             var chartHost = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, BackColor = Theme.Surface };
             chartHost.Controls.Add(chart);
             chartHost.Controls.Add(busyOverlay);
             busyOverlay.BringToFront();
-            layout.Controls.Add(chartHost, 0, 4);
+            layout.Controls.Add(chartHost, 0, 5);
             var measurements = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, AutoSize = true, Margin = Padding.Empty };
             measurements.Controls.Add(statsA, 0, 0);
             measurements.Controls.Add(statsB, 0, 1);
@@ -143,12 +205,26 @@ namespace ElectroForge.Desktop
             var statistics = new UiCheck { Text = "通道统计", AutoSize = true, Switch = true };
             statistics.CheckedChanged += delegate { measurements.Visible = statistics.Checked; };
             toolbar.Controls.Add(statistics);
-            layout.Controls.Add(measurements, 0, 5);
+            layout.Controls.Add(measurements, 0, 6);
             source.Dock = DockStyle.Fill;
-            layout.Controls.Add(source, 0, 6);
+            layout.Controls.Add(source, 0, 7);
             timebase.SelectedIndexChanged += delegate
             {
+                if (quiet) return;
                 instrument.TimebaseMsPerDiv = MillisecondsPerDivision[Math.Max(0, timebase.SelectedIndex)];
+                if (instrument.TimebaseMsPerDiv <= 0)
+                {
+                    quiet = true;
+                    try { timeOffset.Value = 0; }
+                    finally { quiet = false; }
+                    instrument.TimeOffsetSeconds = 0;
+                }
+                Persist();
+            };
+            timeOffset.ValueChanged += delegate
+            {
+                if (quiet) return;
+                instrument.TimeOffsetSeconds = (double)(timeOffset.Value / 1000m);
                 Persist();
             };
             rangeA.SelectedIndexChanged += delegate
@@ -239,15 +315,100 @@ namespace ElectroForge.Desktop
             RefreshChart();
         }
 
+        private void PanWindow(int divisions)
+        {
+            var division = MillisecondsPerDivision[Math.Max(0, timebase.SelectedIndex)];
+            if (division <= 0) return;
+            var next = timeOffset.Value + (decimal)(division * divisions);
+            timeOffset.Value = Math.Max(timeOffset.Minimum, Math.Min(timeOffset.Maximum, next));
+        }
+
         private void RefreshChart()
         {
             var a = Ranges[Math.Max(0, rangeA.SelectedIndex)];
             var b = Ranges[Math.Max(0, rangeB.SelectedIndex)];
             var division = MillisecondsPerDivision[Math.Max(0, timebase.SelectedIndex)];
+            var span = division == 0 ? (double?)null : division * 4 / 1000.0;
+            var fixedTimebase = span.HasValue;
+            double maxOffsetSeconds = 0;
+            if (fixedTimebase && simulation != null && simulation.Time != null && simulation.Time.Count >= 2)
+                maxOffsetSeconds = Math.Max(0, simulation.Time[simulation.Time.Count - 1] - simulation.Time[0] - span.Value);
+            quiet = true;
+            try
+            {
+                var maxOffsetMs = fixedTimebase ? (decimal)(maxOffsetSeconds * 1000.0) : 0m;
+                if (timeOffset.Maximum != Math.Max(0m, maxOffsetMs))
+                    timeOffset.Maximum = Math.Max(0m, maxOffsetMs);
+                var clampedMs = Math.Max(0m, Math.Min(timeOffset.Maximum, (decimal)Math.Max(0, instrument.TimeOffsetSeconds) * 1000m));
+                if (timeOffset.Value != clampedMs) timeOffset.Value = clampedMs;
+                instrument.TimeOffsetSeconds = fixedTimebase ? (double)(clampedMs / 1000m) : 0;
+                timeOffset.Increment = fixedTimebase ? Math.Max(0.01m, (decimal)division * 0.5m) : 0.5m;
+                timeOffset.Enabled = fixedTimebase && maxOffsetSeconds > 0;
+                panLeft.Enabled = fixedTimebase && timeOffset.Value > timeOffset.Minimum;
+                panRight.Enabled = fixedTimebase && timeOffset.Value < timeOffset.Maximum;
+                fullRange.Enabled = fixedTimebase;
+            }
+            finally { quiet = false; }
             chart.SetScope(simulation == null ? null : simulation.Time, traceA, traceB,
                 a == 0 ? (double?)null : a, b == 0 ? (double?)null : b,
-                division == 0 ? (double?)null : division * 4 / 1000);
+                span, instrument.TimeOffsetSeconds);
+            UpdateWindowHint(fixedTimebase);
             RefreshReadout();
+        }
+
+        private void UpdateWindowHint(bool fixedTimebase)
+        {
+            detectedChangeSeconds = null;
+            if (!fixedTimebase || simulation == null || simulation.Time == null || simulation.Time.Count < 2 ||
+                (traceA == null && traceB == null))
+            {
+                hintBanner.Visible = false;
+                return;
+            }
+            var start = chart.ScopeStart();
+            var end = chart.ScopeEnd();
+            var windowFlat = true;
+            var fullHasVariation = false;
+            double? earliestChange = null;
+            foreach (var trace in new[] { traceA, traceB })
+            {
+                if (trace == null || trace.Values == null || trace.Values.Count != simulation.Time.Count) continue;
+                var full = SignalMetrics.Analyze(simulation.Time, trace);
+                var window = SignalMetrics.Analyze(simulation.Time, trace, start, end);
+                if (!Circuit.Finite(full.PeakToPeak) || !Circuit.Finite(window.PeakToPeak)) continue;
+                var flatThreshold = Math.Max(1e-6, full.PeakToPeak * 1e-3);
+                if (full.PeakToPeak > flatThreshold * 5) fullHasVariation = true;
+                if (window.PeakToPeak > flatThreshold) windowFlat = false;
+                if (full.PeakToPeak > flatThreshold * 5)
+                {
+                    var baseline = trace.Values[0];
+                    for (var i = 1; i < trace.Values.Count; i++)
+                    {
+                        if (Math.Abs(trace.Values[i] - baseline) > flatThreshold)
+                        {
+                            if (!earliestChange.HasValue || simulation.Time[i] < earliestChange.Value)
+                                earliestChange = simulation.Time[i];
+                            break;
+                        }
+                    }
+                }
+            }
+            if (windowFlat && fullHasVariation)
+            {
+                detectedChangeSeconds = earliestChange;
+                var rangeText = (start * 1000).ToString("G4", CultureInfo.InvariantCulture) + "–" +
+                    (end * 1000).ToString("G4", CultureInfo.InvariantCulture) + " ms";
+                var changeText = earliestChange.HasValue
+                    ? "，全时程变化始于约 " + (earliestChange.Value * 1000).ToString("G4", CultureInfo.InvariantCulture) + " ms"
+                    : "";
+                windowHint.Text = "当前窗口无变化（" + rangeText + " 内基本平直" + changeText + "）";
+                jumpChange.Visible = earliestChange.HasValue;
+                hintBanner.Visible = true;
+            }
+            else
+            {
+                hintBanner.Visible = false;
+            }
         }
 
         private void RefreshReadout()
@@ -272,7 +433,7 @@ namespace ElectroForge.Desktop
                     (secondsB * 1000).ToString("G5", CultureInfo.InvariantCulture) + " ms    " + labelB.Substring(4);
                 var phaseDiff = simulation == null || traceA == null || traceB == null
                     ? double.NaN
-                    : SignalMetrics.PhaseDifferenceDegrees(simulation.Time, traceA, traceB, null, chart.ScopeEnd());
+                    : SignalMetrics.PhaseDifferenceDegrees(simulation.Time, traceA, traceB, chart.ScopeStart(), chart.ScopeEnd());
                 var phaseText = Circuit.Finite(phaseDiff)
                     ? " · 相位差(B−A) " + phaseDiff.ToString("+0.0;-0.0;0.0", CultureInfo.InvariantCulture) + "°" +
                       (Math.Abs(phaseDiff) < 0.5 ? "（同相）" : phaseDiff > 0 ? "（B超前）" : "（B滞后）")
@@ -311,7 +472,7 @@ namespace ElectroForge.Desktop
             var prefix = signal == null ? "—" : signal == traceA ? "A" : "B";
             if (simulation == null) return prefix + "  统计待重算";
             if (signal == null) return prefix + "  未接线";
-            var stats = SignalMetrics.Analyze(simulation.Time, signal, null, chart.ScopeEnd());
+            var stats = SignalMetrics.Analyze(simulation.Time, signal, chart.ScopeStart(), chart.ScopeEnd());
             var frequency = Circuit.Finite(stats.FrequencyHz) ? InstrumentFormat.Compact(stats.FrequencyHz, "Hz") : "周期不足";
             var peak = Math.Max(Math.Abs(stats.Maximum), Math.Abs(stats.Minimum));
             return prefix + "  峰值 " + InstrumentFormat.Compact(peak, "V") +
@@ -323,18 +484,44 @@ namespace ElectroForge.Desktop
 
         private void Export()
         {
+            if (simulation == null || (traceA == null && traceB == null)) return;
+            using (var dialog = new SaveFileDialog { Filter = "CSV 文件 (*.csv)|*.csv", DefaultExt = "csv", FileName = "electroforge-scope.csv" })
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                try { ExportTo(dialog.FileName); }
+                catch (Exception error) { MessageBox.Show(this, error.Message, "CSV 导出失败"); }
+            }
+        }
+
+        internal string ExportTo(string csvPath)
+        {
             var result = simulation;
             var signals = new List<Signal>();
             if (traceA != null) signals.Add(new Signal { Name = labelA, Unit = traceA.Unit, Values = traceA.Values });
             if (traceB != null) signals.Add(new Signal { Name = labelB, Unit = traceB.Unit, Values = traceB.Values });
-            if (result != null && signals.Count > 0)
-                Results.ExportCsv(this, result, signals, "electroforge-scope.csv",
-                    new MeasurementExportMetadata
-                    {
-                        Project = sourceProject,
-                        SourceLabel = "虚拟示波器",
-                        ReferenceSummary = labelA + "；" + labelB
-                    });
+            if (result == null || signals.Count == 0)
+                throw new InvalidOperationException("没有可导出的示波器波形。");
+            var division = MillisecondsPerDivision[Math.Max(0, timebase.SelectedIndex)];
+            var extraNotes = new List<string>();
+            if (division > 0 && result.Analysis == "tran" && result.Time != null && result.Time.Count >= 2)
+            {
+                var start = chart.ScopeStart();
+                var end = chart.ScopeEnd();
+                List<Signal> sliced;
+                result = MeasurementExport.SliceTransient(result, signals, start, end, out sliced);
+                signals = sliced;
+                extraNotes.Add("示波器显示窗口: " + (start * 1000).ToString("G5", CultureInfo.InvariantCulture) + " ms ～ " +
+                    (end * 1000).ToString("G5", CultureInfo.InvariantCulture) + " ms（固定时基 " +
+                    division.ToString("G4", CultureInfo.InvariantCulture) + " ms/格）");
+            }
+            return MeasurementExport.WriteCsvWithNotes(csvPath, result, signals,
+                new MeasurementExportMetadata
+                {
+                    Project = sourceProject,
+                    SourceLabel = "虚拟示波器",
+                    ReferenceSummary = labelA + "；" + labelB,
+                    ExtraNotes = extraNotes
+                });
         }
 
         private void ExportImage()
@@ -342,7 +529,13 @@ namespace ElectroForge.Desktop
             if (simulation == null || (traceA == null && traceB == null)) return;
             using (var save = new SaveFileDialog { Filter = "PNG 图片 (*.png)|*.png", FileName = "electroforge-scope.png" })
                 if (save.ShowDialog(this) == DialogResult.OK)
-                    chart.ExportPng(save.FileName);
+                    ExportImageTo(save.FileName);
+        }
+
+        internal void ExportImageTo(string pngPath)
+        {
+            if (simulation == null || (traceA == null && traceB == null)) return;
+            chart.ExportPng(pngPath);
         }
 
         internal static Label Readout(Color color, string name)

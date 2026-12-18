@@ -157,7 +157,116 @@ internal static class Verify
         VerifyPhaseB2Slice2(args.Length > 0 ? args[0] : null);
         VerifyDeliverabilityAndBenchmarks(solver, args.Length > 0 ? args[0] : null);
         VerifyP0SandboxAndClosedLoop(solver);
+        VerifyScopeRangeExport(solver);
+        VerifySchematicAutoLayoutAndRouting(solver);
         return 0;
+    }
+
+    private static void VerifySchematicAutoLayoutAndRouting(ISolver solver)
+    {
+        // Start from divider and deliberately pile instruments & parts on top of each other
+        var messy = Samples.Create(Samples.Divider);
+        foreach (var part in messy.Parts) { part.X = 200; part.Y = 200; }
+        var scope = SchematicConnections.PlaceInstrument(messy, SchematicInstrument.Scope, 200, 200);
+        var vm = SchematicConnections.PlaceInstrument(messy, SchematicInstrument.Voltmeter, 200, 200);
+        messy = SchematicConnections.Connect(messy, new SchematicTerminal(scope.Id, 0), new SchematicTerminal(messy.Parts[2].Id, 0));
+        messy = SchematicConnections.Connect(messy, new SchematicTerminal(scope.Id, 1), new SchematicTerminal(messy.Parts[2].Id, 1));
+        messy = SchematicConnections.Connect(messy, new SchematicTerminal(vm.Id, 0), new SchematicTerminal(messy.Parts[2].Id, 0));
+        messy = SchematicConnections.Connect(messy, new SchematicTerminal(vm.Id, 1), new SchematicTerminal(messy.Parts[2].Id, 1));
+
+        var beforeOp = solver.Run(messy, "op");
+        var beforeVout = Signal(beforeOp, "v(out)").Values[0];
+        var beforeAudit = SchematicLayout.Audit(messy);
+        if (beforeAudit.ItemOverlaps == 0)
+            throw new Exception("Messy piled-up layout must report item overlaps.");
+
+        var tidy = SchematicLayout.TidyLayout(messy, true);
+        var afterAudit = SchematicLayout.Audit(tidy);
+        if (afterAudit.ItemOverlaps != 0 || afterAudit.WireBodyCollisions != 0 || afterAudit.InstrumentDockingIssues != 0)
+            throw new Exception("TidyLayout failed to eliminate overlaps/collisions/docking issues: " +
+                "overlaps=" + afterAudit.ItemOverlaps + " bodyHits=" + afterAudit.WireBodyCollisions +
+                " docking=" + afterAudit.InstrumentDockingIssues + " findings=" + string.Join("; ", afterAudit.Findings));
+        if (afterAudit.Score < 90)
+            throw new Exception("TidyLayout score too low: " + afterAudit.Score);
+
+        var afterOp = solver.Run(tidy, "op");
+        Near(Signal(afterOp, "v(out)").Values[0], beforeVout, 1e-9, "TidyLayout preserves exact electrical v(out) (V)");
+
+        // Verify EngineeringSession agent tools: place_instrument, rotate_item, move_item, tidy_layout, auto_route
+        var session = new EngineeringSession(Samples.Create(Samples.Divider), solver);
+        var p1 = session.Apply(new EngineeringEdit { Revision = session.Revision, Operation = "place_instrument", Kind = SchematicInstrument.Scope, X = 180, Y = 180 });
+        var instId = p1.Oscilloscopes.Last().Id;
+        session.Apply(new EngineeringEdit { Revision = session.Revision, Operation = "move_item", Target = instId, X = 240, Y = 100 });
+        session.Apply(new EngineeringEdit { Revision = session.Revision, Operation = "rotate_item", Target = "R2", Rotation = 1 });
+        var pTidy = session.Apply(new EngineeringEdit { Revision = session.Revision, Operation = "tidy_layout" });
+        var sessionAudit = SchematicLayout.Audit(pTidy);
+        if (sessionAudit.ItemOverlaps != 0 || sessionAudit.WireBodyCollisions != 0)
+            throw new Exception("EngineeringSession tidy_layout left overlaps/collisions.");
+        Console.WriteLine("Schematic auto-layout, A* obstacle-avoiding router & audit (before=" + beforeAudit.Score +
+            " -> after=" + afterAudit.Score + "): OK");
+    }
+
+    private static void VerifyScopeRangeExport(ISolver solver)
+    {
+        // Build a real ngspice delayed-edge circuit: 50 Hz square-wave function generator (flat +5 V for 0..10 ms, drops to 0 V at 10 ms) across 1 kΩ divider
+        var proj = Project.Create("延迟阶跃验证");
+        proj.Stop = 0.015;
+        proj.Step = 0.0001;
+        var r1 = proj.Add(Circuit.Resistor, "in", "out", 1000.0);
+        var r2 = proj.Add(Circuit.Resistor, "out", "0", 1000.0);
+        var fg = SchematicConnections.PlaceInstrument(proj, SchematicInstrument.FunctionGenerator, 80, 160);
+        fg.Waveform = SchematicInstrument.WaveSquare;
+        fg.Amplitude = 2.5;
+        fg.OffsetVolts = 2.5;
+        fg.FrequencyHz = 50.0;
+        fg.DutyPercent = 50.0;
+        proj = SchematicConnections.Connect(proj, new SchematicTerminal(fg.Id, 0), new SchematicTerminal(r1.Id, 0));
+        proj = SchematicConnections.Connect(proj, new SchematicTerminal(fg.Id, 1), new SchematicTerminal(r2.Id, 1));
+        var tran = solver.Run(proj, "tran");
+        var vout = SimulationProbes.Voltage(tran, "out");
+
+        // 0.5..2.5 ms is completely flat at +2.5 V (before the 10 ms edge)
+        var flatStats = SignalMetrics.Analyze(tran.Time, vout, 0.0005, 0.0025);
+        if (flatStats.PeakToPeak > 1e-3)
+            throw new Exception("Flat window 0.5..2.5 ms before 10 ms edge must be flat, got p2p=" + flatStats.PeakToPeak);
+
+        // 9.0..11.0 ms brackets the 10 ms transition from 2.5 V down to 0 V
+        var stepStats = SignalMetrics.Analyze(tran.Time, vout, 0.009, 0.011);
+        Near(stepStats.Maximum, 2.5, 0.05, "Delayed edge window max (V)");
+        Near(stepStats.Minimum, 0.0, 0.05, "Delayed edge window min (V)");
+
+        List<Signal> slicedSignals;
+        var sliced = MeasurementExport.SliceTransient(tran, new[] { vout }, 0.009, 0.011, out slicedSignals);
+        Near(sliced.Time.First(), 0.009, 1e-9, "Sliced export start (s)");
+        Near(sliced.Time.Last(), 0.011, 1e-9, "Sliced export end (s)");
+        Near(slicedSignals[0].Values.First(), 2.5, 0.05, "Sliced export start value (V)");
+        Near(slicedSignals[0].Values.Last(), 0.0, 0.05, "Sliced export end value (V)");
+
+        var tmpCsv = Path.Combine(Path.GetTempPath(), "ef-scope-slice-" + Guid.NewGuid().ToString("N") + ".csv");
+        var tmpNotes = MeasurementExport.SidecarPath(tmpCsv);
+        try
+        {
+            MeasurementExport.WriteCsvWithNotes(tmpCsv, sliced, slicedSignals, new MeasurementExportMetadata
+            {
+                Project = proj,
+                SourceLabel = "虚拟示波器",
+                ExtraNotes = new List<string> { "示波器显示窗口: 9 ms ～ 11 ms" }
+            });
+            var rows = File.ReadAllLines(tmpCsv);
+            if (rows.Length < 10) throw new Exception("Sliced CSV has too few rows: " + rows.Length);
+            var t0 = double.Parse(rows[1].Split(',')[0], CultureInfo.InvariantCulture);
+            var t1 = double.Parse(rows[rows.Length - 1].Split(',')[0], CultureInfo.InvariantCulture);
+            Near(t0, 0.009, 1e-9, "CSV first row time (s)");
+            Near(t1, 0.011, 1e-9, "CSV last row time (s)");
+            var notes = File.ReadAllText(tmpNotes);
+            if (!notes.Contains("示波器显示窗口")) throw new Exception("Sidecar notes missing scope window annotation.");
+        }
+        finally
+        {
+            if (File.Exists(tmpCsv)) File.Delete(tmpCsv);
+            if (File.Exists(tmpNotes)) File.Delete(tmpNotes);
+        }
+        Console.WriteLine("Scope delayed-step windowing and CSV range export: OK");
     }
 
     private static void VerifyStatisticalAndDigital(ISolver solver)

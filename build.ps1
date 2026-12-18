@@ -56,7 +56,7 @@ Invoke-Compiler ($common + @('/target:winexe', '/r:System.Windows.Forms.dll', '/
     "/win32icon:$appIcon", "/resource:$appIcon,ElectroForge.ico",
     "/r:$core", "/r:$stage\HelixToolkit.Wpf.dll", "/out:$stage\ElectroForge.exe") + $wpf + $desktopSources)
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'src\Desktop\ElectroForge.exe.config') -Destination $stage
-Invoke-Compiler ($common + @('/target:exe', "/r:$core", "/out:$tools\ElectroForge.Cli.exe") + (Join-Path $PSScriptRoot 'src\Cli\Program.cs'))
+Invoke-Compiler ($common + @('/target:exe', '/r:System.Drawing.dll', "/r:$core", "/out:$tools\ElectroForge.Cli.exe") + (Join-Path $PSScriptRoot 'src\Cli\Program.cs') + (Join-Path $PSScriptRoot 'src\Desktop\GbSchematicExport.cs'))
 Invoke-Compiler ($common + @('/target:exe', "/r:$core", "/out:$work\Verify.exe") + (Join-Path $PSScriptRoot 'tests\Verify.cs'))
 Invoke-Compiler ($common + @('/target:library', "/r:$core", "/out:$examples\ElectroForge.Workshop.dll") + (Join-Path $PSScriptRoot 'examples\workshop\Workshop.cs'))
 Copy-Item -LiteralPath $core -Destination $tools

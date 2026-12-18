@@ -25,6 +25,99 @@ namespace ElectroForge.Core
             return Path.Combine(dir, stem + ".notes.txt");
         }
 
+        public static Simulation SliceTransient(Simulation result, IList<Signal> signals,
+            double fromSeconds, double toSeconds, out List<Signal> slicedSignals)
+        {
+            slicedSignals = new List<Signal>();
+            if (result == null || result.Analysis != "tran" || result.Time == null || result.Time.Count < 2 || signals == null)
+            {
+                if (signals != null) slicedSignals.AddRange(signals.Where(s => s != null));
+                return result;
+            }
+
+            var time = result.Time;
+            var totalStart = time[0];
+            var totalEnd = time[time.Count - 1];
+            var start = Math.Max(totalStart, Math.Min(totalEnd, fromSeconds));
+            var end = Math.Max(start, Math.Min(totalEnd, toSeconds));
+            if (end <= start || (start <= totalStart + 1e-12 && end >= totalEnd - 1e-12))
+            {
+                slicedSignals.AddRange(signals.Where(s => s != null));
+                return result;
+            }
+
+            var validSignals = signals.Where(s => s != null && s.Values != null && s.Values.Count == time.Count).ToList();
+            if (validSignals.Count == 0)
+            {
+                slicedSignals.AddRange(signals.Where(s => s != null));
+                return result;
+            }
+
+            var slicedTime = new List<double>();
+            var buffers = validSignals.Select(s => new List<double>()).ToList();
+            Action<double> addPoint = t =>
+            {
+                if (slicedTime.Count > 0 && Math.Abs(t - slicedTime[slicedTime.Count - 1]) <= 1e-15) return;
+                slicedTime.Add(t);
+                for (var s = 0; s < validSignals.Count; s++)
+                    buffers[s].Add(InterpolateAt(time, validSignals[s].Values, t));
+            };
+
+            addPoint(start);
+            var firstIndex = time.BinarySearch(start);
+            if (firstIndex < 0) firstIndex = ~firstIndex;
+            for (var i = firstIndex; i < time.Count; i++)
+            {
+                var t = time[i];
+                if (t <= start + 1e-15) continue;
+                if (t >= end - 1e-15) break;
+                slicedTime.Add(t);
+                for (var s = 0; s < validSignals.Count; s++)
+                    buffers[s].Add(validSignals[s].Values[i]);
+            }
+            addPoint(end);
+
+            for (var s = 0; s < validSignals.Count; s++)
+            {
+                slicedSignals.Add(new Signal
+                {
+                    Name = validSignals[s].Name,
+                    Unit = validSignals[s].Unit,
+                    Values = buffers[s]
+                });
+            }
+
+            return new Simulation
+            {
+                Analysis = result.Analysis,
+                Solver = result.Solver,
+                ElapsedMilliseconds = result.ElapsedMilliseconds,
+                Time = slicedTime,
+                Signals = slicedSignals.ToList(),
+                Warnings = result.Warnings != null ? new List<string>(result.Warnings) : null,
+                ModelNotes = result.ModelNotes != null ? new List<string>(result.ModelNotes) : null
+            };
+        }
+
+        private static double InterpolateAt(IList<double> time, IList<double> values, double target)
+        {
+            if (target <= time[0]) return values[0];
+            var last = time.Count - 1;
+            if (target >= time[last]) return values[last];
+            var lo = 0;
+            var hi = last;
+            while (lo + 1 < hi)
+            {
+                var mid = lo + (hi - lo) / 2;
+                if (time[mid] <= target) lo = mid;
+                else hi = mid;
+            }
+            var dt = time[hi] - time[lo];
+            if (dt <= 0) return values[lo];
+            var alpha = (target - time[lo]) / dt;
+            return values[lo] + (values[hi] - values[lo]) * alpha;
+        }
+
         public static string WriteCsvWithNotes(string csvPath, Simulation result, IList<Signal> signals,
             MeasurementExportMetadata metadata = null)
         {

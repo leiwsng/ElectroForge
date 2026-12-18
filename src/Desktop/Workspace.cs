@@ -58,11 +58,18 @@ namespace ElectroForge.Desktop
 
         private readonly bool deferredStartup;
         private StartupOverlay startupOverlay;
+        private bool blenderChecked;
+
+        private void EnsureBlenderPlugin()
+        {
+            if (blenderChecked) return;
+            blenderChecked = true;
+            if (BlenderPlugin.Find() != null) plugins.Register(new BlenderPlugin());
+        }
 
         internal Workspace(bool deferredStartup = false)
         {
             this.deferredStartup = deferredStartup;
-            if (!deferredStartup && BlenderPlugin.Find() != null) plugins.Register(new BlenderPlugin());
             Text = "ElectroForge";
             AccessibleName = "ElectroForge 中文电路工作台";
             StartPosition = FormStartPosition.CenterScreen;
@@ -192,11 +199,7 @@ namespace ElectroForge.Desktop
                         startupOverlay.SetProgress(0.22, "正在解析 KiCad 9.0 符号库…");
                         var preloaded = await Task.Run(() => ReadBundledLibraryFiles());
                         if (IsDisposed) return;
-                        startupOverlay.SetProgress(0.62, "正在检测本地扩展与渲染后端…");
-                        var hasBlender = await Task.Run(() => BlenderPlugin.Find() != null);
-                        if (IsDisposed) return;
-                        if (hasBlender) plugins.Register(new BlenderPlugin());
-                        startupOverlay.SetProgress(0.78, "正在构建元件库与默认工程…");
+                        startupOverlay.SetProgress(0.72, "正在构建元件库与默认工程…");
                         CanvasCommand(() => ApplyBundledLibrary(preloaded));
                         SetProject(CreateWorkspaceSample(Samples.Divider), null);
                         SetStage(0);
@@ -453,6 +456,14 @@ namespace ElectroForge.Desktop
             Text = "ElectroForge · " + name.Text.Trim() + " *";
             if (!simPaused)
             {
+                if (running || instrumentRunning)
+                {
+                    var cts = activeRunCancellation;
+                    if (cts != null)
+                    {
+                        try { cts.Cancel(); } catch (ObjectDisposedException) { }
+                    }
+                }
                 results.ShowResult(null);
                 InvalidateInstruments();
             }
@@ -883,11 +894,28 @@ namespace ElectroForge.Desktop
                     ShowMessage(busyTitle);
                 }
                 var token = cts.Token;
-                var solved = await Task.Run(() => ExecuteSolver(solver, next, mode, token));
+                var extraModes = live.Checked && next.Oscilloscopes != null
+                    ? next.Oscilloscopes.Select(InstrumentAnalysisMode).Where(m => m != mode).Distinct().ToList()
+                    : new List<string>();
+                var primaryTask = Task.Run(() => ExecuteSolver(solver, next, mode, token));
+                var extraTasks = extraModes.Select(extraMode => Task.Run(() =>
+                {
+                    try
+                    {
+                        return Tuple.Create(extraMode, ExecuteSolver(solver, next, extraMode, token), (Exception)null);
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception ex) { return Tuple.Create(extraMode, (Simulation)null, ex); }
+                })).ToList();
+
+                var solved = await primaryTask;
+                Tuple<string, Simulation, Exception>[] extraResults = extraTasks.Count > 0
+                    ? await Task.WhenAll(extraTasks)
+                    : new Tuple<string, Simulation, Exception>[0];
+
                 if (token.IsCancellationRequested) return;
                 if (revision != currentRevision || (!manual && (!live.Checked || simPaused))) return;
-                ShowSimulation(solved, next);
-                var meterErrors = live.Checked ? await RefreshLiveModes(next, solver, mode, currentRevision, token) : "";
+                var meterErrors = ApplySimulationBatch(solved, extraResults, next, currentRevision);
                 if (token.IsCancellationRequested || revision != currentRevision) return;
                 lastSolvedRevision = currentRevision;
                 lastSolveMs = (int)solved.ElapsedMilliseconds;
@@ -907,7 +935,10 @@ namespace ElectroForge.Desktop
                 ShowMessage((manual ? (mode == "tran" ? "瞬态仿真完成" : "仿真完成") : "实时仿真已更新") + " · " + solved.ElapsedMilliseconds + " ms" + brief +
                     (solved.Warnings != null && solved.Warnings.Count > 0 ? " · " + solved.Warnings.Count + " 条求解提示" : ""));
             }
-            catch (OperationCanceledException) { ShowMessage("已停止仿真"); }
+            catch (OperationCanceledException)
+            {
+                if (revision == currentRevision) ShowMessage("已停止仿真");
+            }
             catch (Exception error)
             {
                 if (revision == currentRevision)

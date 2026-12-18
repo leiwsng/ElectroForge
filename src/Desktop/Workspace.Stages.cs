@@ -122,6 +122,7 @@ namespace ElectroForge.Desktop
 
                     if (stage == 1)
                     {
+                        EnsureBlenderPlugin();
                         var needRender = modelStale;
                         if (project != null)
                         {
@@ -635,6 +636,8 @@ namespace ElectroForge.Desktop
                 new PaletteCommand("工程与扩展", "新建空白工程", "清空画布重新开始", "new", () => { Replace(Project.Create("未命名工程"), null); SetStage(0); }, "Ctrl+N"),
                 new PaletteCommand("工程与扩展", "打开工程…", ".efproj 工程文件", "open", Open, "Ctrl+O"),
                 new PaletteCommand("工程与扩展", "保存工程", "覆盖保存并保留 .bak 备份", "save", () => Save(), "Ctrl+S"),
+                new PaletteCommand("原理图布局", "整理布局与避障布线", "自动分区排布元件与外圈仪器，并正交避障布线", "compass", TidySchematicLayout),
+                new PaletteCommand("原理图布局", "自动避障布线", "保留元件位置，按最小交叉与避障重算所有导线路径", "bolt", AutoRouteSchematic),
                 new PaletteCommand("仿真与分析", currentStage == 1 ? "开始或停止 3D 试跑" : "运行仿真",
                     currentStage == 1 ? "运行或停止 MuJoCo 物理试跑" : "按当前分析模式调用 ngspice", "play", async () => await RunPrimaryAction(), "F5"),
                 new PaletteCommand("仿真与分析", "运行瞬态分析", "直接运行瞬态并刷新波形", "scope", async () => await Run(true, "tran"), "Shift+F5"),
