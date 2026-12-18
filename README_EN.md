@@ -6,6 +6,8 @@
 
 It combines a real **ngspice 47** circuit workbench (now powered by in-process **`libngspice` / `ngspice.dll`** for `< 1 ms` solves) with a real **MuJoCo 4.1.0** 3D rigid-body sandbox (`2 ms` fixed step), sharing a single project model, closed-loop control layer (**PWM, PID, sandboxed Script/FSM, Stepper & Servo**), CLI, and **MCP server** for AI agents.
 
+[Offline Guide (docs/guide.html)](docs/guide.html) · [Shortcuts & Manual (zh-CN)](docs/SHORTCUTS_AND_MANUAL.zh-CN.md) · [Benchmarks](docs/PERFORMANCE_BENCHMARKS.zh-CN.md) · [.NET 8/10 Migration](docs/DOTNET_MIGRATION_ASSESSMENT.zh-CN.md) · [Roadmap](ROADMAP.md)
+
 ---
 
 ## 30-Second Quick Start (No CLI / No Build Tools)
@@ -36,7 +38,8 @@ After extracting the portable ZIP (run `npm ci` once inside `tools/mcp`, require
 }
 ```
 
-> The second argument sandboxes AI file access to your project folder. `server.mjs` automatically locates the bundled `ElectroForge.Cli.exe` and `libngspice`.
+> - The second argument sandboxes AI file access to your project folder. `server.mjs` automatically locates the bundled `ElectroForge.Cli.exe` and `libngspice`.
+> - Once connected, you can ask your AI: *"Read `divider.efproj`, add a 2 kΩ resistor in parallel at the output node, run a real ngspice DC operating point, and tell me `v(out)` before and after."*
 
 ---
 
@@ -53,9 +56,58 @@ After extracting the portable ZIP (run `npm ci` once inside `tools/mcp`, require
 ### 3. In-Process `libngspice` 60 FPS Live Scope + 3D PID Closed-Loop Distance Control
 ![In-process libngspice 60 FPS live parameter drag and 3D PID distance holding](docs/assets/demo-pid-libngspice-60fps.gif)
 
+<details>
+<summary>Expand static UI screenshots (2D Schematic / Multi-Meter / AC Bode / 3D Sandbox)</summary>
+
+| 2D Circuit Workbench · Live Virtual Instruments & Scope | 3D Electromechanical Assembly & Physics Sandbox |
+| :---: | :---: |
+| ![2D Circuit Workbench and Live Scope](docs/assets/workbench-2d-scope.png) | ![3D Electromechanical Sandbox](docs/assets/workbench-3d-sandbox.png) |
+
+| Parallel Multi-Meter Measurement (Voltmeter / Ammeter / Dual Scope) | AC Frequency Sweep Magnitude & Phase Export (RC Low-Pass −3.01 dBV / −45°) |
+| :---: | :---: |
+| ![2D Live Multi-Meter](docs/assets/workbench-2d-meters.png) | ![AC Bode Dual Export](docs/assets/ac-bode-export.png) |
+
+</details>
+
 ---
 
 ## Architecture & Transparent Coupling Boundaries
+
+```mermaid
+flowchart LR
+  subgraph UI["Dual-Core Desktop Workbench (ElectroForge.exe)"]
+    W2D["2D Circuit Workbench\nKiCad 9 Symbols · 60 FPS Live Drag\nDC / Transient / AC Bode / Monte Carlo / Logic Analyzer"]
+    W3D["3D Electromechanical Sandbox (Forge3D)\nParametric Blocks · Multi-Assembly · Custom Channels\nPWM / PID / Script FSM / Stepper / Servo"]
+  end
+
+  subgraph CORE["Unified Electromechanical Core (ElectroForge.Core · net8.0 / net481)"]
+    ACT["Unified Actuator Contract\nDcBrushedActuatorModel (Shared 2D/3D)"]
+    COUP["500 Hz Real-Time Coupled Control Engine\nMulti-Domain KCL/KVL · MOSFET / H-Bridge / I²t Fuse\nPWM · PID · Script FSM · 3D Raycast/Bumper/Limit/Photo"]
+    OPT["Simulation-Driven Optimizer\nSandboxOptimizer + Transactional Rollback AI Copilot"]
+  end
+
+  subgraph SOLVERS["Real Physics & Circuit Solvers"]
+    SPICE["libngspice 47 (ngspice.dll in-process · <1 ms)\nAuto-fallback ngspice_con.exe · Checkpoint diff < 10⁻¹⁵"]
+    MJ["MuJoCo 4.1.0 (2 ms step)\nNative Slopes · True Gravity · Rigid-Body Contacts"]
+  end
+
+  subgraph EXT["AI & External Ecosystem"]
+    CLI["ElectroForge.Cli.exe"]
+    MCP["MCP Server (stdio)\nOpenAI / Gemini / Claude / Codex"]
+  end
+
+  W2D <--> SPICE
+  W2D <--> ACT
+  W3D <--> COUP
+  ACT <--> COUP
+  COUP <--> SPICE
+  COUP <--> MJ
+  OPT --> COUP
+  CLI --> CORE
+  MCP --> CLI
+```
+
+### Explicit Solver Boundaries & 3D Real-Time Scope
 
 ElectroForge intentionally documents its exact solver boundary so hardware and simulation engineers know what runs where:
 
@@ -91,27 +143,39 @@ Measured via `ElectroForge.Cli.exe benchmark-cosim 500` (see [full benchmark rep
 
 ---
 
-## Modern .NET 8/10 Multi-Targeting & Source Build (Developers)
+## Modern .NET 8/10 Multi-Targeting & Dual Build Paths
 
-`ElectroForge.Core` has **zero `.NET Framework`-only dependencies** (`System.Web.Extensions` and `Microsoft.VisualBasic` completely removed) and ships SDK-style multi-target projects ([`ElectroForge.sln`](ElectroForge.sln) targeting `net8.0` / `net8.0-windows` alongside `net481`, verified by `.github/workflows/dotnet8-ci.yml`).
+`ElectroForge.Core` has **zero `.NET Framework`-only dependencies** (`System.Web.Extensions` and `Microsoft.VisualBasic` completely removed) and supports two build workflows:
+
+1. **Modern .NET 8/10 SDK Build (Recommended for Dev & CI)**: Open [`ElectroForge.sln`](ElectroForge.sln) or run `dotnet build src/Core/ElectroForge.Core.csproj -f net8.0` (multi-targets `net8.0` / `net8.0-windows` alongside `net481`, verified by `.github/workflows/dotnet8-ci.yml`).
+2. **Zero-SDK Windows Fast Build**: [`build.ps1`](build.ps1) compiles and verifies everything using the built-in Windows `csc.exe` without requiring Visual Studio or the .NET SDK.
+
+---
+
+## Building from Source (Optional, for Developers)
+
+End users can simply download the portable ZIP above. If you want to modify the source, build locally, or run the full regression suite, expand the commands below:
 
 <details>
-<summary>Expand developer build, test & MCP regression commands</summary>
+<summary>Expand developer dependency fetch, build, packaging & E2E regression commands</summary>
 
 ```powershell
 # 1. Fetch & SHA-256 verify ngspice 47 (CLI + in-process ngspice.dll) and MuJoCo 4.1.0
 ./scripts/setup-deps.ps1
 
-# 2. Build Desktop, Core, CLI & run full libngspice + MuJoCo + Control Layer regression suite
+# 2. Build Desktop, Core, CLI, SDK & run full libngspice + MuJoCo + Control Layer regression suite
 ./build.ps1 -NgspiceRoot ./third_party/ngspice/Spice64
 
-# Or build with modern .NET 8 SDK:
-dotnet build ElectroForge.sln -c Release
+# 3. Package the ready-to-run portable ZIP & SHA256SUMS.txt
+./scripts/package-release.ps1 -Version 0.3.1 -NgspiceRoot ./third_party/ngspice/Spice64
 
-# 3. Optional: run MCP server & LLM rollback E2E tests
+# 4. Optional: run MCP server & LLM hallucination-rollback E2E tests
 npm.cmd --prefix mcp ci
 npm.cmd --prefix mcp test
 node ./scripts/agent/run-llm-e2e.mjs
+
+# 5. Optional: launch live ElectroForge.exe to re-record the 3 demo GIFs
+./scripts/generate-demo-gifs.ps1
 ```
 
 </details>
@@ -120,5 +184,7 @@ node ./scripts/agent/run-llm-e2e.mjs
 
 ## Documentation & License
 
-- [中文文档 (README.md)](README.md) · [Architecture](docs/ARCHITECTURE.md) · [Plugin API](docs/PLUGIN_API.md) · [Benchmarks](docs/PERFORMANCE_BENCHMARKS.zh-CN.md) · [.NET 8/10 Migration Status](docs/DOTNET_MIGRATION_ASSESSMENT.zh-CN.md) · [Roadmap](ROADMAP.md)
+- [中文文档 (README.md)](README.md) · [Shortcuts & Manual (zh-CN)](docs/SHORTCUTS_AND_MANUAL.zh-CN.md) · [Offline Interactive Guide](docs/guide.html)
+- [Benchmarks](docs/PERFORMANCE_BENCHMARKS.zh-CN.md) · [.NET 8/10 Migration Status](docs/DOTNET_MIGRATION_ASSESSMENT.zh-CN.md)
+- [Architecture](docs/ARCHITECTURE.md) · [Plugin API](docs/PLUGIN_API.md) · [Roadmap](ROADMAP.md) · [GitHub Repo Metadata](docs/GITHUB_REPO_METADATA.md)
 - Licensed under the [MIT License](LICENSE). See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for ngspice, MuJoCo, KiCad 9 symbols, and Helix Toolkit notices.
