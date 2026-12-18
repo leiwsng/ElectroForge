@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFrameworks>net8.0-windows;net481</TargetFrameworks>
+    <UseWindowsForms>true</UseWindowsForms>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>ElectroForge</AssemblyName>
+    <RootNamespace>ElectroForge.Desktop</RootNamespace>
+    <PlatformTarget>x64</PlatformTarget>
+    <ApplicationIcon>ElectroForge.ico</ApplicationIcon>
+    <ApplicationManifest>ElectroForge.manifest</ApplicationManifest>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <EmbeddedResource Include="ElectroForge.ico" LogicalName="ElectroForge.ico" />
+    <ProjectReference Include="..\Core\ElectroForge.Core.csproj" />
+    <PackageReference Include="HelixToolkit.Wpf" Version="2.27.3" />
+  </ItemGroup>
+
+  <ItemGroup Condition="'$(TargetFramework)' == 'net481'">
+    <Reference Include="System.Runtime.Serialization" />
+    <Reference Include="System.Xml" />
+    <Reference Include="System.IO.Compression" />
+    <Reference Include="System.IO.Compression.FileSystem" />
+  </ItemGroup>
+</Project>

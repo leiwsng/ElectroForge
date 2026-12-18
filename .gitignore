@@ -7,5 +7,8 @@ node_modules/
 *.user
 /third_party/mujoco/
 /third_party/ngspice/
+/third_party/ngspice-dll/
+bin/
+obj/
 MUJOCO_LOG.TXT
 /.agents/

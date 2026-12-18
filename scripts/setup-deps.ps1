@@ -27,6 +27,10 @@ $ngspiceUrl = 'https://sourceforge.net/projects/ngspice/files/ng-spice-rework/47
 $ngspiceSha256 = '59225971BD68CDD1199443649AA4615A9E6D684933F205AB49006A3942518F5A'
 $ngspiceDest = Join-Path $root 'third_party\ngspice\Spice64'
 
+$ngspiceDllUrl = 'https://sourceforge.net/projects/ngspice/files/ng-spice-rework/47/ngspice-47_dll_64.7z/download'
+$ngspiceDllSha256 = '5BF5EEC7DB989F74849CDB32F7DF62693F4F149CCEEEBCBD222EB35C2BB821EB'
+$ngspiceDllDest = Join-Path $root 'third_party\ngspice-dll\Spice64_dll\dll-vs\ngspice.dll'
+
 $mujocoUrl = 'https://github.com/google-deepmind/mujoco/releases/download/4.1.0/mujoco-4.1.0-windows-x86_64.zip'
 $mujocoDllSha256 = 'C1F15F74C7841926B06325033E6E0E7212B4C2DA369150D7F32484970F5DA41A'
 $mujocoDestDir = Join-Path $root 'third_party\mujoco\bin'
@@ -86,6 +90,35 @@ if (-not $SkipNgspice) {
             throw "解压后未找到 $existingExe，请检查目录结构。"
         }
         Write-Host "[OK] ngspice 47 已安装到 $ngspiceDest" -ForegroundColor Green
+    }
+
+    if (Test-Path -LiteralPath $ngspiceDllDest) {
+        Write-Host "[SKIP] libngspice (ngspice.dll) 已就绪: $ngspiceDllDest" -ForegroundColor Cyan
+    } else {
+        $dllArchive = Join-Path $cacheDir 'ngspice-47_dll_64.7z'
+        if (-not (Test-Path -LiteralPath $dllArchive)) {
+            Write-Host "[DL] 正在下载官方 ngspice 47 Shared DLL (libngspice)..."
+            Download-VerifiedFile $ngspiceDllUrl $dllArchive 'Wget/1.21.4'
+        }
+        Assert-Sha256 $dllArchive $ngspiceDllSha256 'ngspice-47_dll_64.7z'
+        $dllExtractRoot = Join-Path $root 'third_party\ngspice-dll'
+        New-Item -ItemType Directory -Force -Path $dllExtractRoot | Out-Null
+        $sevenZip = Get-Command 7z -ErrorAction SilentlyContinue
+        if (-not $sevenZip) {
+            $cand = @('C:\Program Files\7-Zip\7z.exe', 'C:\Program Files (x86)\7-Zip\7z.exe') | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+            if ($cand) { $sevenZip = @{ Source = $cand } }
+        }
+        if ($sevenZip) {
+            & $sevenZip.Source x $dllArchive "-o$dllExtractRoot" -y | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw '7z 解压 ngspice-47_dll_64.7z 失败。' }
+        } else {
+            & tar -xf $dllArchive -C $dllExtractRoot
+            if ($LASTEXITCODE -ne 0) { throw 'tar 解压 ngspice-47_dll_64.7z 失败。' }
+        }
+        if (-not (Test-Path -LiteralPath $ngspiceDllDest)) {
+            throw "解压后未找到 $ngspiceDllDest。"
+        }
+        Write-Host "[OK] libngspice (ngspice.dll) 已安装到 $ngspiceDllDest" -ForegroundColor Green
     }
 }
 

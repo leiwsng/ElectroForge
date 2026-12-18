@@ -1798,9 +1798,9 @@ namespace ElectroForge.Desktop
                     }
                     else
                     {
-                        var input = Microsoft.VisualBasic.Interaction.InputBox(
-                            "未配置外部多模态模型 API Key，请用逗号输入照片中可见零件描述（将自动匹配 24 种标准件，并进入人工确认）：",
+                        var input = PromptThemedInput(
                             "照片可见零件标注（离线模式）",
+                            "未配置外部多模态模型 API Key，请用逗号输入照片中可见零件描述（将自动匹配标准件，并进入人工确认）：",
                             "2020铝型材底盘, 3S锂电池 11.1V, 拨动开关, TT直流减速电机, 钢制传动轴, 608滚珠轴承, 65mm独立车轮, 万向轮");
                         if (string.IsNullOrWhiteSpace(input)) return;
                         var obs = input.Split(new[] { ',', '，', ';', '；' }, StringSplitOptions.RemoveEmptyEntries)
@@ -1839,6 +1839,74 @@ namespace ElectroForge.Desktop
                 {
                     System.Windows.Forms.MessageBox.Show(this, ex.Message, "照片识别与匹配失败");
                 }
+            }
+        }
+
+        private string PromptThemedInput(string title, string prompt, string defaultValue)
+        {
+            using (var dlg = new Form
+            {
+                Text = title,
+                StartPosition = FormStartPosition.CenterParent,
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                MaximizeBox = false,
+                MinimizeBox = false,
+                ShowInTaskbar = false,
+                ClientSize = new System.Drawing.Size(520, 175),
+                BackColor = Theme.Surface,
+                ForeColor = Theme.Ink,
+                Font = Font
+            })
+            {
+                var lbl = new Label
+                {
+                    Text = prompt,
+                    Left = 16,
+                    Top = 14,
+                    Width = 488,
+                    Height = 46,
+                    ForeColor = Theme.Ink
+                };
+                var box = new TextBox
+                {
+                    Text = defaultValue ?? "",
+                    Left = 16,
+                    Top = 66,
+                    Width = 488,
+                    Height = 44,
+                    Multiline = true,
+                    BackColor = Theme.SurfaceAlt,
+                    ForeColor = Theme.Ink,
+                    BorderStyle = BorderStyle.FixedSingle
+                };
+                var ok = new System.Windows.Forms.Button
+                {
+                    Text = "确定",
+                    DialogResult = DialogResult.OK,
+                    Left = 330,
+                    Top = 126,
+                    Width = 82,
+                    Height = 32,
+                    FlatStyle = FlatStyle.Flat,
+                    BackColor = Theme.Accent,
+                    ForeColor = System.Drawing.Color.White
+                };
+                var cancel = new System.Windows.Forms.Button
+                {
+                    Text = "取消",
+                    DialogResult = DialogResult.Cancel,
+                    Left = 422,
+                    Top = 126,
+                    Width = 82,
+                    Height = 32,
+                    FlatStyle = FlatStyle.Flat,
+                    BackColor = Theme.SurfaceAlt,
+                    ForeColor = Theme.Ink
+                };
+                dlg.Controls.AddRange(new Control[] { lbl, box, ok, cancel });
+                dlg.AcceptButton = ok;
+                dlg.CancelButton = cancel;
+                return dlg.ShowDialog(this) == DialogResult.OK ? box.Text : "";
             }
         }
 
@@ -1979,10 +2047,26 @@ namespace ElectroForge.Desktop
             propSelectedLabel.Text = "已选：" + (string.IsNullOrWhiteSpace(b.Label) ? def.Name : b.Label) +
                 " · 惯量 (" + props.Ixx.ToString("0.0E0", inv) + ", " + props.Iyy.ToString("0.0E0", inv) + ", " + props.Izz.ToString("0.0E0", inv) + ")";
             propMassBox.Text = props.MassKg.ToString("0.####", inv);
-            if (b.Type.StartsWith("battery_", StringComparison.OrdinalIgnoreCase))
+            if (b.Type.StartsWith("battery_", StringComparison.OrdinalIgnoreCase) || string.Equals(b.Type, "bench_source", StringComparison.OrdinalIgnoreCase))
             {
-                var defV = b.Type.Equals("battery_3s", StringComparison.OrdinalIgnoreCase) ? 11.1 : 7.4;
+                var defV = b.Type.Equals("battery_3s", StringComparison.OrdinalIgnoreCase) ? 11.1 : (b.Type.Equals("battery_2s", StringComparison.OrdinalIgnoreCase) ? 7.4 : 5.0);
                 propVoltBox.Text = MechanicalPhysicsCalculator.GetParam(b, "voltageV", defV).ToString("0.##", inv);
+            }
+            else if (string.Equals(b.Type, "ctrl_pwm", StringComparison.OrdinalIgnoreCase))
+            {
+                propVoltBox.Text = MechanicalPhysicsCalculator.GetParam(b, "dutyCycle", 0.5).ToString("0.###", inv);
+            }
+            else if (string.Equals(b.Type, "ctrl_pid", StringComparison.OrdinalIgnoreCase))
+            {
+                propVoltBox.Text = MechanicalPhysicsCalculator.GetParam(b, "kp", 2.0).ToString("0.###", inv);
+            }
+            else if (string.Equals(b.Type, "fuse_breaker", StringComparison.OrdinalIgnoreCase))
+            {
+                propVoltBox.Text = MechanicalPhysicsCalculator.GetParam(b, "ratedCurrentAmps", 5.0).ToString("0.##", inv);
+            }
+            else if (string.Equals(b.Type, "stepper_motor", StringComparison.OrdinalIgnoreCase))
+            {
+                propVoltBox.Text = MechanicalPhysicsCalculator.GetParam(b, "stepAngleDeg", 1.8).ToString("0.##", inv);
             }
             else
             {
@@ -2019,10 +2103,32 @@ namespace ElectroForge.Desktop
                 double auxVal;
                 if (double.TryParse((propVoltBox.Text ?? "").Trim(), NumberStyles.Float, inv, out auxVal) && auxVal >= 0)
                 {
-                    if (b.Type.StartsWith("battery_", StringComparison.OrdinalIgnoreCase))
+                    if (b.Type.StartsWith("battery_", StringComparison.OrdinalIgnoreCase) || string.Equals(b.Type, "bench_source", StringComparison.OrdinalIgnoreCase))
                         assembly.SetBlockParam(b.Id, "voltageV", auxVal);
+                    else if (string.Equals(b.Type, "ctrl_pwm", StringComparison.OrdinalIgnoreCase))
+                        assembly.SetBlockParam(b.Id, "dutyCycle", Math.Max(0.0, Math.Min(1.0, auxVal)));
+                    else if (string.Equals(b.Type, "ctrl_pid", StringComparison.OrdinalIgnoreCase))
+                        assembly.SetBlockParam(b.Id, "kp", auxVal);
+                    else if (string.Equals(b.Type, "fuse_breaker", StringComparison.OrdinalIgnoreCase))
+                        assembly.SetBlockParam(b.Id, "ratedCurrentAmps", Math.Max(0.1, auxVal));
+                    else if (string.Equals(b.Type, "stepper_motor", StringComparison.OrdinalIgnoreCase))
+                        assembly.SetBlockParam(b.Id, "stepAngleDeg", Math.Max(0.05, Math.Min(90.0, auxVal)));
                     else
                         assembly.SetBlockParam(b.Id, "loadTorqueNm", auxVal);
+                }
+                if (string.Equals(b.Type, "ctrl_script", StringComparison.OrdinalIgnoreCase))
+                {
+                    var editedScript = PromptThemedInput(
+                        "编辑控制脚本 / 状态机表达式 (" + (b.Label ?? b.Id) + ")",
+                        "可用变量：in1, in2, in3, t, state, s0..s3, prev, p0..p2；输出：out, out2。示例：state = in1 > 2.5 ? 1 : state; out = state > 0 ? 0 : 5; out2 = state > 0 ? 5 : 0",
+                        string.IsNullOrWhiteSpace(b.Script) ? "out = clamp(in1, 0, 5)" : b.Script);
+                    if (!string.IsNullOrWhiteSpace(editedScript))
+                    {
+                        string scriptErr;
+                        if (!ControlScriptEngine.Validate(editedScript, out scriptErr))
+                            throw new InvalidDataException("脚本语法校验失败：" + scriptErr);
+                        b.Script = editedScript.Trim();
+                    }
                 }
                 var matText = propMaterialPicker.SelectedItem as string;
                 if (!string.IsNullOrWhiteSpace(matText))
@@ -2046,6 +2152,7 @@ namespace ElectroForge.Desktop
             var menu = Theme.Menu();
             menu.Items.Add("模块化电动小车（阶段一验收：独立电机+轴+轴承+轮+旋转副）", null, delegate { LoadTemplateAssembly(BlockAssembly.DemoModularCar(), "模块化电动小车（独立电机/轴/轴承/轮与显式旋转副）"); });
             menu.Items.Add("双驱差速小车（65mm 集成轮 + 万向轮）", null, delegate { LoadTemplateAssembly(BlockAssembly.DemoCar(), "双驱差速小车（10 块积木，5 根导线）"); });
+            menu.Items.Add("PID 测距定距闭环小车（3D 测距 + PID + H 桥 + 挡墙）", null, delegate { LoadTemplateAssembly(BlockAssembly.DemoPidClosedLoopCar(), "PID 测距定距闭环小车（无需手操油门，自动控距）"); });
             menu.Items.Add("四驱越野越障小车（4×90mm 轮 + TB6612 + IMU）", null, delegate { LoadTemplateAssembly(BlockAssembly.Demo4wdOffroad(), "四驱越野小车（含 TB6612 驱动板与 IMU，已自动接线）"); });
             menu.Items.Add("电动丝杆升降台（60mm 推杆 + 平台）", null, delegate { LoadTemplateAssembly(BlockAssembly.DemoLiftPlatform(), "电动丝杆升降台（含 60mm 推杆，已自动接线）"); });
             menu.Items.Add("桌面双舵机机械臂（2×MG996R + 控制板）", null, delegate { LoadTemplateAssembly(BlockAssembly.DemoServoArm(), "桌面双舵机机械臂（含控制板与双舵机，已自动接线）"); });
@@ -3131,6 +3238,72 @@ namespace ElectroForge.Desktop
             var enc = new PngBitmapEncoder();
             enc.Frames.Add(BitmapFrame.Create(rtb));
             using (var ms = new MemoryStream()) { enc.Save(ms); return ms.ToArray(); }
+        }
+
+        internal void LoadDemoAssembly(BlockAssembly next, string desc, double yawDeg = -62.0, double pitchDeg = 18.0, double dist = 0.78)
+        {
+            LoadTemplateAssembly(next, desc);
+            camYawDeg = yawDeg;
+            camPitchDeg = pitchDeg;
+            camDistance = dist;
+            ApplyCameraTransform();
+            var fe = host != null ? host.Child as System.Windows.FrameworkElement : null;
+            if (fe != null) fe.UpdateLayout();
+        }
+
+        internal void StartDemoRun(int throttlePct, int steerPct)
+        {
+            if (!runMode) ToggleRunMode();
+            liveTimer.Stop();
+            if (throttleSlider != null) throttleSlider.Value = Math.Max(throttleSlider.Minimum, Math.Min(throttleSlider.Maximum, throttlePct));
+            if (steerSlider != null) steerSlider.Value = Math.Max(steerSlider.Minimum, Math.Min(steerSlider.Maximum, steerPct));
+            if (powerSwitch != null) powerSwitch.Checked = true;
+            var fe = host != null ? host.Child as System.Windows.FrameworkElement : null;
+            if (fe != null) fe.UpdateLayout();
+        }
+
+        internal void StepDemoTicks(int ticks)
+        {
+            for (var i = 0; i < ticks; i++) OnLiveTick();
+            var fe = host != null ? host.Child as System.Windows.FrameworkElement : null;
+            if (fe != null) fe.UpdateLayout();
+        }
+
+        internal void StopDemoRun()
+        {
+            if (runMode) ToggleRunMode();
+            liveTimer.Stop();
+        }
+
+        internal void CompositeViewportInto(System.Drawing.Bitmap formBitmap, Control formRoot)
+        {
+            var rootVisual = host != null ? host.Child as System.Windows.FrameworkElement : null;
+            if (host == null || !host.Visible || rootVisual == null) return;
+            var w = Math.Max(1, (int)Math.Round(rootVisual.ActualWidth));
+            var h = Math.Max(1, (int)Math.Round(rootVisual.ActualHeight));
+            if (w <= 1 || h <= 1) return;
+            rootVisual.UpdateLayout();
+            var rtb = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+            rtb.Render(rootVisual);
+            var enc = new PngBitmapEncoder();
+            enc.Frames.Add(BitmapFrame.Create(rtb));
+            using (var ms = new MemoryStream())
+            {
+                enc.Save(ms);
+                ms.Position = 0;
+                using (var vpBmp = new System.Drawing.Bitmap(ms))
+                using (var g = System.Drawing.Graphics.FromImage(formBitmap))
+                {
+                    var screenPt = host.PointToScreen(System.Drawing.Point.Empty);
+                    var formPt = formRoot.PointToClient(screenPt);
+                    // Account for non-client border offset if DrawToBitmap captures full window
+                    var winOrigin = formRoot.Location;
+                    var clientScreen = formRoot.PointToScreen(System.Drawing.Point.Empty);
+                    var offsetX = clientScreen.X - winOrigin.X;
+                    var offsetY = clientScreen.Y - winOrigin.Y;
+                    g.DrawImage(vpBmp, formPt.X + offsetX, formPt.Y + offsetY, host.Width, host.Height);
+                }
+            }
         }
 
         private async void RunAiVisualReview()

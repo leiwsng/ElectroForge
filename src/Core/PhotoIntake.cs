@@ -6,7 +6,6 @@ using System.Linq;
 using System.Runtime.Serialization;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
-using System.Web.Script.Serialization;
 
 namespace ElectroForge.Core
 {
@@ -421,8 +420,7 @@ namespace ElectroForge.Core
             if (start < 0 || end <= start) return list;
             try
             {
-                var jss = new JavaScriptSerializer();
-                var arr = jss.DeserializeObject(text.Substring(start, end - start + 1)) as object[];
+                var arr = MiniJson.DeserializeObject(text.Substring(start, end - start + 1)) as object[];
                 if (arr == null) return list;
                 var idx = 1;
                 foreach (var entry in arr)

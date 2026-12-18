@@ -248,7 +248,7 @@ namespace ElectroForge.Desktop
         {
             if (status == "verified_pass") return "实算通过";
             if (status == "verified_fail") return "实算未全部达标";
-            if (status == "unverified") return "未运行仿真";
+            if (status == "unverified") return "未完整验证";
             return status ?? "草稿";
         }
 

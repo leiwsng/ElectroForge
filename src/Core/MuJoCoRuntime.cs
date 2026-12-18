@@ -695,6 +695,8 @@ namespace ElectroForge.Core
         internal readonly Dictionary<string, double> FuseThermalAccumSeconds = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
         internal readonly HashSet<string> TrippedFuses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         internal readonly Dictionary<string, bool> SensorLatchStates = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        internal readonly Dictionary<string, double> StepperAngleRad = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+        internal readonly Dictionary<string, bool> StepperPrevStepHigh = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
         internal LogicBlockRuntimeState LogicState = new LogicBlockRuntimeState();
 
         public void SetChannel(string name, double value)
@@ -713,11 +715,26 @@ namespace ElectroForge.Core
 
         public void ClearDomainPower() { DomainPowerOverrides.Clear(); }
 
+        public double GetStepperAngleRad(string blockId)
+        {
+            double a;
+            return !string.IsNullOrEmpty(blockId) && StepperAngleRad.TryGetValue(blockId, out a) ? a : 0.0;
+        }
+
+        public double GetLogicOutput(string blockId, string terminal = "OUT")
+        {
+            double v;
+            return LogicState != null && !string.IsNullOrEmpty(blockId) &&
+                LogicState.LastOutputs.TryGetValue(blockId + "." + (terminal ?? "OUT"), out v) ? v : 0.0;
+        }
+
         public void ResetProtectionState()
         {
             FuseThermalAccumSeconds.Clear();
             TrippedFuses.Clear();
             SensorLatchStates.Clear();
+            StepperAngleRad.Clear();
+            StepperPrevStepHigh.Clear();
             LogicState = new LogicBlockRuntimeState();
         }
 

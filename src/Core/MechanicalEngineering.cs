@@ -544,6 +544,7 @@ namespace ElectroForge.Core
         public IDictionary<string, int> DynamicPolarityOverrides { get; set; }
         public IDictionary<string, bool> DynamicActiveBrake { get; set; }
         public IDictionary<string, double> DynamicExtraSeriesResistanceOhm { get; set; }
+        public IDictionary<string, double> StepperTargetAnglesRad { get; set; }
         public HashSet<string> TrippedFuseBlockIds { get; set; }
         public double StepDtSeconds { get; set; }
 
@@ -1020,10 +1021,38 @@ namespace ElectroForge.Core
                         double vb = 0;
                         if (!dynOpen[idx] && act.PowerStatus == PowerConnectionStatus.Closed && domV.TryGetValue(act.PowerDomainId, out vb))
                         {
-                            var outVal = act.Demand(throttle, steer, channels) * act.MaxCtrl;
+                            var outVal = uCmds[idx] * act.MaxCtrl;
                             ctrlOut[act.Index] = outVal;
                             reading.BusVolts = vb;
                             reading.NetTorqueNm = outVal;
+                        }
+                    }
+                    else if (act.Kind == "stepper")
+                    {
+                        double vb = 0;
+                        if (!dynOpen[idx] && act.PowerStatus == PowerConnectionStatus.Closed && domV.TryGetValue(act.PowerDomainId, out vb))
+                        {
+                            double targetAngle;
+                            var stpElecId = !string.IsNullOrEmpty(act.ElectricalBlockId) ? act.ElectricalBlockId : act.BlockId;
+                            if (context != null && context.StepperTargetAnglesRad != null &&
+                                (context.StepperTargetAnglesRad.TryGetValue(act.BlockId, out targetAngle) ||
+                                 context.StepperTargetAnglesRad.TryGetValue(stpElecId, out targetAngle)))
+                            {
+                                ctrlOut[act.Index] = Clamp(targetAngle, -act.MaxCtrl, act.MaxCtrl);
+                            }
+                            else
+                            {
+                                ctrlOut[act.Index] = uCmds[idx] * Math.PI;
+                            }
+                            var holdCurrent = Math.Min(1.2, Math.Max(0.15, vb / 24.0));
+                            reading.BusVolts = vb;
+                            reading.ArmatureCurrentAmps = holdCurrent;
+                            reading.SupplyCurrentAmps = holdCurrent;
+                            reading.NetTorqueNm = ctrlOut[act.Index];
+                            totalI += holdCurrent;
+                            totalElecW += vb * holdCurrent;
+                            domI[act.PowerDomainId] += holdCurrent;
+                            domW[act.PowerDomainId] += vb * holdCurrent;
                         }
                     }
                 }

@@ -1139,6 +1139,20 @@ namespace ElectroForge.Core
                     plan.Actuators.Add(new CompiledActuatorSpec { Index = actuators.Count, DofIndex = dofIdx, BlockId = a.Id, ElectricalBlockId = a.Id, BlockType = a.Type, Name = name + "_servo", Kind = "hinge", Side = side, MaxCtrl = maxCtrl, ChassisBodyName = parentBody });
                     actuators.Add("<position name=\"" + name + "_servo\" joint=\"" + jointName + "\" kp=\"12\" ctrlrange=\"" + f(ctrlLo) + " " + f(ctrlHi) + "\"/>");
                 }
+                else if (d.Kind == "stepper")
+                {
+                    jointName = name + "_stepper_joint";
+                    var hasLim = explicitCst != null && explicitCst.HasLimits;
+                    var lo = hasLim ? explicitCst.LowerLimit : -628.3185;
+                    var hi = hasLim ? explicitCst.UpperLimit : 628.3185;
+                    var damp = explicitCst != null ? Math.Max(0.0, explicitCst.Damping) : 0.04;
+                    var kp = Math.Max(1.0, MechanicalPhysicsCalculator.GetParam(a, "kp", 18.0));
+                    var limAttr = hasLim ? (" range=\"" + f(lo) + " " + f(hi) + "\"") : "";
+                    sb.AppendLine(indent + "  <joint name=\"" + jointName + "\" type=\"hinge\" axis=\"" + axStr + "\"" +
+                        limAttr + " damping=\"" + f(damp) + "\"" + stiffAttr + flAttr + "/>");
+                    plan.Actuators.Add(new CompiledActuatorSpec { Index = actuators.Count, DofIndex = dofIdx, BlockId = a.Id, ElectricalBlockId = a.Id, BlockType = a.Type, Name = name + "_stepper", Kind = "stepper", Side = side, MaxCtrl = 628.3185, ChassisBodyName = parentBody });
+                    actuators.Add("<position name=\"" + name + "_stepper\" joint=\"" + jointName + "\" kp=\"" + f(kp) + "\" ctrlrange=\"" + f(lo) + " " + f(hi) + "\"/>");
+                }
                 else if (d.Kind == "caster")
                 {
                     jointName = name + "_ball";
@@ -1165,8 +1179,8 @@ namespace ElectroForge.Core
             }
             EmitArticulatedGeom(sb, name, a, d, g, f, indent + "  ");
 
-            // Attach downstream structural payload/link clusters carried by hinge/linear/rail/spring blocks (e.g. multi-joint arm or lift stage)
-            if (d.Kind == "hinge" || d.Kind == "linear" || d.Kind == "rail" || d.Kind == "spring")
+            // Attach downstream structural payload/link clusters carried by hinge/stepper/linear/rail/spring blocks (e.g. multi-joint arm or lift stage)
+            if (d.Kind == "hinge" || d.Kind == "stepper" || d.Kind == "linear" || d.Kind == "rail" || d.Kind == "spring")
             {
                 for (var chIdx = 0; chIdx < clusters.Count; chIdx++)
                 {
@@ -1339,6 +1353,8 @@ namespace ElectroForge.Core
                 var wheels = grp.Where(b => b.Type == "wheel_65" || b.Type == "wheel_90" || b.Type == "dc_motor_tt").OrderBy(b => b.Y).ToList();
                 var linears = grp.Where(b => b.Type == "linear_actuator").ToList();
                 var servos = grp.Where(b => b.Type == "hinge_servo").ToList();
+                var steppers = grp.Where(b => b.Type == "stepper_motor").ToList();
+                var pwms = grp.Where(b => b.Type == "ctrl_pwm").ToList();
                 var poweredSensors = grp.Where(b => b.Type == "sensor_imu" || b.Type == "sensor_distance" || b.Type == "sensor_photo").ToList();
 
                 // Positive rail: Battery[+] -> (optional Switch[IN->OUT]) -> (optional Fuse[IN->OUT])
@@ -1409,6 +1425,13 @@ namespace ElectroForge.Core
                     tryWire(servos[i].Id, "GND", bat.Id, "-");
                     if (mcu != null)
                         tryWire(mcu.Id, i % 2 == 0 ? "PWM1" : "PWM2", servos[i].Id, "SIG");
+                }
+                for (var i = 0; i < steppers.Count; i++)
+                {
+                    tryWire(posBlockId, posTerm, steppers[i].Id, "VCC");
+                    tryWire(steppers[i].Id, "GND", bat.Id, "-");
+                    if (pwms.Count > 0)
+                        tryWire(pwms[i % pwms.Count].Id, "OUT", steppers[i].Id, "STEP");
                 }
                 foreach (var s in poweredSensors)
                 {
@@ -1495,6 +1518,43 @@ namespace ElectroForge.Core
             a.Wire(wR.Id, "M-", bat.Id, "-");
             a.Inputs.Add(new BlockInput { BlockId = sw.Id, Source = "key:Space", Action = "toggle" });
             a.AutoGenerateConstraints();
+            return a;
+        }
+
+        /// <summary>Closed-loop PID distance-keeping rover: 3D distance sensor -> PID controller -> H-bridge -> dual wheels facing wall obstacle.</summary>
+        public static BlockAssembly DemoPidClosedLoopCar()
+        {
+            var a = DemoCar();
+            a.Wires.Clear();
+            var bat = a.Instances.First(b => b.Type == "battery_3s");
+            var sw = a.Instances.First(b => b.Type == "switch_toggle");
+            var wheels = a.Instances.Where(b => b.Type == "wheel_65").ToList();
+            var hb = a.Place("driver_hbridge", 1, 1, 3);
+            hb.Label = "H 桥驱动器";
+            var dist = a.Place("sensor_distance", 5, 1, 1);
+            dist.Label = "前向测距传感器";
+            dist.Params = new Dictionary<string, double> { { "rangeMeters", 0.60 }, { "triggerDistanceM", 0.14 } };
+            var pid = a.Place("ctrl_pid", 3, 3, 2);
+            pid.Label = "PID 定距控制器";
+            pid.Params = new Dictionary<string, double>
+            {
+                { "kp", 3.0 }, { "ki", 0.25 }, { "kd", 0.06 },
+                { "setpoint", 1.0 }, { "outMin", -5.0 }, { "outMax", 5.0 }
+            };
+            a.Wire(bat.Id, "+", sw.Id, "IN");
+            a.Wire(sw.Id, "OUT", hb.Id, "VM");
+            a.Wire(hb.Id, "GND", bat.Id, "-");
+            a.Wire(sw.Id, "OUT", dist.Id, "VCC");
+            a.Wire(dist.Id, "GND", bat.Id, "-");
+            a.Wire(dist.Id, "OUT", pid.Id, "PV");
+            a.Wire(pid.Id, "OUT", hb.Id, "IN1");
+            foreach (var w in wheels) { a.Wire(hb.Id, "OUT1", w.Id, "M+"); a.Wire(hb.Id, "OUT2", w.Id, "M-"); }
+            a.Environment = BlockEnvironment.Default();
+            a.Environment.Obstacles.Add(new TerrainObstacle
+            {
+                Id = "pid_target_wall", Kind = "box", X = 0.45, Y = 0.04, LengthX = 0.04, WidthY = 0.60, HeightZ = 0.22,
+                Rgba = "0.86 0.34 0.22 1"
+            });
             return a;
         }
 
@@ -1796,6 +1856,7 @@ namespace ElectroForge.Core
         [DataMember(Name = "materialId", EmitDefaultValue = false, Order = 8)] public string MaterialId { get; set; }
         [DataMember(Name = "params", EmitDefaultValue = false, Order = 9)] public Dictionary<string, double> Params { get; set; }
         [DataMember(Name = "designator", EmitDefaultValue = false, Order = 10)] public string Designator { get; set; }
+        [DataMember(Name = "script", EmitDefaultValue = false, Order = 12)] public string Script { get; set; }
     }
 
     [DataContract]
@@ -2354,7 +2415,7 @@ namespace ElectroForge.Core
         public string[] Terminals;
         public MechanicalPort[] Ports;
 
-        public bool IsArticulated { get { return Kind == "wheel" || Kind == "caster" || Kind == "hinge" || Kind == "linear" || Kind == "gear" || Kind == "spring" || Kind == "rail"; } }
+        public bool IsArticulated { get { return Kind == "wheel" || Kind == "caster" || Kind == "hinge" || Kind == "stepper" || Kind == "linear" || Kind == "gear" || Kind == "spring" || Kind == "rail"; } }
     }
 
     public static class BlockCatalog
@@ -2390,6 +2451,7 @@ namespace ElectroForge.Core
             new BlockDefinition { Type = "wheel_90", Name = "775 电机 + 90mm 越野轮", Category = "驱动与关节", Kind = "wheel", DefaultMaterialId = MaterialCatalog.RubberNbr, SizeX = 4, SizeY = 2, SizeZ = 4, MassKg = 0.220, RadiusMeters = 0.045, WidthMeters = 0.036, GearRatio = 20, AxisY = 1, Actuated = true, Terminals = new[] { "M+", "M-" }, Rgba = "0.14 0.16 0.20 1" },
             new BlockDefinition { Type = "caster_wheel", Name = "万向从动轮 40mm", Category = "驱动与关节", Kind = "caster", DefaultMaterialId = MaterialCatalog.RubberNbr, SizeX = 2, SizeY = 2, SizeZ = 2, MassKg = 0.035, RadiusMeters = 0.020, WidthMeters = 0.016, AxisY = 1, Actuated = false, Rgba = "0.42 0.46 0.52 1" },
             new BlockDefinition { Type = "hinge_servo", Name = "MG996R 舵机铰链", Category = "驱动与关节", Kind = "hinge", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 2, SizeY = 1, SizeZ = 2, MassKg = 0.055, AxisY = 1, Actuated = true, Terminals = new[] { "VCC", "GND", "SIG" }, Rgba = "0.16 0.48 0.42 1" },
+            new BlockDefinition { Type = "stepper_motor", Name = "NEMA-17 步进电机", Category = "驱动与关节", Kind = "stepper", DefaultMaterialId = MaterialCatalog.Steel45, SizeX = 2, SizeY = 2, SizeZ = 2, MassKg = 0.180, AxisY = 1, Actuated = true, Terminals = new[] { "VCC", "GND", "STEP", "DIR", "EN" }, Rgba = "0.22 0.26 0.34 1" },
             new BlockDefinition { Type = "linear_actuator", Name = "电动推杆 60mm", Category = "驱动与关节", Kind = "linear", DefaultMaterialId = MaterialCatalog.Aluminum6061, SizeX = 4, SizeY = 1, SizeZ = 1, MassKg = 0.140, AxisX = 1, Actuated = true, Terminals = new[] { "M+", "M-" }, Rgba = "0.30 0.52 0.68 1" },
 
             // 电气与控制
@@ -2417,7 +2479,11 @@ namespace ElectroForge.Core
             new BlockDefinition { Type = "logic_gate", Name = "组合逻辑门 (AND/OR/NOT/XOR)", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 1, SizeY = 1, SizeZ = 1, MassKg = 0.005, Terminals = new[] { "IN1", "IN2", "OUT" }, Rgba = "0.28 0.52 0.78 1" },
             new BlockDefinition { Type = "logic_comparator", Name = "滞回比较器", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 1, SizeY = 1, SizeZ = 1, MassKg = 0.005, Terminals = new[] { "IN", "OUT" }, Rgba = "0.34 0.62 0.70 1" },
             new BlockDefinition { Type = "logic_sr_latch", Name = "SR 锁存器 (状态保持)", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 1, SizeY = 2, SizeZ = 1, MassKg = 0.006, Terminals = new[] { "S", "R", "Q", "QN" }, Rgba = "0.48 0.36 0.76 1" },
-            new BlockDefinition { Type = "logic_delay", Name = "定时延时控制块", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 1, SizeY = 1, SizeZ = 1, MassKg = 0.005, Terminals = new[] { "IN", "OUT" }, Rgba = "0.56 0.42 0.68 1" }
+            new BlockDefinition { Type = "logic_delay", Name = "定时延时控制块", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 1, SizeY = 1, SizeZ = 1, MassKg = 0.005, Terminals = new[] { "IN", "OUT" }, Rgba = "0.56 0.42 0.68 1" },
+            // 实时机电控制层（PWM / PID / 轻量脚本状态机）
+            new BlockDefinition { Type = "ctrl_pwm", Name = "PWM 脉宽调制发生器", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 1, SizeY = 1, SizeZ = 1, MassKg = 0.006, Terminals = new[] { "DUTY", "EN", "OUT" }, Rgba = "0.18 0.62 0.78 1" },
+            new BlockDefinition { Type = "ctrl_pid", Name = "PID 闭环控制模块", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 2, SizeY = 1, SizeZ = 1, MassKg = 0.008, Terminals = new[] { "SP", "PV", "OUT" }, Rgba = "0.16 0.54 0.64 1" },
+            new BlockDefinition { Type = "ctrl_script", Name = "脚本/状态机控制块", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 2, SizeY = 1, SizeZ = 1, MassKg = 0.007, Terminals = new[] { "IN1", "IN2", "IN3", "OUT", "OUT2" }, Rgba = "0.36 0.44 0.78 1" }
         }.ToDictionary(d => d.Type, StringComparer.OrdinalIgnoreCase);
 
         public static void RegisterCustom(BlockDefinition definition)

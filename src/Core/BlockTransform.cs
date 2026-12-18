@@ -136,6 +136,7 @@ namespace ElectroForge.Core
                 MaterialId = src.MaterialId,
                 Params = src.Params == null ? null : new Dictionary<string, double>(src.Params, StringComparer.OrdinalIgnoreCase),
                 Designator = src.Designator,
+                Script = src.Script,
                 VisualMesh = mesh
             };
         }

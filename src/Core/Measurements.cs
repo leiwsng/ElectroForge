@@ -4,7 +4,6 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.Serialization;
-using Microsoft.VisualBasic.FileIO;
 
 namespace ElectroForge.Core
 {
@@ -54,34 +53,29 @@ namespace ElectroForge.Core
                 throw new IOException("测量文件不存在或超过 2 MiB。");
             var data = new List<Measurement>();
             var keys = new HashSet<Tuple<string, double?>>();
-            using (var csv = new TextFieldParser(path))
+            var rows = CsvReader.ReadFile(path);
+            if (rows.Count == 0 || !rows[0].Fields.SequenceEqual(new[] { "signal", "time_s", "value", "unit", "tolerance" }))
+                throw new InvalidDataException("测量 CSV 表头须为 signal,time_s,value,unit,tolerance。直流数据留空 time_s。");
+            for (var r = 1; r < rows.Count; r++)
             {
-                csv.SetDelimiters(",");
-                csv.HasFieldsEnclosedInQuotes = true;
-                var header = csv.ReadFields();
-                if (header == null || !header.SequenceEqual(new[] { "signal", "time_s", "value", "unit", "tolerance" }))
-                    throw new InvalidDataException("测量 CSV 表头须为 signal,time_s,value,unit,tolerance。直流数据留空 time_s。");
-                while (!csv.EndOfData)
-                {
-                    var line = csv.LineNumber;
-                    var row = csv.ReadFields();
-                    double value, tolerance, time = 0;
-                    if (row == null || row.Length != 5 || string.IsNullOrWhiteSpace(row[0]) || row[0].Length > 80 ||
-                        !double.TryParse(row[2], NumberStyles.Float, CultureInfo.InvariantCulture, out value) ||
-                        !double.TryParse(row[4], NumberStyles.Float, CultureInfo.InvariantCulture, out tolerance) ||
-                        !Circuit.Finite(tolerance) || tolerance < 1e-15 || !Circuit.Finite(value) || Math.Abs(value) > 1e9 ||
-                        (row[1].Length > 0 && (!double.TryParse(row[1], NumberStyles.Float, CultureInfo.InvariantCulture, out time) ||
-                                              !Circuit.Finite(time) || time < 0)))
-                        throw new InvalidDataException("测量 CSV 第 " + line + " 行数据无效。");
-                    var scale = row[3] == "mV" || row[3] == "mA" ? 0.001 : 1.0;
-                    var unit = scale < 1 ? row[3].Substring(1) : row[3];
-                    var stamp = row[1].Length == 0 ? (double?)null : time;
-                    if ((unit != "V" && unit != "A") || !keys.Add(Tuple.Create(row[0].ToLowerInvariant(), stamp)) ||
-                        (data.Count > 0 && data[0].Time.HasValue != stamp.HasValue) || data.Count >= 10000)
-                        throw new InvalidDataException("第 " + line + " 行单位、采样类型或测量标识无效。");
-                    data.Add(new Measurement { Signal = row[0], Time = stamp, Value = value * scale,
-                        Unit = unit, Tolerance = tolerance * scale });
-                }
+                var line = rows[r].LineNumber;
+                var row = rows[r].Fields;
+                double value, tolerance, time = 0;
+                if (row == null || row.Length != 5 || string.IsNullOrWhiteSpace(row[0]) || row[0].Length > 80 ||
+                    !double.TryParse(row[2], NumberStyles.Float, CultureInfo.InvariantCulture, out value) ||
+                    !double.TryParse(row[4], NumberStyles.Float, CultureInfo.InvariantCulture, out tolerance) ||
+                    !Circuit.Finite(tolerance) || tolerance < 1e-15 || !Circuit.Finite(value) || Math.Abs(value) > 1e9 ||
+                    (row[1].Length > 0 && (!double.TryParse(row[1], NumberStyles.Float, CultureInfo.InvariantCulture, out time) ||
+                                          !Circuit.Finite(time) || time < 0)))
+                    throw new InvalidDataException("测量 CSV 第 " + line + " 行数据无效。");
+                var scale = row[3] == "mV" || row[3] == "mA" ? 0.001 : 1.0;
+                var unit = scale < 1 ? row[3].Substring(1) : row[3];
+                var stamp = row[1].Length == 0 ? (double?)null : time;
+                if ((unit != "V" && unit != "A") || !keys.Add(Tuple.Create(row[0].ToLowerInvariant(), stamp)) ||
+                    (data.Count > 0 && data[0].Time.HasValue != stamp.HasValue) || data.Count >= 10000)
+                    throw new InvalidDataException("第 " + line + " 行单位、采样类型或测量标识无效。");
+                data.Add(new Measurement { Signal = row[0], Time = stamp, Value = value * scale,
+                    Unit = unit, Tolerance = tolerance * scale });
             }
             if (data.Count == 0) throw new InvalidDataException("测量文件中没有数据。");
             return data;

@@ -193,6 +193,18 @@ namespace ElectroForge.Core
                 horn.PitchDegrees = hornDeg;
                 prims.Add(horn);
             }
+            else if (t == "stepper_motor")
+            {
+                spinMarker = true;
+                movable = true;
+                // NEMA-17 style square black stator body + silver aluminum endcaps + brass D-shaft + index flag
+                prims.Add(Box("stator_body", "static", 0, 0, 0, lx * 0.92, ly * 0.64, lz * 0.92, "0.14 0.16 0.20 1", "anodized_alu"));
+                prims.Add(Box("front_flange", "static", 0, ly * 0.36, 0, lx * 0.96, ly * 0.16, lz * 0.96, "0.74 0.78 0.84 1", "brushed_metal"));
+                prims.Add(Box("rear_cap", "static", 0, -ly * 0.36, 0, lx * 0.94, ly * 0.14, lz * 0.94, "0.68 0.72 0.78 1", "brushed_metal"));
+                prims.Add(Cyl("pilot_boss", "rotor", 0, ly * 0.46, 0, Math.Min(lx, lz) * 0.26, 0.004, 0, 1, 0, "0.80 0.84 0.88 1", "brushed_metal"));
+                prims.Add(Cyl("output_shaft", "rotor", 0, ly * 0.54, 0, 0.0028, 0.014, 0, 1, 0, "0.86 0.76 0.32 1", "brass"));
+                prims.Add(Box("step_index_arm", "rotor", lx * 0.22, ly * 0.58, 0, lx * 0.44, 0.003, 0.005, "0.94 0.34 0.18 1", "paint_accent"));
+            }
             else if (t == "linear_actuator")
             {
                 movable = true;

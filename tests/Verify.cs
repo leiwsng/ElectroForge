@@ -164,6 +164,7 @@ internal static class Verify
         VerifyEngineeringPackageAndVisualDiff();
         VerifyPhaseDEngineeringAssistant(solver);
         VerifyPhaseEPhotoTwinAndDiagnosis();
+        VerifyLibNgspiceAndControlLayer(solver);
         return 0;
     }
 
@@ -208,10 +209,14 @@ internal static class Verify
             !provReport.Contains("实测读数") || !provReport.Contains("仿真结果"))
             throw new Exception("E3 provenance report must explicitly separate all 4 evidence sections.");
 
-        // 2. E4 20-sample independent diagnosis benchmark (synthetic vs field_desensitized split)
+        // 2. E4 20-sample synthetic diagnosis benchmark (synthetic_clean vs synthetic_jittered split)
         var eval = EmDiagnosisBenchmark.Run20SampleEvaluation();
-        if (eval.TotalSamples != 20 || eval.SyntheticCount != 10 || eval.FieldDesensitizedCount != 10)
-            throw new Exception("E4 benchmark must evaluate 20 samples (10 synthetic + 10 field_desensitized).");
+        if (eval.TotalSamples != 20 || eval.SyntheticCleanCount != 10 || eval.SyntheticJitteredCount != 10)
+            throw new Exception("E4 benchmark must evaluate 20 samples (10 synthetic_clean + 10 synthetic_jittered).");
+        if (!string.Equals(eval.DataOrigin, "synthetic_simulation_only", StringComparison.Ordinal))
+            throw new Exception("E4 benchmark must explicitly declare DataOrigin = synthetic_simulation_only.");
+        if (eval.Results.Any(r => r.Split != "synthetic_clean" && r.Split != "synthetic_jittered"))
+            throw new Exception("E4 benchmark sample splits must only use synthetic_clean or synthetic_jittered.");
         if (eval.FalsePositiveRate > 0.0)
             throw new Exception("E4 healthy baseline false positive rate must be 0, got " + eval.FalsePositiveRate);
         if (eval.FalseNegativeRate > 0.1)
@@ -222,9 +227,17 @@ internal static class Verify
             throw new Exception("E4 fault top-1 accuracy below 85%: " + eval.FaultTop1Accuracy);
 
         Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-            "Phase E PhotoTwin & 20-Sample Diagnosis (E1/E3 reconcile 1/1/{0} + E4 20 samples: syn={1:P0}, field={2:P0}, FPR={3:P0}, FNR={4:P0}, ambigPrompt={5:P0}, top1={6:P0}, {7:0.#} ms): OK",
-            rec.OccludedInsufficientCount, eval.SyntheticAccuracy, eval.FieldDesensitizedAccuracy,
+            "Phase E PhotoTwin & 20-Sample Synthetic Diagnosis (E1/E3 reconcile 1/1/{0} + E4 20 synthetic samples: clean={1:P0}, jittered={2:P0}, FPR={3:P0}, FNR={4:P0}, ambigPrompt={5:P0}, top1={6:P0}, {7:0.#} ms): OK",
+            rec.OccludedInsufficientCount, eval.SyntheticCleanAccuracy, eval.SyntheticJitteredAccuracy,
             eval.FalsePositiveRate, eval.FalseNegativeRate, eval.AmbiguousPromptRate, eval.FaultTop1Accuracy, eval.TotalWallMs));
+    }
+
+    private sealed class FailingSolver : ISolver
+    {
+        public Simulation Run(Project project, string analysis)
+        {
+            throw new InvalidOperationException("simulated ngspice solver failure");
+        }
     }
 
     private static void VerifyPhaseDEngineeringAssistant(ISolver solver)
@@ -244,8 +257,39 @@ internal static class Verify
                 .Select(r => r.Id + "(exp=" + r.ExpectedOutcome + ",got=" + r.ActualStatus + ")");
             throw new Exception("D4 frozen 20-task suite had mismatches: " + string.Join(", ", missed));
         }
+
+        // Regression 1: Missing or failing SPICE solver must yield "unverified" (never "verified_pass")
+        var car = BlockAssembly.DemoCar();
+        var prompt = "设计一台平地差速小车，要求位移至少 0.2 m，最低母线电压 >= 8 V";
+        var noSolverRep = EngineeringDesignAssistant.GenerateAndEvaluateCandidates(car, prompt, null, 2);
+        if (noSolverRep.Status != "unverified" || noSolverRep.Candidates.Any(c => c.VerificationStatus == "verified_pass"))
+            throw new Exception("Missing solver must produce unverified status (never verified_pass), got: " + noSolverRep.Status);
+        if (noSolverRep.Candidates.All(c => c.UnverifiedItems == null || c.UnverifiedItems.Count == 0))
+            throw new Exception("Missing solver must record explicit UnverifiedItems.");
+
+        var failSolverRep = EngineeringDesignAssistant.GenerateAndEvaluateCandidates(car, prompt, new FailingSolver(), 2);
+        if (failSolverRep.Status != "unverified" || failSolverRep.Candidates.Any(c => c.VerificationStatus == "verified_pass"))
+            throw new Exception("Failing ngspice solver must produce unverified status (never verified_pass), got: " + failSolverRep.Status);
+        if (failSolverRep.Candidates.Any(c => c.NgspiceSolved))
+            throw new Exception("Failing ngspice solver must keep NgspiceSolved = false.");
+
+        // Regression 2: Zero bus voltage (0 V / open power circuit) must fail MinBusVolts check
+        var deadBusCar = BlockAssembly.DemoCar();
+        deadBusCar.Wires.Clear(); // open circuit -> 0 V bus
+        var spec = EngineeringDesignAssistant.ParseRequirement("设计一台平地差速小车，最低母线电压 >= 8 V");
+        spec.MinDistanceMeters = 0.0; // isolate bus voltage check
+        var zeroBusEval = EngineeringDesignAssistant.EvaluateCandidate(
+            1, "零母线反例", "断开供电导线验证 0 V 母线拦截", deadBusCar, car, spec, solver, MuJoCoRuntime.Probe().Available);
+        if (zeroBusEval.MinBusVolts > 0.1)
+            throw new Exception("Zero-bus regression setup expected MinBusVolts <= 0.1 V, got " + zeroBusEval.MinBusVolts);
+        if (zeroBusEval.VerificationStatus != "verified_fail")
+            throw new Exception("Zero bus voltage must be marked verified_fail, got: " + zeroBusEval.VerificationStatus);
+        if (zeroBusEval.FailureReasons == null || !zeroBusEval.FailureReasons.Any(r => r.Contains("最低母线电压偏低")))
+            throw new Exception("Zero bus voltage must record explicit minimum bus voltage failure, got: " +
+                string.Join("；", zeroBusEval.FailureReasons ?? new List<string>()));
+
         Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-            "Phase D AI Design Assistant (D1 parse + D2 multi-candidate + D4 20/20 frozen tasks, pass={0}, conflict={1}, unsupported={2}, falseVerified=0, {3:0.#} ms): OK",
+            "Phase D AI Design Assistant (D1 parse + D2 multi-candidate + D4 20/20 frozen tasks + solver-fail/zero-bus regressions, pass={0}, conflict={1}, unsupported={2}, falseVerified=0, {3:0.#} ms): OK",
             eval.VerifiedPassCount, eval.ConflictDetectedCount, eval.UnsupportedDetectedCount, eval.TotalWallMs));
     }
 
@@ -280,6 +324,26 @@ internal static class Verify
                         throw new Exception("Reloaded project.efproj from engineering package lost fidelity.");
                 }
             }
+
+            // Atomic overwrite: overwriting an existing zip succeeds, and a locked destination must not lose original data
+            var overwriteManifest = EngineeringPackageExporter.ExportZip(climber, zipPath, frames);
+            if (!File.Exists(zipPath) || overwriteManifest.Entries.Count < 6)
+                throw new Exception("Engineering package overwrite failed.");
+            var originalBytes = File.ReadAllBytes(zipPath);
+            bool lockRejected = false;
+            using (var lockStream = new FileStream(zipPath, FileMode.Open, FileAccess.Read, FileShare.None))
+            {
+                try { EngineeringPackageExporter.ExportZip(climber, zipPath, frames); }
+                catch (IOException) { lockRejected = true; }
+                catch (UnauthorizedAccessException) { lockRejected = true; }
+            }
+            if (!lockRejected)
+                throw new Exception("ExportZip should fail when destination archive is exclusively locked.");
+            if (!File.Exists(zipPath) || !File.ReadAllBytes(zipPath).SequenceEqual(originalBytes))
+                throw new Exception("Failed overwrite must preserve original engineering package intact without data loss.");
+            var leftoverTmp = Directory.GetFiles(Path.GetDirectoryName(zipPath), Path.GetFileName(zipPath) + ".tmp.*");
+            if (leftoverTmp.Length != 0)
+                throw new Exception("Failed overwrite must clean up temporary package files.");
         }
         finally { if (File.Exists(zipPath)) File.Delete(zipPath); }
 
@@ -3890,5 +3954,188 @@ internal static class Verify
         finally { if (File.Exists(kicadTmp)) File.Delete(kicadTmp); }
 
         Console.WriteLine("P1 Iterative SandboxOptimizer + KiCad 9 schema/ERC validation: OK");
+    }
+
+    private static void VerifyLibNgspiceAndControlLayer(SpiceSolver solver)
+    {
+        // 1. MiniJson & CsvReader self-test (verifies zero Framework-only dependency replacements)
+        var jsonRound = MiniJson.Serialize(new Dictionary<string, object>
+        {
+            { "name", "ElectroForge 中文 \"test\"\nline2" },
+            { "nums", new object[] { 1, 2.5, -3 } },
+            { "flag", true },
+            { "empty", null }
+        });
+        var parsedObj = MiniJson.DeserializeObject(jsonRound) as Dictionary<string, object>;
+        if (parsedObj == null || !Equals(parsedObj["flag"], true) || parsedObj["empty"] != null ||
+            !(parsedObj["nums"] is object[]) || ((object[])parsedObj["nums"]).Length != 3 ||
+            !((string)parsedObj["name"]).Contains("中文"))
+            throw new Exception("MiniJson round-trip failed.");
+        var csvRows = CsvReader.Read(new StringReader("a,b,c\n\"hello, world\",\"quote \"\"ok\"\"\",42\n"));
+        if (csvRows.Count != 2 || csvRows[1].Fields[0] != "hello, world" || csvRows[1].Fields[1] != "quote \"ok\"" || csvRows[1].Fields[2] != "42")
+            throw new Exception("CsvReader RFC-4180 parse failed.");
+
+        // 2. libngspice (in-process ngspice.dll) vs subprocess (ngspice_con.exe) numerical parity
+        var bin = SpiceSolver.Find();
+        var dll = NativeNgspiceRuntime.FindDll(bin);
+        if (!string.IsNullOrEmpty(dll) && !string.IsNullOrEmpty(bin) && bin.EndsWith("ngspice_con.exe", StringComparison.OrdinalIgnoreCase))
+        {
+            var dllSolver = new SpiceSolver(bin, true);
+            var subSolver = new SpiceSolver(bin, false);
+            var div = Samples.Create(Samples.Divider);
+            var rc = Samples.Create(Samples.Rc);
+            var opDll = dllSolver.Run(div, "op");
+            var opSub = subSolver.Run(div, "op");
+            Near(Signal(opDll, "v(out)").Values[0], Signal(opSub, "v(out)").Values[0], 1e-12, "libngspice vs exe OP v(out) parity");
+            Near(Signal(opDll, "i(v1)").Values[0], Signal(opSub, "i(v1)").Values[0], 1e-12, "libngspice vs exe OP i(v1) parity");
+
+            var trDll = dllSolver.Run(rc, "tran");
+            var trSub = subSolver.Run(rc, "tran");
+            Near(Sample(trDll, "v(out)", 0.001), Sample(trSub, "v(out)", 0.001), 1e-9, "libngspice vs exe TRAN v(out)@1ms parity");
+
+            var acDll = dllSolver.Run(rc, "ac");
+            var acSub = subSolver.Run(rc, "ac");
+            if (acDll.FrequencyHz.Count != acSub.FrequencyHz.Count)
+                throw new Exception("libngspice vs exe AC point count mismatch.");
+            Near(Signal(acDll, "v(out)").Values[acDll.FrequencyHz.Count / 2],
+                Signal(acSub, "v(out)").Values[acSub.FrequencyHz.Count / 2], 1e-10, "libngspice vs exe AC mid-band parity");
+            if (opDll.Solver.IndexOf("libngspice", StringComparison.OrdinalIgnoreCase) < 0)
+                throw new Exception("Expected in-process libngspice solver tag, got: " + opDll.Solver);
+        }
+
+        // 3. ControlScriptEngine validation & FSM execution check
+        string scriptErr;
+        if (!ControlScriptEngine.Validate("state = in1 > 2.5 ? 1 : state; out = state > 0 ? 0 : 5; out2 = state > 0 ? 5 : 0", out scriptErr))
+            throw new Exception("Valid FSM script rejected: " + scriptErr);
+        if (ControlScriptEngine.Validate("badvar = 123", out scriptErr))
+            throw new Exception("Invalid target variable must be rejected by ControlScriptEngine.");
+
+        if (!MuJoCoRuntime.Probe().Available) return;
+
+        // 4. PWM -> power_mosfet -> wheel_65 duty-cycle speed modulation in real MuJoCo 4.1.0
+        Func<double, double> runPwmCar = (duty) =>
+        {
+            var a = BlockAssembly.DemoCar();
+            a.Wires.Clear();
+            var bat = a.Instances.First(b => b.Type == "battery_3s");
+            var sw = a.Instances.First(b => b.Type == "switch_toggle");
+            var wheels = a.Instances.Where(b => b.Type == "wheel_65").ToList();
+            var mos = a.Place("power_mosfet", 4, 1, 2);
+            var pwm = a.Place("ctrl_pwm", 4, 2, 2);
+            pwm.Params = new Dictionary<string, double> { { "frequencyHz", 200.0 }, { "dutyCycle", duty }, { "highV", 5.0 } };
+            a.Wire(bat.Id, "+", sw.Id, "IN");
+            a.Wire(sw.Id, "OUT", mos.Id, "D");
+            a.Wire(pwm.Id, "OUT", mos.Id, "G");
+            foreach (var w in wheels) { a.Wire(mos.Id, "S", w.Id, "M+"); a.Wire(w.Id, "M-", bat.Id, "-"); }
+            var rep = MuJoCoSession.RunCoupledScenario(a, 0.8, 1.0, 0.0, true, null);
+            return rep.FinalX;
+        };
+        var xLowDuty = runPwmCar(0.25);
+        var xHighDuty = runPwmCar(0.90);
+        if (xHighDuty <= xLowDuty + 0.08 || xLowDuty <= 0.02)
+            throw new Exception("PWM duty modulation failed: x(25%)=" + xLowDuty.ToString("0.000", CultureInfo.InvariantCulture) + " m, x(90%)=" + xHighDuty.ToString("0.000", CultureInfo.InvariantCulture) + " m");
+
+        // 5. sensor_distance -> ctrl_pid -> driver_hbridge -> wheel_65 smooth closed-loop wall approach
+        {
+            var a = BlockAssembly.DemoCar();
+            a.Wires.Clear();
+            var bat = a.Instances.First(b => b.Type == "battery_3s");
+            var sw = a.Instances.First(b => b.Type == "switch_toggle");
+            var wheels = a.Instances.Where(b => b.Type == "wheel_65").ToList();
+            var hb = a.Place("driver_hbridge", 1, 1, 3);
+            var dist = a.Place("sensor_distance", 5, 1, 1);
+            dist.Params = new Dictionary<string, double> { { "rangeMeters", 0.60 }, { "triggerDistanceM", 0.14 } };
+            var pid = a.Place("ctrl_pid", 3, 3, 2);
+            // Distance sensor outputs higher V when closer (0..1.2 V analog, 5 V when <= 0.14 m);
+            // invertError=0 with setpoint=1.0 drives forward when far (pv < 1.0 -> positive out) and reverses when close (pv > 1.0 -> negative out).
+            pid.Params = new Dictionary<string, double>
+            {
+                { "kp", 3.0 }, { "ki", 0.2 }, { "kd", 0.05 },
+                { "setpoint", 1.0 }, { "outMin", -5.0 }, { "outMax", 5.0 }
+            };
+            a.Wire(bat.Id, "+", sw.Id, "IN");
+            a.Wire(sw.Id, "OUT", hb.Id, "VM");
+            a.Wire(hb.Id, "GND", bat.Id, "-");
+            a.Wire(sw.Id, "OUT", dist.Id, "VCC");
+            a.Wire(dist.Id, "GND", bat.Id, "-");
+            a.Wire(dist.Id, "OUT", pid.Id, "PV");
+            a.Wire(pid.Id, "OUT", hb.Id, "IN1");
+            foreach (var w in wheels) { a.Wire(hb.Id, "OUT1", w.Id, "M+"); a.Wire(hb.Id, "OUT2", w.Id, "M-"); }
+            a.Environment = BlockEnvironment.Default();
+            a.Environment.Obstacles.Add(new TerrainObstacle { Id = "pid_wall", Kind = "box", X = 0.45, Y = 0.04, LengthX = 0.04, WidthY = 0.60, HeightZ = 0.22 });
+            var rep = MuJoCoSession.RunCoupledScenario(a, 1.4, 0.0, 0.0, true, null);
+            if (rep.HasNaNOrDivergence || rep.FinalX <= 0.05 || rep.FinalX >= 0.42)
+                throw new Exception("PID closed-loop wall regulation failed: finalX=" + rep.FinalX.ToString("0.000", CultureInfo.InvariantCulture) + " m");
+        }
+
+        // 6. ctrl_script FSM (sensor_distance -> ctrl_script -> driver_hbridge): latch reverse upon approaching wall
+        {
+            var a = BlockAssembly.DemoCar();
+            a.Wires.Clear();
+            var bat = a.Instances.First(b => b.Type == "battery_3s");
+            var sw = a.Instances.First(b => b.Type == "switch_toggle");
+            var wheels = a.Instances.Where(b => b.Type == "wheel_65").ToList();
+            var hb = a.Place("driver_hbridge", 1, 1, 3);
+            var dist = a.Place("sensor_distance", 5, 1, 1);
+            dist.Params = new Dictionary<string, double> { { "rangeMeters", 0.50 }, { "triggerDistanceM", 0.18 } };
+            var scr = a.Place("ctrl_script", 3, 3, 2);
+            scr.Params = new Dictionary<string, double> { { "analogMode", 1.0 } };
+            scr.Script = "state = in1 > 2.5 ? 1 : state; out = state > 0 ? 0 : 5; out2 = state > 0 ? 5 : 0";
+            a.Wire(bat.Id, "+", sw.Id, "IN");
+            a.Wire(sw.Id, "OUT", hb.Id, "VM");
+            a.Wire(hb.Id, "GND", bat.Id, "-");
+            a.Wire(sw.Id, "OUT", dist.Id, "VCC");
+            a.Wire(dist.Id, "GND", bat.Id, "-");
+            a.Wire(dist.Id, "OUT", scr.Id, "IN1");
+            a.Wire(scr.Id, "OUT", hb.Id, "IN1");
+            a.Wire(scr.Id, "OUT2", hb.Id, "IN2");
+            foreach (var w in wheels) { a.Wire(hb.Id, "OUT1", w.Id, "M+"); a.Wire(hb.Id, "OUT2", w.Id, "M-"); }
+            a.Environment = BlockEnvironment.Default();
+            a.Environment.Obstacles.Add(new TerrainObstacle { Id = "fsm_wall", Kind = "box", X = 0.42, Y = 0.04, LengthX = 0.04, WidthY = 0.60, HeightZ = 0.22 });
+            var plan = a.CompilePlan("verify_fsm");
+            double peakX = 0.0, endX = 0.0;
+            using (var sess = MuJoCoRuntime.CreateSession(plan))
+            {
+                for (var s = 0; s < 100; s++)
+                {
+                    var fr = sess.StepCoupled(a, 0.0, 0.0, true, 8, false);
+                    var cx = fr.Poses[0].X;
+                    if (cx > peakX) peakX = cx;
+                    endX = cx;
+                }
+            }
+            if (peakX < 0.08 || endX >= peakX - 0.02)
+                throw new Exception("ctrl_script FSM failed to trigger reverse: peakX=" + peakX.ToString("0.000", CultureInfo.InvariantCulture) + " m, endX=" + endX.ToString("0.000", CultureInfo.InvariantCulture) + " m");
+        }
+
+        // 7. ctrl_pwm -> stepper_motor rising-edge deterministic stepping in real MuJoCo 4.1.0
+        {
+            var a = BlockAssembly.Create();
+            a.Place("plate_100", 0, 0, 0);
+            var bat = a.Place("battery_3s", 0, 0, 1);
+            var sw = a.Place("switch_toggle", 3, 0, 1);
+            var pwm = a.Place("ctrl_pwm", 4, 0, 1);
+            pwm.Params = new Dictionary<string, double> { { "frequencyHz", 25.0 }, { "dutyCycle", 0.5 }, { "highV", 5.0 } };
+            var stp = a.Place("stepper_motor", 2, 2, 1);
+            stp.Params = new Dictionary<string, double> { { "stepAngleDeg", 15.0 } };
+            a.Wire(bat.Id, "+", sw.Id, "IN");
+            a.Wire(sw.Id, "OUT", stp.Id, "VCC");
+            a.Wire(stp.Id, "GND", bat.Id, "-");
+            a.Wire(pwm.Id, "OUT", stp.Id, "STEP");
+
+            var plan = a.CompilePlan("verify_stepper");
+            double stepperAngle = 0.0;
+            using (var sess = MuJoCoRuntime.CreateSession(plan))
+            {
+                for (var s = 0; s < 50; s++)
+                    sess.StepCoupled(a, 0.0, 0.0, true, 8, false); // 0.8 s at 25 Hz -> ~20 pulses * 15 deg = ~300 deg (~5.23 rad)
+                stepperAngle = sess.GetStepperAngleRad(stp.Id);
+            }
+            var deg = stepperAngle * 180.0 / Math.PI;
+            if (deg < 240.0 || deg > 360.0)
+                throw new Exception("Stepper motor angle out of expected 25 Hz * 0.8 s * 15 deg window: " + deg.ToString("0.0", CultureInfo.InvariantCulture) + " deg");
+            Console.WriteLine("Control Layer (libngspice parity + PWM duty x=" + xLowDuty.ToString("0.00", CultureInfo.InvariantCulture) + "->" + xHighDuty.ToString("0.00", CultureInfo.InvariantCulture) +
+                "m + PID wall-hold + Script FSM reverse + Stepper=" + deg.ToString("0.0", CultureInfo.InvariantCulture) + " deg): OK");
+        }
     }
 }

@@ -5,7 +5,6 @@ using System.IO;
 using System.Linq;
 using System.Runtime.Serialization;
 using System.Threading;
-using System.Web.Script.Serialization;
 
 namespace ElectroForge.Core
 {
@@ -286,8 +285,6 @@ namespace ElectroForge.Core
                 Model = provider.ModelId,
                 Steps = new List<string>()
             };
-            var serializer = new JavaScriptSerializer();
-
             for (var turn = 0; turn < maxTurns; turn++)
             {
                 cancellation.ThrowIfCancellationRequested();
@@ -319,15 +316,15 @@ namespace ElectroForge.Core
                             var folder = BlenderPlugin.Model(draft, id, parts, Path.GetTempPath(), cancellation);
                             previews.Add(new ModelMessage { Role = "user", Content = "检查零件 " + id + " 的 Blender 预览并按需修正。",
                                 ImagePngBase64 = Convert.ToBase64String(File.ReadAllBytes(Path.Combine(folder, "preview.png"))) });
-                            outputJson = serializer.Serialize(new { blockId = id, directory = folder });
+                            outputJson = MiniJson.Serialize(new { blockId = id, directory = folder });
                         }
-                        else outputJson = ExecuteTool(draft, call, serializer);
+                        else outputJson = ExecuteTool(draft, call);
                     }
                     catch (Exception ex)
                     {
                         // Transactional rollback on invalid/hallucinated tool edits so draft & netlist never become corrupted.
                         RestoreDraftFromCheckpoint(draft, checkpoint);
-                        outputJson = serializer.Serialize(new Dictionary<string, object>
+                        outputJson = MiniJson.Serialize(new Dictionary<string, object>
                         {
                             { "error", ex.Message },
                             { "rolledBack", true },
@@ -356,20 +353,20 @@ namespace ElectroForge.Core
             return run;
         }
 
-        private static string ExecuteTool(BlockAssembly draft, ModelToolCall call, JavaScriptSerializer serializer)
+        private static string ExecuteTool(BlockAssembly draft, ModelToolCall call)
         {
             var args = call.Arguments ?? new Dictionary<string, object>();
             switch (call.Name)
             {
                 case "list_block_catalog":
-                    return serializer.Serialize(BlockCatalog.All.Select(d => new Dictionary<string, object>
+                    return MiniJson.Serialize(BlockCatalog.All.Select(d => new Dictionary<string, object>
                     {
                         { "type", d.Type }, { "name", d.Name }, { "category", d.Category }, { "kind", d.Kind },
                         { "size", new[] { d.SizeX, d.SizeY, d.SizeZ } }, { "massKg", d.MassKg },
                         { "terminals", d.Terminals ?? new string[0] }
                     }).ToArray());
                 case "read_assembly":
-                    return serializer.Serialize(new Dictionary<string, object>
+                    return MiniJson.Serialize(new Dictionary<string, object>
                     {
                         { "blocks", draft.Instances.Select(b => new Dictionary<string, object>
                             { { "id", b.Id }, { "type", b.Type }, { "x", b.X }, { "y", b.Y }, { "z", b.Z }, { "orient", b.Orient }, { "partsJson", b.VisualMesh == null ? null : Json.ToString(b.VisualMesh.Parts) } }).ToArray() },
@@ -385,7 +382,7 @@ namespace ElectroForge.Core
                     draft.Inputs = robot.Inputs;
                     draft.Constraints = robot.Constraints;
                     draft.LastSimulation = null;
-                    return serializer.Serialize(SummaryDict(draft.Summarize()));
+                    return MiniJson.Serialize(SummaryDict(draft.Summarize()));
                 }
                 case "clear_blocks":
                     draft.Instances.Clear();
@@ -393,7 +390,7 @@ namespace ElectroForge.Core
                     if (draft.Inputs != null) draft.Inputs.Clear();
                     if (draft.Constraints != null) draft.Constraints.Clear();
                     draft.LastSimulation = null;
-                    return serializer.Serialize(new Dictionary<string, object> { { "cleared", true } });
+                    return MiniJson.Serialize(new Dictionary<string, object> { { "cleared", true } });
                 case "place_block":
                 {
                     var type = GetString(args, "type");
@@ -402,14 +399,14 @@ namespace ElectroForge.Core
                     var z = GetInt(args, "z");
                     var orient = args.ContainsKey("orient") ? GetInt(args, "orient") : 0;
                     var placed = draft.Place(type, x, y, z, orient);
-                    return serializer.Serialize(new Dictionary<string, object>
+                    return MiniJson.Serialize(new Dictionary<string, object>
                     {
                         { "id", placed.Id }, { "type", placed.Type },
                         { "cell", new[] { placed.X, placed.Y, placed.Z } }, { "orient", placed.Orient }
                     });
                 }
                 case "remove_block":
-                    return serializer.Serialize(new Dictionary<string, object> { { "removed", draft.Remove(GetString(args, "id")) } });
+                    return MiniJson.Serialize(new Dictionary<string, object> { { "removed", draft.Remove(GetString(args, "id")) } });
                 case "wire_blocks":
                 {
                     var fromId = GetString(args, "fromBlockId");
@@ -417,14 +414,14 @@ namespace ElectroForge.Core
                     var fromTerm = NormalizeTerminal(draft, fromId, GetString(args, "fromTerminal"));
                     var toTerm = NormalizeTerminal(draft, toId, GetString(args, "toTerminal"));
                     var w = draft.Wire(fromId, fromTerm, toId, toTerm);
-                    return serializer.Serialize(new Dictionary<string, object> { { "wireId", w.Id }, { "from", fromTerm }, { "to", toTerm } });
+                    return MiniJson.Serialize(new Dictionary<string, object> { { "wireId", w.Id }, { "from", fromTerm }, { "to", toTerm } });
                 }
                 case "compile_and_check":
                 {
                     var xml = draft.ToMjcf("ai_draft");
                     var summary = draft.Summarize();
                     var mj = MuJoCoRuntime.Probe();
-                    return serializer.Serialize(new Dictionary<string, object>
+                    return MiniJson.Serialize(new Dictionary<string, object>
                     {
                         { "mjcfBytes", xml.Length },
                         { "summary", SummaryDict(summary) },
@@ -435,7 +432,7 @@ namespace ElectroForge.Core
                 case "inspect_arena":
                 {
                     var env = draft.Environment ?? BlockEnvironment.Default();
-                    return serializer.Serialize(new Dictionary<string, object>
+                    return MiniJson.Serialize(new Dictionary<string, object>
                     {
                         { "preset", env.Preset },
                         { "slopeDegrees", env.SlopeDegrees },
@@ -461,7 +458,7 @@ namespace ElectroForge.Core
                     if (blk.Params == null) blk.Params = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
                     blk.Params[key] = val;
                     draft.Validate();
-                    return serializer.Serialize(new Dictionary<string, object> { { "id", id }, { "key", key }, { "value", val } });
+                    return MiniJson.Serialize(new Dictionary<string, object> { { "id", id }, { "key", key }, { "value", val } });
                 }
                 case "bind_control_channel":
                 {
@@ -469,7 +466,7 @@ namespace ElectroForge.Core
                     var channel = GetString(args, "channel");
                     var rev = args.ContainsKey("reversed") && GetBool(args, "reversed");
                     DriveController.SetChannel(draft, id, channel, rev);
-                    return serializer.Serialize(new Dictionary<string, object> { { "id", id }, { "channel", channel }, { "reversed", rev } });
+                    return MiniJson.Serialize(new Dictionary<string, object> { { "id", id }, { "channel", channel }, { "reversed", rev } });
                 }
                 case "verify_and_repair_circuit":
                 {
@@ -482,7 +479,7 @@ namespace ElectroForge.Core
                     var solverBin = SpiceSolver.Find();
                     if (!string.IsNullOrEmpty(solverBin))
                         elec = BlockCircuitSync.SolveElectrical(draft, new SpiceSolver(solverBin));
-                    return serializer.Serialize(new Dictionary<string, object>
+                    return MiniJson.Serialize(new Dictionary<string, object>
                     {
                         { "repaired", repair },
                         { "repairSummary", repairSummary },
@@ -500,7 +497,7 @@ namespace ElectroForge.Core
                     var thr = args.ContainsKey("throttle") ? GetDouble(args, "throttle") : 1.0;
                     var str = args.ContainsKey("steer") ? GetDouble(args, "steer") : 0.0;
                     var pred = TrajectoryPredictor.Predict(draft, dur, thr, str, true);
-                    return serializer.Serialize(new Dictionary<string, object>
+                    return MiniJson.Serialize(new Dictionary<string, object>
                     {
                         { "finalX", pred.FinalX }, { "finalY", pred.FinalY },
                         { "peakSpeedMps", pred.PeakSpeedMps }, { "peakCurrentAmps", pred.PeakCurrentAmps },
@@ -517,7 +514,7 @@ namespace ElectroForge.Core
                     var thr = args.ContainsKey("throttle") ? GetDouble(args, "throttle") : 1.0;
                     var str = args.ContainsKey("steer") ? GetDouble(args, "steer") : 0.0;
                     var sim = MuJoCoSession.RunCoupledScenario(draft, dur, thr, str, true, null);
-                    return serializer.Serialize(new Dictionary<string, object>
+                    return MiniJson.Serialize(new Dictionary<string, object>
                     {
                         { "available", sim.Available },
                         { "finalX", sim.FinalX }, { "finalY", sim.FinalY }, { "finalZ", sim.FinalZ },

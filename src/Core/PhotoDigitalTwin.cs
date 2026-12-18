@@ -298,7 +298,7 @@ namespace ElectroForge.Core
     public sealed class EmEvalSampleResult
     {
         [DataMember(Name = "id", Order = 1)] public string Id { get; set; }
-        [DataMember(Name = "split", Order = 2)] public string Split { get; set; } // synthetic | field_desensitized
+        [DataMember(Name = "split", Order = 2)] public string Split { get; set; } // synthetic_clean | synthetic_jittered
         [DataMember(Name = "groundTruth", Order = 3)] public string GroundTruth { get; set; } // baseline | <faultId> | ambiguous
         [DataMember(Name = "predictedTop", Order = 4)] public string PredictedTop { get; set; }
         [DataMember(Name = "isAmbiguous", Order = 5)] public bool IsAmbiguous { get; set; }
@@ -311,21 +311,23 @@ namespace ElectroForge.Core
     public sealed class EmDiagnosisEvalSummary
     {
         [DataMember(Name = "totalSamples", Order = 1)] public int TotalSamples { get; set; }
-        [DataMember(Name = "syntheticCount", Order = 2)] public int SyntheticCount { get; set; }
-        [DataMember(Name = "fieldDesensitizedCount", Order = 3)] public int FieldDesensitizedCount { get; set; }
-        [DataMember(Name = "falsePositiveRate", Order = 4)] public double FalsePositiveRate { get; set; }
-        [DataMember(Name = "falseNegativeRate", Order = 5)] public double FalseNegativeRate { get; set; }
-        [DataMember(Name = "ambiguousPromptRate", Order = 6)] public double AmbiguousPromptRate { get; set; }
-        [DataMember(Name = "faultTop1Accuracy", Order = 7)] public double FaultTop1Accuracy { get; set; }
-        [DataMember(Name = "syntheticAccuracy", Order = 8)] public double SyntheticAccuracy { get; set; }
-        [DataMember(Name = "fieldDesensitizedAccuracy", Order = 9)] public double FieldDesensitizedAccuracy { get; set; }
-        [DataMember(Name = "totalWallMs", Order = 10)] public double TotalWallMs { get; set; }
-        [DataMember(Name = "results", Order = 11)] public List<EmEvalSampleResult> Results { get; set; }
+        [DataMember(Name = "dataOrigin", Order = 2)] public string DataOrigin { get; set; }
+        [DataMember(Name = "syntheticCleanCount", Order = 3)] public int SyntheticCleanCount { get; set; }
+        [DataMember(Name = "syntheticJitteredCount", Order = 4)] public int SyntheticJitteredCount { get; set; }
+        [DataMember(Name = "falsePositiveRate", Order = 5)] public double FalsePositiveRate { get; set; }
+        [DataMember(Name = "falseNegativeRate", Order = 6)] public double FalseNegativeRate { get; set; }
+        [DataMember(Name = "ambiguousPromptRate", Order = 7)] public double AmbiguousPromptRate { get; set; }
+        [DataMember(Name = "faultTop1Accuracy", Order = 8)] public double FaultTop1Accuracy { get; set; }
+        [DataMember(Name = "syntheticCleanAccuracy", Order = 9)] public double SyntheticCleanAccuracy { get; set; }
+        [DataMember(Name = "syntheticJitteredAccuracy", Order = 10)] public double SyntheticJitteredAccuracy { get; set; }
+        [DataMember(Name = "totalWallMs", Order = 11)] public double TotalWallMs { get; set; }
+        [DataMember(Name = "results", Order = 12)] public List<EmEvalSampleResult> Results { get; set; }
     }
 
     /// <summary>
-    /// E4 20-sample independent electromechanical fault diagnosis benchmark:
-    /// separates synthetic vs desensitized bench-style samples and reports false positive rate,
+    /// E4 20-sample synthetic electromechanical fault diagnosis benchmark:
+    /// separates clean synthetic vs jitter-perturbed synthetic samples (all generated from real MuJoCo + electrical
+    /// reference rollouts; does not claim real physical field measurements) and reports false positive rate,
     /// false negative rate, top-1 fault accuracy, and ambiguous/insufficient-data prompt rate.
     /// </summary>
     public static class EmDiagnosisBenchmark
@@ -355,13 +357,13 @@ namespace ElectroForge.Core
                 refTraces[fid] = RunReferenceEndFrame(mutated, fid != "power_open_circuit");
             }
 
-            // 1. 4 healthy baseline samples (2 synthetic + 2 desensitized with sensor jitter) -> tests False Positive Rate
+            // 1. 4 healthy baseline samples (2 clean synthetic + 2 jittered synthetic) -> tests False Positive Rate
             var healthyNoise = new[]
             {
-                Tuple.Create("E4-01", "synthetic", 0.00, 0.00, 0.00, 0.00),
-                Tuple.Create("E4-02", "synthetic", 0.04, -0.02, 0.004, 0.002),
-                Tuple.Create("E4-03", "field_desensitized", -0.08, 0.03, -0.006, -0.004),
-                Tuple.Create("E4-04", "field_desensitized", 0.06, -0.04, 0.005, 0.003)
+                Tuple.Create("E4-01", "synthetic_clean", 0.00, 0.00, 0.00, 0.00),
+                Tuple.Create("E4-02", "synthetic_clean", 0.04, -0.02, 0.004, 0.002),
+                Tuple.Create("E4-03", "synthetic_jittered", -0.08, 0.03, -0.006, -0.004),
+                Tuple.Create("E4-04", "synthetic_jittered", 0.06, -0.04, 0.005, 0.003)
             };
             foreach (var h in healthyNoise)
             {
@@ -369,29 +371,29 @@ namespace ElectroForge.Core
                 results.Add(EvalOne(h.Item1, h.Item2, "baseline", baseline, samples));
             }
 
-            // 2. 12 single-fault samples across all 6 templates (6 synthetic + 6 desensitized with jitter)
+            // 2. 12 single-fault samples across all 6 templates (6 clean synthetic + 6 jittered synthetic)
             int idx = 5;
             for (var i = 0; i < FaultIds.Length; i++)
             {
                 var fid = FaultIds[i];
                 var fr = refTraces[fid];
-                // Synthetic clean sample
+                // Clean synthetic sample
                 var s1 = BuildSamplesFromFrame(fr, 0.0, 0.0, 0.0, 0.0);
-                results.Add(EvalOne("E4-" + idx.ToString("00", CultureInfo.InvariantCulture), "synthetic", fid, baseline, s1));
+                results.Add(EvalOne("E4-" + idx.ToString("00", CultureInfo.InvariantCulture), "synthetic_clean", fid, baseline, s1));
                 idx++;
-                // Desensitized bench-style sample with realistic meter jitter
+                // Synthetic sample with simulated meter jitter
                 var s2 = BuildSamplesFromFrame(fr, 0.05 * (i % 2 == 0 ? 1 : -1), 0.02, 0.004, 0.002);
-                results.Add(EvalOne("E4-" + idx.ToString("00", CultureInfo.InvariantCulture), "field_desensitized", fid, baseline, s2));
+                results.Add(EvalOne("E4-" + idx.ToString("00", CultureInfo.InvariantCulture), "synthetic_jittered", fid, baseline, s2));
                 idx++;
             }
 
-            // 3. 4 ambiguous / single-signal samples (2 synthetic + 2 field_desensitized) -> tests Ambiguous/Insufficient Prompt Rate
+            // 3. 4 ambiguous / single-signal samples (2 clean synthetic + 2 jittered synthetic) -> tests Ambiguous/Insufficient Prompt Rate
             var ambigCases = new[]
             {
-                Tuple.Create("E4-17", "synthetic", "vbus_v", refTraces["battery_undervoltage"].BusVolts, "V", 0.35),
-                Tuple.Create("E4-18", "synthetic", "speed_m_s", refTraces["bearing_high_friction"].SpeedMps, "m/s", 0.04),
-                Tuple.Create("E4-19", "field_desensitized", "current_a", refTraces["motor_winding_degraded"].TotalCurrentAmps, "A", 0.15),
-                Tuple.Create("E4-20", "field_desensitized", "x_m", FrameX(refTraces["chassis_overload"]), "m", 0.03)
+                Tuple.Create("E4-17", "synthetic_clean", "vbus_v", refTraces["battery_undervoltage"].BusVolts, "V", 0.35),
+                Tuple.Create("E4-18", "synthetic_clean", "speed_m_s", refTraces["bearing_high_friction"].SpeedMps, "m/s", 0.04),
+                Tuple.Create("E4-19", "synthetic_jittered", "current_a", refTraces["motor_winding_degraded"].TotalCurrentAmps, "A", 0.15),
+                Tuple.Create("E4-20", "synthetic_jittered", "x_m", FrameX(refTraces["chassis_overload"]), "m", 0.03)
             };
             foreach (var a in ambigCases)
             {
@@ -407,8 +409,8 @@ namespace ElectroForge.Core
             var healthyRes = results.Where(r => r.GroundTruth == "baseline").ToList();
             var faultRes = results.Where(r => r.GroundTruth != "baseline" && r.GroundTruth != "ambiguous").ToList();
             var ambigRes = results.Where(r => r.GroundTruth == "ambiguous").ToList();
-            var synRes = results.Where(r => r.Split == "synthetic").ToList();
-            var fieldRes = results.Where(r => r.Split == "field_desensitized").ToList();
+            var cleanRes = results.Where(r => r.Split == "synthetic_clean").ToList();
+            var jitterRes = results.Where(r => r.Split == "synthetic_jittered").ToList();
 
             double fpr = healthyRes.Count > 0 ? (double)healthyRes.Count(r => !r.Matched) / healthyRes.Count : 0.0;
             double fnr = faultRes.Count > 0 ? (double)faultRes.Count(r => r.PredictedTop == "baseline") / faultRes.Count : 0.0;
@@ -418,14 +420,15 @@ namespace ElectroForge.Core
             return new EmDiagnosisEvalSummary
             {
                 TotalSamples = results.Count,
-                SyntheticCount = synRes.Count,
-                FieldDesensitizedCount = fieldRes.Count,
+                DataOrigin = "synthetic_simulation_only",
+                SyntheticCleanCount = cleanRes.Count,
+                SyntheticJitteredCount = jitterRes.Count,
                 FalsePositiveRate = Math.Round(fpr, 4),
                 FalseNegativeRate = Math.Round(fnr, 4),
                 AmbiguousPromptRate = Math.Round(ambigRate, 4),
                 FaultTop1Accuracy = Math.Round(top1, 4),
-                SyntheticAccuracy = Math.Round((double)synRes.Count(r => r.Matched) / Math.Max(1, synRes.Count), 4),
-                FieldDesensitizedAccuracy = Math.Round((double)fieldRes.Count(r => r.Matched) / Math.Max(1, fieldRes.Count), 4),
+                SyntheticCleanAccuracy = Math.Round((double)cleanRes.Count(r => r.Matched) / Math.Max(1, cleanRes.Count), 4),
+                SyntheticJitteredAccuracy = Math.Round((double)jitterRes.Count(r => r.Matched) / Math.Max(1, jitterRes.Count), 4),
                 TotalWallMs = Math.Round(totalSw.Elapsed.TotalMilliseconds, 2),
                 Results = results
             };

@@ -64,6 +64,7 @@ namespace ElectroForge.Desktop
         internal event Action ForgeStateChanged;
 
         internal bool IsForgeActive { get { return forgeMode && forgeView != null; } }
+        internal Forge3DView ForgeView { get { return forgeView; } }
         internal bool IsForgeRunMode { get { return forgeMode && forgeView != null && forgeView.IsRunMode; } }
         internal bool IsForgeWireMode { get { return forgeMode && forgeView != null && forgeView.IsWireMode; } }
         internal bool HasForgeElectricalSync { get { return forgeView != null && forgeView.HasElectricalSync; } }

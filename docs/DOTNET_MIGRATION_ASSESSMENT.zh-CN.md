@@ -37,4 +37,7 @@
    - **第 2 阶段（1.5 天）**：新增 `ElectroForge.sln` 与 SDK-style `.csproj`（`net8.0-windows` / `net10.0-windows`，`<UseWindowsForms>true</UseWindowsForms>` + `<UseWPF>true</UseWPF>`），保留 `build.ps1` 过渡一版，跑通全量 `Verify.exe` + `--ui-smoke` + MCP + 便携包验收。
    - **第 3 阶段（0.5 天）**：在 GitHub Release 中以 `win-x64` 自包含便携包（无需用户装运行时）发布，正式告别 `.NET Framework 4.8.1`。
 
-> **当前时机判断**：现在代码仅 4.2 万行、23 个提交、兼容性阻塞点仅 9 处（集中在 6 个文件），**处于迁移成本最低的黄金窗口**。建议在下一里程碑（v0.3）开头直接执行第 1–2 阶段，不要继续在 `JavaScriptSerializer` 或 `Microsoft.VisualBasic` 上新增任何依赖。
+> **当前进展更新（2026-12-18）**：
+> - ✅ **第 1 阶段已完成**：已全面移除 `System.Web.Extensions`（`JavaScriptSerializer` → 零依赖 RFC-8259 `MiniJson`）与 `Microsoft.VisualBasic`（`TextFieldParser` → RFC-4180 `CsvReader`，`Interaction.InputBox` → 暗色主题 WinForms 对话框）；`build.ps1` 已彻底移除这两个程序集引用。
+> - ✅ **第 2 阶段脚手架已完成**：已新增 `ElectroForge.sln` 与 SDK-style 多目标项目文件（`src/Core/ElectroForge.Core.csproj` 面向 `net8.0;net481`，`src/Cli/ElectroForge.Cli.csproj` 与 `src/Desktop/ElectroForge.Desktop.csproj` 面向 `net8.0-windows;net481`），并配置 `.github/workflows/dotnet8-ci.yml` 自动验证 `.NET 8` 编译。
+> - 🔜 **第 3 阶段（发布切换）**：在安装 .NET 8/10 SDK 的环境或 GitHub Actions 中直接运行 `dotnet publish -c Release -f net8.0-windows -r win-x64 --self-contained`，即可发布完全脱离 `.NET Framework 4.8.1` 的现代原生便携包；`build.ps1` 仍保留作为零 SDK 本机极速编译路径。
