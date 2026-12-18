@@ -48,7 +48,28 @@ namespace ElectroForge.Desktop
             AddMenu(analysisMenu.DropDownItems, "逻辑分析仪…", OpenLogicCapture);
             AddMenu(analysisMenu.DropDownItems, "电气规则检查…", CheckCircuit);
             items.Add(analysisMenu);
+            AddMenu(items, "整理布局与布线", TidySchematicLayout, enabled: canEdit && view.HasItems);
+            AddMenu(items, "自动避障布线", AutoRouteSchematic, enabled: canEdit && view.HasItems);
             AddMenu(items, "适应画布", view.FitAll, enabled: view.HasItems);
+        }
+
+        private void TidySchematicLayout()
+        {
+            if (running || instrumentRunning) return;
+            ChangeSchematic(() => SchematicLayout.TidyLayout(Snapshot(), true));
+            view.FitAll();
+            var report = SchematicLayout.Audit(Snapshot(false));
+            ShowMessage("已整理布局与避障布线 · 评分 " + report.Score + "/100（重叠=" + report.ItemOverlaps +
+                "，穿件=" + report.WireBodyCollisions + "，交叉=" + report.WireCrossings + "）");
+        }
+
+        private void AutoRouteSchematic()
+        {
+            if (running || instrumentRunning) return;
+            ChangeSchematic(() => SchematicLayout.AutoRoute(Snapshot()));
+            var report = SchematicLayout.Audit(Snapshot(false));
+            ShowMessage("已完成自动避障布线 · 评分 " + report.Score + "/100（穿件=" + report.WireBodyCollisions +
+                "，交叉=" + report.WireCrossings + "，拐点=" + report.TotalBends + "）");
         }
 
         private void AddPlacementMenu(ToolStripItemCollection items, PointF location, bool enabled)

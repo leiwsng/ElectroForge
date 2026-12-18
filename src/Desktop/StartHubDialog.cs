@@ -29,12 +29,24 @@ namespace ElectroForge.Desktop
             public Action Action;
         }
 
+        internal sealed class BackendStatusItem
+        {
+            public string Name;
+            public string Role;
+            public bool Available;
+            public string Source;
+            public string Path;
+            public string FallbackNote;
+            public Func<Form, bool> Configure;
+        }
+
         internal StartHubDialog(
             IList<ScenarioItem> scenarios,
             IList<QuickTemplateItem> templates,
             IList<RecentProjectEntry> recents,
             Action<string> openRecent,
-            Action openFile)
+            Action openFile,
+            Func<IList<BackendStatusItem>> probeBackends = null)
         {
             Text = "ElectroForge · 工程启动台";
             StartPosition = FormStartPosition.CenterParent;
@@ -43,7 +55,7 @@ namespace ElectroForge.Desktop
             MinimizeBox = false;
             ShowInTaskbar = false;
             Width = 1100;
-            Height = 770;
+            Height = 830;
             Font = Theme.Body;
             BackColor = Theme.AppBg;
             ForeColor = Theme.Ink;
@@ -51,18 +63,20 @@ namespace ElectroForge.Desktop
             AutoScaleDimensions = new SizeF(96, 96);
             Theme.ApplyDarkTitleBar(this);
 
+            var hasBackends = probeBackends != null;
             var root = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
                 ColumnCount = 1,
-                RowCount = 4,
-                Padding = new Padding(18, 16, 18, 14),
+                RowCount = hasBackends ? 5 : 4,
+                Padding = new Padding(18, 14, 18, 14),
                 BackColor = Theme.AppBg
             };
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 74));
-            root.RowStyles.Add(new RowStyle(SizeType.Percent, 72));
-            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 132));
-            root.RowStyles.Add(new RowStyle(SizeType.Percent, 28));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 68));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 68));
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 118));
+            if (hasBackends) root.RowStyles.Add(new RowStyle(SizeType.Absolute, 112));
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 32));
             Controls.Add(root);
 
             // Header banner
@@ -136,6 +150,50 @@ namespace ElectroForge.Desktop
             templateBox.Controls.Add(tTitle);
             root.Controls.Add(templateBox, 0, 2);
 
+            if (hasBackends)
+            {
+                var backendBox = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Surface, Padding = new Padding(12, 8, 12, 8), Margin = new Padding(0, 0, 0, 8) };
+                backendBox.Paint += delegate(object sender, PaintEventArgs e)
+                {
+                    Theme.StrokeRounded(e.Graphics, new Rectangle(0, 0, backendBox.Width - 1, backendBox.Height - 1), 8, Theme.Border);
+                };
+                var bHead = new Panel { Dock = DockStyle.Top, Height = 22, BackColor = Theme.Surface };
+                var bTitle = new Label { Text = "运行后端自检（ngspice / MuJoCo / Blender）", Font = Theme.SmallBold, ForeColor = Theme.Muted, Dock = DockStyle.Left, AutoSize = true };
+                var bGrid = new TableLayoutPanel
+                {
+                    Dock = DockStyle.Fill,
+                    ColumnCount = 3,
+                    RowCount = 1,
+                    BackColor = Theme.Surface,
+                    Margin = Padding.Empty,
+                    Padding = new Padding(0, 4, 0, 0)
+                };
+                bGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
+                bGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.33f));
+                bGrid.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33.34f));
+                Action refreshBackends = null;
+                refreshBackends = delegate
+                {
+                    bGrid.SuspendLayout();
+                    bGrid.Controls.Clear();
+                    var items = probeBackends() ?? new List<BackendStatusItem>();
+                    for (var i = 0; i < Math.Min(3, items.Count); i++)
+                        bGrid.Controls.Add(BuildBackendTile(items[i], refreshBackends), i, 0);
+                    bGrid.ResumeLayout(true);
+                };
+                var refreshBtn = Workspace.Button("重新检测", null, delegate { refreshBackends(); }, false, ButtonKind.Tinted);
+                refreshBtn.Font = Theme.Small;
+                refreshBtn.Dock = DockStyle.Right;
+                refreshBtn.MinimumSize = new Size(72, 22);
+                refreshBtn.Height = 22;
+                bHead.Controls.Add(refreshBtn);
+                bHead.Controls.Add(bTitle);
+                backendBox.Controls.Add(bGrid);
+                backendBox.Controls.Add(bHead);
+                root.Controls.Add(backendBox, 0, 3);
+                refreshBackends();
+            }
+
             // Recent projects panel
             var recentPanel = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Surface, Padding = new Padding(12, 8, 12, 8), Margin = Padding.Empty };
             recentPanel.Paint += delegate(object sender, PaintEventArgs e)
@@ -190,7 +248,7 @@ namespace ElectroForge.Desktop
                 recentPanel.Controls.Add(list);
             }
             recentPanel.Controls.Add(rTitle);
-            root.Controls.Add(recentPanel, 0, 3);
+            root.Controls.Add(recentPanel, 0, hasBackends ? 4 : 3);
 
             KeyPreview = true;
             KeyDown += delegate(object sender, KeyEventArgs e)
@@ -243,6 +301,88 @@ namespace ElectroForge.Desktop
                 Close();
             };
             return card;
+        }
+
+        private Control BuildBackendTile(BackendStatusItem item, Action refresh)
+        {
+            var tile = new Panel
+            {
+                Dock = DockStyle.Fill,
+                Margin = new Padding(0, 0, 8, 0),
+                Padding = new Padding(10, 6, 10, 6),
+                BackColor = Theme.SurfaceAlt,
+                AccessibleName = (item.Name ?? "") + " " + (item.Available ? "已就绪" : "未配置")
+            };
+            tile.Paint += delegate(object sender, PaintEventArgs e)
+            {
+                Theme.StrokeRounded(e.Graphics, new Rectangle(0, 0, tile.Width - 1, tile.Height - 1), 6,
+                    item.Available ? Theme.Border : Theme.AccentBorder);
+            };
+            var top = new Panel { Dock = DockStyle.Top, Height = 22, BackColor = Theme.SurfaceAlt };
+            var nameLbl = new Label
+            {
+                Text = (item.Available ? "● " : "○ ") + item.Name + " · " + item.Role,
+                Font = Theme.SmallBold,
+                ForeColor = item.Available ? Theme.Teal : Theme.Ink,
+                AutoSize = true,
+                Dock = DockStyle.Left
+            };
+            if (item.Configure != null)
+            {
+                var cfgBtn = Workspace.Button(item.Available ? "更改…" : "配置…", null, delegate
+                {
+                    if (item.Configure(this) && refresh != null) refresh();
+                }, !item.Available, ButtonKind.Tinted);
+                cfgBtn.Font = Theme.Small;
+                cfgBtn.Dock = DockStyle.Right;
+                cfgBtn.MinimumSize = new Size(56, 20);
+                cfgBtn.Height = 20;
+                top.Controls.Add(cfgBtn);
+            }
+            top.Controls.Add(nameLbl);
+
+            var detailText = item.Available
+                ? "已就绪（来源：" + FormatSource(item.Source) + "）· " + ShortPath(item.Path)
+                : (item.FallbackNote ?? "未检测到运行库");
+            var detailLbl = new Label
+            {
+                Text = detailText,
+                Font = Theme.Small,
+                ForeColor = item.Available ? Theme.Muted : Theme.Faint,
+                Dock = DockStyle.Fill,
+                AutoEllipsis = true
+            };
+            if (!string.IsNullOrWhiteSpace(item.Path))
+            {
+                var tip = new ToolTip();
+                tip.SetToolTip(detailLbl, item.Path);
+            }
+            tile.Controls.Add(detailLbl);
+            tile.Controls.Add(top);
+            return tile;
+        }
+
+        private static string FormatSource(string source)
+        {
+            if (string.Equals(source, "env", StringComparison.OrdinalIgnoreCase)) return "环境变量";
+            if (string.Equals(source, "config", StringComparison.OrdinalIgnoreCase)) return "手动配置";
+            if (string.Equals(source, "bundled", StringComparison.OrdinalIgnoreCase)) return "便携内置";
+            if (string.Equals(source, "repo", StringComparison.OrdinalIgnoreCase)) return "工作区";
+            if (string.Equals(source, "path", StringComparison.OrdinalIgnoreCase)) return "系统 PATH";
+            if (string.Equals(source, "disabled", StringComparison.OrdinalIgnoreCase)) return "已禁用";
+            return "自动检测";
+        }
+
+        private static string ShortPath(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return "";
+            try
+            {
+                var name = Path.GetFileName(path);
+                var parent = Path.GetFileName(Path.GetDirectoryName(path));
+                return string.IsNullOrEmpty(parent) ? name : parent + "\\" + name;
+            }
+            catch { return path; }
         }
     }
 }

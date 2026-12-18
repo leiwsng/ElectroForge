@@ -44,7 +44,10 @@ namespace ElectroForge.Core
 
         public BlockAssembly Copy()
         {
-            return Json.FromString<BlockAssembly>(Json.ToString(this));
+            var copy = BlockTransform.CloneFast(this);
+            if (LastSimulation != null)
+                copy.LastSimulation = Json.FromString<BlockSimulationReport>(Json.ToString(LastSimulation));
+            return copy;
         }
 
         public bool CanPlace(string type, int x, int y, int z, int orient, out string reason)
@@ -2409,7 +2412,12 @@ namespace ElectroForge.Core
             new BlockDefinition { Type = "sensor_bumper", Name = "3D 碰撞微动开关", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 1, SizeY = 1, SizeZ = 1, MassKg = 0.007, Terminals = new[] { "COM", "NO", "NC" }, Rgba = "0.86 0.22 0.26 1" },
             new BlockDefinition { Type = "sensor_limit", Name = "3D 行程限位开关", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 1, SizeY = 1, SizeZ = 1, MassKg = 0.007, Terminals = new[] { "COM", "NO", "NC" }, Rgba = "0.90 0.58 0.14 1" },
             new BlockDefinition { Type = "sensor_distance", Name = "3D 红外/超声测距传感器", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 1, SizeY = 2, SizeZ = 1, MassKg = 0.010, Terminals = new[] { "VCC", "GND", "OUT" }, Rgba = "0.14 0.56 0.72 1" },
-            new BlockDefinition { Type = "sensor_photo", Name = "3D 光敏传感器", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 1, SizeY = 1, SizeZ = 1, MassKg = 0.006, Terminals = new[] { "VCC", "GND", "OUT" }, Rgba = "0.88 0.76 0.18 1" }
+            new BlockDefinition { Type = "sensor_photo", Name = "3D 光敏传感器", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 1, SizeY = 1, SizeZ = 1, MassKg = 0.006, Terminals = new[] { "VCC", "GND", "OUT" }, Rgba = "0.88 0.76 0.18 1" },
+            // 可编排无代数环逻辑控制块
+            new BlockDefinition { Type = "logic_gate", Name = "组合逻辑门 (AND/OR/NOT/XOR)", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 1, SizeY = 1, SizeZ = 1, MassKg = 0.005, Terminals = new[] { "IN1", "IN2", "OUT" }, Rgba = "0.28 0.52 0.78 1" },
+            new BlockDefinition { Type = "logic_comparator", Name = "滞回比较器", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 1, SizeY = 1, SizeZ = 1, MassKg = 0.005, Terminals = new[] { "IN", "OUT" }, Rgba = "0.34 0.62 0.70 1" },
+            new BlockDefinition { Type = "logic_sr_latch", Name = "SR 锁存器 (状态保持)", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 1, SizeY = 2, SizeZ = 1, MassKg = 0.006, Terminals = new[] { "S", "R", "Q", "QN" }, Rgba = "0.48 0.36 0.76 1" },
+            new BlockDefinition { Type = "logic_delay", Name = "定时延时控制块", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 1, SizeY = 1, SizeZ = 1, MassKg = 0.005, Terminals = new[] { "IN", "OUT" }, Rgba = "0.56 0.42 0.68 1" }
         }.ToDictionary(d => d.Type, StringComparer.OrdinalIgnoreCase);
 
         public static void RegisterCustom(BlockDefinition definition)

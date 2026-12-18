@@ -24,71 +24,301 @@ namespace ElectroForge.Core
     /// <summary>Isolated, grid-aligned move or copy. Only Commit returns a model to the caller.</summary>
     public sealed class BlockTransform
     {
+        private struct CellKey : IEquatable<CellKey>
+        {
+            public readonly int X;
+            public readonly int Y;
+            public readonly int Z;
+            public CellKey(int x, int y, int z) { X = x; Y = y; Z = z; }
+            public bool Equals(CellKey other) { return X == other.X && Y == other.Y && Z == other.Z; }
+            public override bool Equals(object obj) { return obj is CellKey && Equals((CellKey)obj); }
+            public override int GetHashCode()
+            {
+                unchecked
+                {
+                    var h = X;
+                    h = (h * 397) ^ Y;
+                    h = (h * 397) ^ Z;
+                    return h;
+                }
+            }
+        }
+
         private readonly BlockAssembly draft;
         private readonly List<BlockInstance> parts;
         private readonly List<BlockConstraint> internalJoints;
-        private readonly HashSet<string> occupied;
+        private readonly Dictionary<CellKey, string> occupiedOwners;
         public bool IsCopy { get; private set; }
         public IEnumerable<BlockInstance> Parts { get { return parts; } }
+        public int PartCount { get { return parts.Count; } }
         public int X { get { return parts.Min(b => b.X); } }
         public int Y { get { return parts.Min(b => b.Y); } }
         public int Z { get { return parts.Min(b => b.Z); } }
         public int Width { get { return parts.Max(b => b.X + BlockAssembly.EffectiveSize(b)[0]) - X; } }
         public int Depth { get { return parts.Max(b => b.Y + BlockAssembly.EffectiveSize(b)[1]) - Y; } }
-        public bool Overlaps { get { return parts.SelectMany(BlockAssembly.Cells).Any(occupied.Contains); } }
+        public bool Overlaps
+        {
+            get
+            {
+                for (var i = 0; i < parts.Count; i++)
+                {
+                    var b = parts[i];
+                    var sz = BlockAssembly.EffectiveSize(b);
+                    for (var dx = 0; dx < sz[0]; dx++)
+                        for (var dy = 0; dy < sz[1]; dy++)
+                            for (var dz = 0; dz < sz[2]; dz++)
+                                if (occupiedOwners.ContainsKey(new CellKey(b.X + dx, b.Y + dy, b.Z + dz)))
+                                    return true;
+                }
+                return false;
+            }
+        }
+
+        /// <summary>Returns distinct display labels of non-selected blocks overlapping the current preview.</summary>
+        public string[] GetConflictNames(int maxCount = 4)
+        {
+            var limit = Math.Max(1, maxCount);
+            var seen = new HashSet<string>(StringComparer.Ordinal);
+            var list = new List<string>();
+            for (var i = 0; i < parts.Count && list.Count < limit; i++)
+            {
+                var b = parts[i];
+                var sz = BlockAssembly.EffectiveSize(b);
+                for (var dx = 0; dx < sz[0] && list.Count < limit; dx++)
+                    for (var dy = 0; dy < sz[1] && list.Count < limit; dy++)
+                        for (var dz = 0; dz < sz[2] && list.Count < limit; dz++)
+                        {
+                            string owner;
+                            if (occupiedOwners.TryGetValue(new CellKey(b.X + dx, b.Y + dy, b.Z + dz), out owner) &&
+                                seen.Add(owner))
+                                list.Add(owner);
+                        }
+            }
+            return list.ToArray();
+        }
+
+        private static string BlockDisplayName(BlockInstance b)
+        {
+            if (b == null) return "未知零件";
+            var name = !string.IsNullOrWhiteSpace(b.Label) ? b.Label.Trim() : null;
+            if (name == null)
+            {
+                BlockDefinition def;
+                name = BlockCatalog.TryGet(b.Type, out def) && !string.IsNullOrWhiteSpace(def.Name) ? def.Name : (b.Type ?? "零件");
+            }
+            return !string.IsNullOrWhiteSpace(b.Designator) && name.IndexOf(b.Designator, StringComparison.OrdinalIgnoreCase) < 0
+                ? name + " (" + b.Designator + ")"
+                : name;
+        }
+
+        internal static BlockInstance CloneBlock(BlockInstance src)
+        {
+            if (src == null) return null;
+            BlenderMesh mesh = null;
+            if (src.VisualMesh != null)
+            {
+                mesh = new BlenderMesh
+                {
+                    Vertices = src.VisualMesh.Vertices == null ? null : (double[])src.VisualMesh.Vertices.Clone(),
+                    Indices = src.VisualMesh.Indices == null ? null : (int[])src.VisualMesh.Indices.Clone(),
+                    Parts = src.VisualMesh.Parts == null ? null : Json.FromString<Solid[]>(Json.ToString(src.VisualMesh.Parts))
+                };
+            }
+            return new BlockInstance
+            {
+                Id = src.Id,
+                Type = src.Type,
+                X = src.X,
+                Y = src.Y,
+                Z = src.Z,
+                Orient = src.Orient,
+                Label = src.Label,
+                MaterialId = src.MaterialId,
+                Params = src.Params == null ? null : new Dictionary<string, double>(src.Params, StringComparer.OrdinalIgnoreCase),
+                Designator = src.Designator,
+                VisualMesh = mesh
+            };
+        }
+
+        internal static BlockWire CloneWire(BlockWire w)
+        {
+            return w == null ? null : new BlockWire
+            {
+                Id = w.Id,
+                FromBlockId = w.FromBlockId,
+                FromTerminal = w.FromTerminal,
+                ToBlockId = w.ToBlockId,
+                ToTerminal = w.ToTerminal
+            };
+        }
+
+        internal static BlockInput CloneInput(BlockInput inp)
+        {
+            return inp == null ? null : new BlockInput
+            {
+                BlockId = inp.BlockId,
+                Source = inp.Source,
+                Action = inp.Action
+            };
+        }
+
+        internal static BlockConstraint CloneConstraint(BlockConstraint c)
+        {
+            return c == null ? null : new BlockConstraint
+            {
+                Id = c.Id,
+                Name = c.Name,
+                Kind = c.Kind,
+                ParentBlockId = c.ParentBlockId,
+                ChildBlockId = c.ChildBlockId,
+                ParentPort = c.ParentPort,
+                ChildPort = c.ChildPort,
+                AxisX = c.AxisX,
+                AxisY = c.AxisY,
+                AxisZ = c.AxisZ,
+                HasLimits = c.HasLimits,
+                LowerLimit = c.LowerLimit,
+                UpperLimit = c.UpperLimit,
+                Damping = c.Damping,
+                Stiffness = c.Stiffness,
+                FrictionLoss = c.FrictionLoss,
+                GearRatio = c.GearRatio,
+                AutoGenerated = c.AutoGenerated,
+                Disabled = c.Disabled
+            };
+        }
+
+        internal static BlockAssembly CloneFast(BlockAssembly src)
+        {
+            if (src == null) return null;
+            var copy = new BlockAssembly
+            {
+                Schema = src.Schema,
+                GridMeters = src.GridMeters,
+                Instances = new List<BlockInstance>(src.Instances == null ? 0 : src.Instances.Count),
+                Wires = new List<BlockWire>(src.Wires == null ? 0 : src.Wires.Count),
+                Inputs = new List<BlockInput>(src.Inputs == null ? 0 : src.Inputs.Count),
+                Constraints = new List<BlockConstraint>(src.Constraints == null ? 0 : src.Constraints.Count),
+                DriveKeys = src.DriveKeys == null ? null : (string[])src.DriveKeys.Clone(),
+                MomentaryDrive = src.MomentaryDrive,
+                LastSimulation = null
+            };
+            if (src.Instances != null)
+                for (var i = 0; i < src.Instances.Count; i++) copy.Instances.Add(CloneBlock(src.Instances[i]));
+            if (src.Wires != null)
+                for (var i = 0; i < src.Wires.Count; i++) copy.Wires.Add(CloneWire(src.Wires[i]));
+            if (src.Inputs != null)
+                for (var i = 0; i < src.Inputs.Count; i++) copy.Inputs.Add(CloneInput(src.Inputs[i]));
+            if (src.Constraints != null)
+                for (var i = 0; i < src.Constraints.Count; i++) copy.Constraints.Add(CloneConstraint(src.Constraints[i]));
+            if (src.Environment != null)
+            {
+                var e = src.Environment;
+                var envCopy = new BlockEnvironment
+                {
+                    Preset = e.Preset,
+                    SlopeDegrees = e.SlopeDegrees,
+                    GroundFriction = e.GroundFriction,
+                    GravityMps2 = e.GravityMps2,
+                    AmbientLux = e.AmbientLux,
+                    Obstacles = e.Obstacles == null ? null : new List<TerrainObstacle>(e.Obstacles.Count)
+                };
+                if (e.Obstacles != null)
+                {
+                    for (var i = 0; i < e.Obstacles.Count; i++)
+                    {
+                        var o = e.Obstacles[i];
+                        if (o == null) continue;
+                        envCopy.Obstacles.Add(new TerrainObstacle
+                        {
+                            Id = o.Id, Kind = o.Kind, X = o.X, Y = o.Y,
+                            LengthX = o.LengthX, WidthY = o.WidthY, HeightZ = o.HeightZ,
+                            YawDegrees = o.YawDegrees, Rgba = o.Rgba
+                        });
+                    }
+                }
+                copy.Environment = envCopy;
+            }
+            return copy;
+        }
 
         public BlockTransform(BlockAssembly original, IEnumerable<string> ids, bool duplicate)
         {
             if (original == null || ids == null) throw new ArgumentNullException();
             original.Validate();
             var selected = new HashSet<string>(ids, StringComparer.OrdinalIgnoreCase);
-            draft = original.Copy();
+            draft = CloneFast(original);
             IsCopy = duplicate;
             parts = draft.Instances.Where(b => selected.Contains(b.Id)).ToList();
             if (parts.Count != selected.Count || parts.Count == 0)
                 throw new InvalidDataException("请先选中要编辑的积木。");
             if (duplicate && draft.Instances.Count + parts.Count > 2048)
                 throw new InvalidDataException("复制后将超过 2048 块积木。");
-            occupied = new HashSet<string>(draft.Instances.Where(b => duplicate || !selected.Contains(b.Id)).SelectMany(BlockAssembly.Cells));
+            occupiedOwners = new Dictionary<CellKey, string>();
+            for (var i = 0; i < draft.Instances.Count; i++)
+            {
+                var inst = draft.Instances[i];
+                if (!duplicate && selected.Contains(inst.Id)) continue;
+                var ownerLabel = BlockDisplayName(inst);
+                var sz = BlockAssembly.EffectiveSize(inst);
+                for (var dx = 0; dx < sz[0]; dx++)
+                    for (var dy = 0; dy < sz[1]; dy++)
+                        for (var dz = 0; dz < sz[2]; dz++)
+                        {
+                            var key = new CellKey(inst.X + dx, inst.Y + dy, inst.Z + dz);
+                            if (!occupiedOwners.ContainsKey(key)) occupiedOwners[key] = ownerLabel;
+                        }
+            }
             internalJoints = (draft.Constraints ?? new List<BlockConstraint>())
                 .Where(j => selected.Contains(j.ParentBlockId) && selected.Contains(j.ChildBlockId)).ToList();
             if (!duplicate) return;
 
             // All references within the clone use fresh IDs. External links stay on the original.
-            var clone = original.Copy();
             var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            parts = clone.Instances.Where(b => selected.Contains(b.Id)).ToList();
-            foreach (var part in parts)
+            var origParts = parts;
+            parts = new List<BlockInstance>(origParts.Count);
+            foreach (var origPart in origParts)
             {
+                var part = CloneBlock(origPart);
                 var id = Guid.NewGuid().ToString("D");
-                map.Add(part.Id, id);
+                map.Add(origPart.Id, id);
                 part.Id = id;
                 part.Designator = null;
                 draft.Instances.Add(part);
+                parts.Add(part);
             }
-            foreach (var wire in clone.Wires ?? new List<BlockWire>())
+            var wireCount = draft.Wires == null ? 0 : draft.Wires.Count;
+            for (var i = 0; i < wireCount; i++)
             {
-                if (!selected.Contains(wire.FromBlockId) || !selected.Contains(wire.ToBlockId)) continue;
-                wire.Id = Guid.NewGuid().ToString("D");
-                wire.FromBlockId = map[wire.FromBlockId];
-                wire.ToBlockId = map[wire.ToBlockId];
-                draft.Wires.Add(wire);
+                var w = draft.Wires[i];
+                if (!selected.Contains(w.FromBlockId) || !selected.Contains(w.ToBlockId)) continue;
+                var nw = CloneWire(w);
+                nw.Id = Guid.NewGuid().ToString("D");
+                nw.FromBlockId = map[w.FromBlockId];
+                nw.ToBlockId = map[w.ToBlockId];
+                draft.Wires.Add(nw);
             }
-            foreach (var binding in clone.Inputs ?? new List<BlockInput>())
+            var inputCount = draft.Inputs == null ? 0 : draft.Inputs.Count;
+            for (var i = 0; i < inputCount; i++)
             {
-                if (!selected.Contains(binding.BlockId)) continue;
-                binding.BlockId = map[binding.BlockId];
-                draft.Inputs.Add(binding);
+                var inp = draft.Inputs[i];
+                if (!selected.Contains(inp.BlockId)) continue;
+                var ni = CloneInput(inp);
+                ni.BlockId = map[inp.BlockId];
+                draft.Inputs.Add(ni);
             }
             internalJoints.Clear();
-            foreach (var joint in clone.Constraints ?? new List<BlockConstraint>())
+            var jointCount = draft.Constraints == null ? 0 : draft.Constraints.Count;
+            for (var i = 0; i < jointCount; i++)
             {
+                var joint = draft.Constraints[i];
                 if (!selected.Contains(joint.ParentBlockId) || !selected.Contains(joint.ChildBlockId)) continue;
-                joint.Id = Guid.NewGuid().ToString("D");
-                joint.ParentBlockId = map[joint.ParentBlockId];
-                joint.ChildBlockId = map[joint.ChildBlockId];
-                draft.Constraints.Add(joint);
-                internalJoints.Add(joint);
+                var nj = CloneConstraint(joint);
+                nj.Id = Guid.NewGuid().ToString("D");
+                nj.ParentBlockId = map[joint.ParentBlockId];
+                nj.ChildBlockId = map[joint.ChildBlockId];
+                draft.Constraints.Add(nj);
+                internalJoints.Add(nj);
             }
         }
 
@@ -137,7 +367,7 @@ namespace ElectroForge.Core
             if (Overlaps) throw new InvalidDataException("目标位置与其他积木重叠，请移动预览后再确认。");
             draft.Validate();
             draft.LastSimulation = null;
-            return draft.Copy();
+            return CloneFast(draft);
         }
 
         /// <summary>Exports selected blocks and their internal wires/constraints/inputs as a normalized reusable .efproj component.</summary>

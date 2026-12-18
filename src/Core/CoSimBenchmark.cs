@@ -34,6 +34,22 @@ namespace ElectroForge.Core
         [DataMember(Name = "ngspiceTranMeanMs", Order = 6)] public double NgspiceTranMeanMs { get; set; }
         [DataMember(Name = "ngspiceSyncMaxHz", Order = 7)] public double NgspiceSyncMaxHz { get; set; }
         [DataMember(Name = "workingSetMb", Order = 8)] public double WorkingSetMb { get; set; }
+        [DataMember(Name = "dragBenchmarks", EmitDefaultValue = false, Order = 9)] public List<DragBenchmarkResult> DragBenchmarks { get; set; }
+    }
+
+    [DataContract]
+    public sealed class DragBenchmarkResult
+    {
+        [DataMember(Name = "blockCount", Order = 1)] public int BlockCount { get; set; }
+        [DataMember(Name = "selectedCount", Order = 2)] public int SelectedCount { get; set; }
+        [DataMember(Name = "startMs", Order = 3)] public double StartMs { get; set; }
+        [DataMember(Name = "moveSteps", Order = 4)] public int MoveSteps { get; set; }
+        [DataMember(Name = "moveP50Ms", Order = 5)] public double MoveP50Ms { get; set; }
+        [DataMember(Name = "moveP95Ms", Order = 6)] public double MoveP95Ms { get; set; }
+        [DataMember(Name = "moveMaxMs", Order = 7)] public double MoveMaxMs { get; set; }
+        [DataMember(Name = "rotateMs", Order = 8)] public double RotateMs { get; set; }
+        [DataMember(Name = "commitMs", Order = 9)] public double CommitMs { get; set; }
+        [DataMember(Name = "workingSetMb", Order = 10)] public double WorkingSetMb { get; set; }
     }
 
     /// <summary>
@@ -100,8 +116,98 @@ namespace ElectroForge.Core
                 report.NgspiceSyncMaxHz = report.NgspiceDcMeanMs > 1e-6 ? 1000.0 / report.NgspiceDcMeanMs : 0.0;
             }
 
+            report.DragBenchmarks = RunDragBenchmarks();
             report.WorkingSetMb = Math.Round(Process.GetCurrentProcess().WorkingSet64 / (1024.0 * 1024.0), 2);
             return report;
+        }
+
+        public static List<DragBenchmarkResult> RunDragBenchmarks(int moveSteps = 100)
+        {
+            var counts = new[] { 50, 200, 500 };
+            var results = new List<DragBenchmarkResult>(counts.Length);
+            foreach (var n in counts)
+                results.Add(MeasureDragLatency(n, Math.Max(20, moveSteps)));
+            return results;
+        }
+
+        public static DragBenchmarkResult MeasureDragLatency(int targetBlocks, int moveSteps = 100)
+        {
+            var asm = BuildGridAssembly(targetBlocks);
+            var selectedCount = Math.Max(4, Math.Min(40, asm.Instances.Count / 10));
+            var ids = asm.Instances.Skip(asm.Instances.Count - selectedCount).Select(b => b.Id).ToArray();
+
+            // Warmup JIT
+            var warm = new BlockTransform(asm, ids, false);
+            warm.MoveTo(warm.X + 1, warm.Y, warm.Z);
+            var _ = warm.Overlaps;
+            warm.GetConflictNames();
+
+            var swStart = Stopwatch.StartNew();
+            var tx = new BlockTransform(asm, ids, false);
+            swStart.Stop();
+
+            var stepTimes = new double[moveSteps];
+            int baseX = tx.X, baseY = tx.Y, baseZ = tx.Z;
+            for (var i = 0; i < moveSteps; i++)
+            {
+                var sw = Stopwatch.StartNew();
+                // Alternate between overlapping and clear positions to exercise both paths
+                var offsetX = (i % 2 == 0) ? -2 : (12 + (i % 5));
+                tx.MoveTo(baseX + offsetX, baseY + (i % 3), baseZ);
+                if (tx.Overlaps) tx.GetConflictNames(4);
+                sw.Stop();
+                stepTimes[i] = sw.Elapsed.TotalMilliseconds;
+            }
+            Array.Sort(stepTimes);
+
+            var swRot = Stopwatch.StartNew();
+            tx.Rotate(false);
+            tx.Rotate(false);
+            tx.Rotate(false);
+            tx.Rotate(false);
+            swRot.Stop();
+
+            // Move to guaranteed clear area for commit
+            tx.MoveTo(baseX + 30, baseY + 30, baseZ);
+            var swCommit = Stopwatch.StartNew();
+            var committed = tx.Commit();
+            swCommit.Stop();
+            if (committed.Instances.Count != asm.Instances.Count)
+                throw new InvalidOperationException("Drag benchmark commit block count mismatch.");
+
+            return new DragBenchmarkResult
+            {
+                BlockCount = asm.Instances.Count,
+                SelectedCount = selectedCount,
+                StartMs = Math.Round(swStart.Elapsed.TotalMilliseconds, 3),
+                MoveSteps = moveSteps,
+                MoveP50Ms = Math.Round(stepTimes[(int)(moveSteps * 0.50)], 4),
+                MoveP95Ms = Math.Round(stepTimes[Math.Min(moveSteps - 1, (int)(moveSteps * 0.95))], 4),
+                MoveMaxMs = Math.Round(stepTimes[moveSteps - 1], 4),
+                RotateMs = Math.Round(swRot.Elapsed.TotalMilliseconds, 3),
+                CommitMs = Math.Round(swCommit.Elapsed.TotalMilliseconds, 3),
+                WorkingSetMb = Math.Round(Process.GetCurrentProcess().WorkingSet64 / (1024.0 * 1024.0), 2)
+            };
+        }
+
+        private static BlockAssembly BuildGridAssembly(int targetBlocks)
+        {
+            var a = BlockAssembly.Create();
+            int cols = 10, rows = 10;
+            int placed = 0;
+            for (var z = 0; placed < targetBlocks; z++)
+            {
+                for (var y = 0; y < rows && placed < targetBlocks; y++)
+                {
+                    for (var x = 0; x < cols && placed < targetBlocks; x++)
+                    {
+                        var b = a.PlaceOnGrid("cube_alu", x, y, z, 0);
+                        b.Label = "铝块_" + (placed + 1);
+                        placed++;
+                    }
+                }
+            }
+            return a;
         }
 
         private static BenchmarkScenarioResult MeasureCoupled(string name, BlockAssembly asm, int steps)

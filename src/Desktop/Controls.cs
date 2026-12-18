@@ -1450,6 +1450,7 @@ namespace ElectroForge.Desktop
 
         internal Control Content { get { return content; } }
         internal int ViewportWidth { get { return Math.Max(1, viewport.ClientSize.Width); } }
+        internal int ScrollOffset { get { return scrollY; } set { SetScrollOffset(value); } }
 
         internal UiScrollHost(Control innerContent)
         {

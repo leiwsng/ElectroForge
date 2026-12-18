@@ -45,6 +45,10 @@ namespace ElectroForge.Desktop
         }
 
         private readonly HelixViewport3D viewport = new HelixViewport3D();
+        private readonly System.Windows.Controls.Border transformHudBorder;
+        private readonly System.Windows.Controls.TextBlock transformHudHeader;
+        private readonly System.Windows.Controls.TextBlock transformHudCoords;
+        private readonly System.Windows.Controls.TextBlock transformHudStatus;
         private readonly ElementHost host;
         private readonly FlowLayoutPanel topBar;
         private readonly FlowLayoutPanel cameraBar;
@@ -270,6 +274,9 @@ namespace ElectroForge.Desktop
         };
         private readonly List<Label> fieldCaptions = new List<Label>();
         private BlockAssembly pendingAiDraft;
+        private string pendingAiBaseFingerprint;
+        private MultiCandidateDesignReport pendingDesignReport;
+        private PhotoAnnotationDocument lastPhotoAnnotations;
         private ModelVisual3D aiDraftGhostVisual;
 
         private readonly Dictionary<Visual3D, BlockInstance> visualToBlock = new Dictionary<Visual3D, BlockInstance>();
@@ -437,6 +444,9 @@ namespace ElectroForge.Desktop
             more.Items.Add("导出 BOM…", null, delegate { ExportBom(); });
             more.Items.Add("导出 MJCF…", null, delegate { ExportMjcf(); });
             more.Items.Add("导出当前装配外观 OBJ…", null, delegate { ExportAssemblyVisualObj(); });
+            more.Items.Add("导出工程数据包 (.zip)…", null, delegate { ExportEngineeringPackageZip(); });
+            more.Items.Add("多候选方案实算对比…", null, delegate { RunMultiCandidateComparison(); });
+            more.Items.Add("照片标注与接线核对…", null, delegate { OpenPhotoAnnotator(); });
             more.Items.Add("传统刚体视图", null, delegate { if (SwitchToLegacyRequested != null) SwitchToLegacyRequested(); });
             more.Items.Add("清空积木（可撤销）", null, delegate { ClearAssembly(); });
             var moreBtn = Workspace.Button("更多 ▾", (s, e) => more.Show((Control)s, new System.Drawing.Point(0, ((Control)s).Height)));
@@ -490,7 +500,52 @@ namespace ElectroForge.Desktop
             SyncSidePanelWrapWidth();
             Theme.Changed += OnThemeChanged;
 
-            host = new ElementHost { Dock = DockStyle.Fill, Child = viewport, ImeMode = ImeMode.Disable, AccessibleName = "Forge3D 积木构建视口" };
+            transformHudHeader = new System.Windows.Controls.TextBlock
+            {
+                FontFamily = new System.Windows.Media.FontFamily("Microsoft YaHei UI, Segoe UI"),
+                FontSize = 12,
+                FontWeight = System.Windows.FontWeights.SemiBold,
+                Foreground = new SolidColorBrush(Color.FromRgb(241, 245, 249))
+            };
+            transformHudCoords = new System.Windows.Controls.TextBlock
+            {
+                FontFamily = new System.Windows.Media.FontFamily("Consolas, Microsoft YaHei UI"),
+                FontSize = 11.5,
+                Foreground = new SolidColorBrush(Color.FromRgb(203, 213, 225)),
+                Margin = new System.Windows.Thickness(0, 3, 0, 0)
+            };
+            transformHudStatus = new System.Windows.Controls.TextBlock
+            {
+                FontFamily = new System.Windows.Media.FontFamily("Microsoft YaHei UI, Segoe UI"),
+                FontSize = 11.5,
+                FontWeight = System.Windows.FontWeights.Medium,
+                TextWrapping = System.Windows.TextWrapping.Wrap,
+                MaxWidth = 340,
+                Margin = new System.Windows.Thickness(0, 4, 0, 0)
+            };
+            var hudStack = new System.Windows.Controls.StackPanel();
+            hudStack.Children.Add(transformHudHeader);
+            hudStack.Children.Add(transformHudCoords);
+            hudStack.Children.Add(transformHudStatus);
+            transformHudBorder = new System.Windows.Controls.Border
+            {
+                Child = hudStack,
+                Background = new SolidColorBrush(Color.FromArgb(218, 15, 23, 42)),
+                BorderBrush = new SolidColorBrush(Color.FromRgb(56, 189, 248)),
+                BorderThickness = new System.Windows.Thickness(1.2),
+                CornerRadius = new System.Windows.CornerRadius(8),
+                Padding = new System.Windows.Thickness(12, 8, 12, 8),
+                Margin = new System.Windows.Thickness(12, 12, 0, 0),
+                HorizontalAlignment = System.Windows.HorizontalAlignment.Left,
+                VerticalAlignment = System.Windows.VerticalAlignment.Top,
+                IsHitTestVisible = false,
+                Visibility = System.Windows.Visibility.Collapsed
+            };
+            var viewportOverlayRoot = new System.Windows.Controls.Grid();
+            viewportOverlayRoot.Children.Add(viewport);
+            viewportOverlayRoot.Children.Add(transformHudBorder);
+
+            host = new ElementHost { Dock = DockStyle.Fill, Child = viewportOverlayRoot, ImeMode = ImeMode.Disable, AccessibleName = "Forge3D 积木构建视口" };
             topBar.ImeMode = cameraBar.ImeMode = runControlBar.ImeMode = palette.ImeMode = paletteScrollHost.ImeMode = ImeMode.Disable;
             Controls.Add(host);
             Controls.Add(sideScrollHost);
@@ -846,6 +901,18 @@ namespace ElectroForge.Desktop
         internal void ReleaseDriveKey(Keys key)
         {
             if (heldDriveKeys.Remove(key)) ReadHeldControls();
+        }
+
+        internal void ReleaseDriveKeysPublic()
+        {
+            ReleaseDriveKeys();
+        }
+
+        internal void ResetDriveInputs()
+        {
+            heldDriveKeys.Clear();
+            throttleSlider.Value = 0;
+            steerSlider.Value = 0;
         }
 
         private void ReleaseDriveKeys()
@@ -2714,7 +2781,7 @@ namespace ElectroForge.Desktop
             if (runMode)
             {
                 liveTimer.Stop();
-                ReleaseDriveKeys();
+                ResetDriveInputs();
                 if (liveSession != null && liveSession.RecordedFrames != null)
                 {
                     lastRecordedFrames = liveSession.RecordedFrames.Count;
@@ -2994,6 +3061,7 @@ namespace ElectroForge.Desktop
         private void ResetRunPose()
         {
             if (liveSession == null) return;
+            ResetDriveInputs();
             simPaused = false;
             UpdateDriveLabels();
             replayMode = false;
@@ -3150,29 +3218,146 @@ namespace ElectroForge.Desktop
         {
             if (aiDraftGhostVisual != null) { viewport.Children.Remove(aiDraftGhostVisual); aiDraftGhostVisual = null; }
             if (draft == null) return;
+            pendingAiBaseFingerprint = Json.ToString(assembly);
             aiDraftGhostVisual = new ModelVisual3D();
             foreach (var b in draft.Instances)
                 aiDraftGhostVisual.Children.Add(CreateGhostBlockVisual(b, true));
             viewport.Children.Add(aiDraftGhostVisual);
         }
 
+        private async void RunMultiCandidateComparison()
+        {
+            var prompt = aiGoalBox != null && !string.IsNullOrWhiteSpace(aiGoalBox.Text)
+                ? aiGoalBox.Text.Trim()
+                : "设计一台 10° 爬坡差速或四驱小车，位移 >= 0.15 m，最低母线 >= 8 V";
+            var baseSnapshot = assembly.Copy();
+            var baseFp = Json.ToString(assembly);
+            statusLabel.Text = "正在生成并实算对比最多 3 个候选工程方案（MuJoCo + ngspice）…";
+            try
+            {
+                var ngPath = SpiceSolver.Find();
+                var solver = ngPath != null ? new SpiceSolver(ngPath) : null;
+                var report = await Task.Run(() => EngineeringDesignAssistant.GenerateAndEvaluateCandidates(baseSnapshot, prompt, solver, 3));
+                if (report.Status == "rejected_conflict" || report.Status == "unsupported")
+                {
+                    System.Windows.Forms.MessageBox.Show(this, report.Summary, "工程需求约束校验", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    statusLabel.Text = report.Summary;
+                    return;
+                }
+                pendingDesignReport = report;
+                pendingAiBaseFingerprint = baseFp;
+                var winner = report.BestCandidateIndex >= 0 && report.BestCandidateIndex < report.Candidates.Count
+                    ? report.Candidates[report.BestCandidateIndex]
+                    : null;
+                pendingAiDraft = winner != null ? winner.Draft : null;
+                if (pendingAiDraft != null) ShowAiDraftGhost(pendingAiDraft);
+                pendingAiBaseFingerprint = baseFp;
+                aiApplyBtn.Enabled = aiDiscardBtn.Enabled = pendingAiDraft != null;
+                aiLogLabel.Text = report.Summary;
+                statusLabel.Text = report.Summary;
+                ApplyAiDraft();
+            }
+            catch (Exception ex)
+            {
+                statusLabel.Text = "多候选方案实算失败：" + ex.Message;
+            }
+        }
+
+        private void OpenPhotoAnnotator()
+        {
+            using (var dlg = new PhotoAnnotatorDialog(assembly, lastPhotoAnnotations))
+            {
+                if (dlg.ShowDialog(this) == DialogResult.OK)
+                {
+                    lastPhotoAnnotations = dlg.Document;
+                    var rep = WiringReconciliationEngine.Reconcile(assembly, lastPhotoAnnotations);
+                    statusLabel.Text = rep.Summary;
+                }
+            }
+        }
+
         private void ApplyAiDraft()
         {
-            if (pendingAiDraft == null) return;
+            if (pendingAiDraft == null && pendingDesignReport == null) return;
+            if (!string.IsNullOrEmpty(pendingAiBaseFingerprint) &&
+                !string.Equals(Json.ToString(assembly), pendingAiBaseFingerprint, StringComparison.Ordinal))
+            {
+                System.Windows.Forms.MessageBox.Show(
+                    this,
+                    "生成草稿期间当前工程已被修改，为防止覆盖你的手动编辑，已阻止直接应用。\n请重新生成草稿或先撤销当前改动。",
+                    "原工程已变更（已阻止覆盖）",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                return;
+            }
+
+            BlockAssembly chosen = null;
+            AssemblyPhysicalDiff diff = null;
+            using (var dlg = pendingDesignReport != null
+                ? new DraftReviewDialog(assembly, pendingDesignReport)
+                : new DraftReviewDialog(assembly, pendingAiDraft))
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK || dlg.SelectedDraft == null) return;
+                chosen = dlg.SelectedDraft;
+                diff = dlg.SelectedDiff;
+            }
+
             PushUndo();
             var prevEnv = assembly.Environment;
-            assembly = pendingAiDraft.Copy();
+            assembly = chosen.Copy();
             if (assembly.Environment == null) assembly.Environment = prevEnv;
             pendingAiDraft = null;
+            pendingDesignReport = null;
+            pendingAiBaseFingerprint = null;
             aiDraftGhostVisual = null;
             aiApplyBtn.Enabled = aiDiscardBtn.Enabled = false;
             CommitAndRefresh(true);
-            aiLogLabel.Text = "已应用 AI 积木草稿（可用 Ctrl+Z 撤销）。";
+            aiLogLabel.Text = diff != null && diff.VisualOnlyChange
+                ? "已应用外观草稿（仅替换 VisualMesh，质量/碰撞/惯量与接线保持不变；Ctrl+Z 可撤销）。"
+                : "已通过差异审阅并应用草稿（可用 Ctrl+Z 一键撤销）。";
+        }
+
+        private void ExportEngineeringPackageZip()
+        {
+            if (assembly.Instances.Count == 0)
+            {
+                System.Windows.Forms.MessageBox.Show(this, "当前没有可导出的 3D 装配。", "导出工程数据包");
+                return;
+            }
+            var safeName = string.IsNullOrWhiteSpace(projectName) ? "electroforge_package" : projectName.Trim();
+            foreach (var ch in Path.GetInvalidFileNameChars()) safeName = safeName.Replace(ch, '_');
+            using (var dlg = new SaveFileDialog
+            {
+                Title = "导出自包含工程数据包 (.zip)",
+                Filter = "工程数据包 (*.zip)|*.zip",
+                FileName = safeName + "_package.zip"
+            })
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK) return;
+                try
+                {
+                    var pkgProj = Project.Create(string.IsNullOrWhiteSpace(projectName) ? "ElectroForge 工程" : projectName);
+                    pkgProj.Blocks = assembly.Copy();
+                    var frames = liveSession != null && liveSession.RecordedFrames != null && liveSession.RecordedFrames.Count > 0
+                        ? liveSession.RecordedFrames
+                        : null;
+                    var manifest = EngineeringPackageExporter.ExportZip(pkgProj, dlg.FileName, frames);
+                    statusLabel.Text = "已导出自包含工程数据包：" + Path.GetFileName(manifest.ZipPath) +
+                        "（含 " + manifest.Entries.Count + " 个文件，支持离线复现与评审）";
+                }
+                catch (Exception ex)
+                {
+                    System.Windows.Forms.MessageBox.Show(this, "导出工程数据包失败：" + ex.Message, "导出工程数据包",
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            }
         }
 
         private void DiscardAiDraft()
         {
             pendingAiDraft = null;
+            pendingDesignReport = null;
+            pendingAiBaseFingerprint = null;
             if (aiDraftGhostVisual != null) { viewport.Children.Remove(aiDraftGhostVisual); aiDraftGhostVisual = null; }
             aiApplyBtn.Enabled = aiDiscardBtn.Enabled = false;
             aiLogLabel.Text = "已放弃 AI 草稿。";

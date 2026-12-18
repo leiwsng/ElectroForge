@@ -30,6 +30,19 @@ namespace ElectroForge.Core
         [DataMember(Name = "timeSeconds", EmitDefaultValue = false)] public double? TimeSeconds { get; set; }
         [DataMember(Name = "from", EmitDefaultValue = false)] public SchematicTerminal From { get; set; }
         [DataMember(Name = "to", EmitDefaultValue = false)] public SchematicTerminal To { get; set; }
+        [DataMember(Name = "rotation", EmitDefaultValue = false)] public int? Rotation { get; set; }
+        [DataMember(Name = "route", EmitDefaultValue = false)] public List<RoutePoint> Route { get; set; }
+        [DataMember(Name = "waveform", EmitDefaultValue = false)] public string Waveform { get; set; }
+        [DataMember(Name = "amplitude", EmitDefaultValue = false)] public double? Amplitude { get; set; }
+        [DataMember(Name = "frequencyHz", EmitDefaultValue = false)] public double? FrequencyHz { get; set; }
+        [DataMember(Name = "offsetVolts", EmitDefaultValue = false)] public double? OffsetVolts { get; set; }
+        [DataMember(Name = "dutyPercent", EmitDefaultValue = false)] public double? DutyPercent { get; set; }
+        [DataMember(Name = "meterMode", EmitDefaultValue = false)] public string MeterMode { get; set; }
+        [DataMember(Name = "acMode", EmitDefaultValue = false)] public bool? AcMode { get; set; }
+        [DataMember(Name = "timebaseMsPerDiv", EmitDefaultValue = false)] public double? TimebaseMsPerDiv { get; set; }
+        [DataMember(Name = "timeOffsetSeconds", EmitDefaultValue = false)] public double? TimeOffsetSeconds { get; set; }
+        [DataMember(Name = "thresholdVolts", EmitDefaultValue = false)] public double? ThresholdVolts { get; set; }
+        [DataMember(Name = "operations", EmitDefaultValue = false)] public List<EngineeringEdit> Operations { get; set; }
     }
 
     [DataContract]
@@ -67,8 +80,14 @@ namespace ElectroForge.Core
             "你是 ElectroForge 工程助手。每轮只返回一个 JSON 对象，字段名为 tool。工具真实执行，使用返回结果继续迭代。" +
             "先 read 读取当前草稿。add_part(target 可选位号,kind,positive,negative,value SI)，" +
             "connect(target,positive,negative)，set_parameter(target,value)，remove_part(target)，clear_circuit，move_part(target,x,y)，" +
-            "add_part 省略正负网络时端子悬空。place_ground(x,y)，connect_wire(from,to)，remove_wire(target=导线 ID)，" +
+            "add_part 省略正负网络时端子悬空。place_ground(x,y)，place_instrument(kind=scope/voltmeter/ammeter/funcgen/multimeter/bode/wattmeter/logic,x,y)，" +
+            "configure_instrument(target=仪器 ID,waveform/amplitude/frequencyHz/offsetVolts/dutyPercent/meterMode/acMode/timebaseMsPerDiv/timeOffsetSeconds/thresholdVolts)，" +
+            "batch_edit(operations=[...])（单次原子批量执行多条建模与布线操作），" +
+            "move_item(target,x,y)，rotate_item(target,rotation=0..3)，mirror_item(target)，" +
+            "connect_wire(from,to)，remove_wire(target=导线 ID)，set_wire_route(target=导线 ID,route=[{x,y}])，" +
             "branch_wire(target=导线 ID,x,y,from 可选)，disconnect_terminal(from)，remove_item(target=原理图对象 ID)。" +
+            "set_ac_sweep(target=激励源,kind=dec/lin/oct,value=点数,x=起始Hz,y=终止Hz)。" +
+            "tidy_layout（自动分区排布元件与外圈仪器并避障正交布线），auto_route（仅避障正交布线），audit_layout（返回布局评分与重叠/穿件/交叉诊断）。" +
             "端子格式 {id,pin}，pin 从 0 开始。" +
             "模块工作流先用 list_modules 获取已注册或已加载的定义 ID、参数及端口顺序。" +
             "place_module(kind=定义 ID,x,y,nets=按端口顺序的网络名数组，可选)，返回实例名。" +
@@ -132,7 +151,7 @@ namespace ElectroForge.Core
             Func<int, string, AgentCommand> next, Action<string> log, CancellationToken cancellation,
             IEnumerable<DeviceDefinition> loadedModules, Action<AgentCommand, AgentRun> observe)
         {
-            if (steps < 1 || steps > 18) throw new ArgumentOutOfRangeException("steps");
+            if (steps < 1 || steps > 32) throw new ArgumentOutOfRangeException("steps");
             var session = new EngineeringSession(project, solver, loadedModules);
             var run = new AgentRun();
             var transcript = new StringBuilder();
@@ -293,8 +312,20 @@ namespace ElectroForge.Core
                             Id = device.Id, Name = device.Name, DefinitionId = device.Definition.Id,
                             Ports = device.Definition.Ports, Nets = device.Nets }).ToList(),
                         Grounds = project.Grounds, Wires = project.Wires, Junctions = project.Junctions,
+                        Instruments = project.Oscilloscopes,
                         Environment = project.Environment ?? Conditions.Default(), Revision = session.Revision,
                         Measurements = measurements == null ? 0 : measurements.Count });
+                case "audit_layout":
+                    return Json.ToString(SchematicLayout.Audit(session.Read()));
+                case "batch_edit":
+                    var batched = session.ApplyBatch(command.Operations);
+                    run.Simulation = null;
+                    run.SimulationConditions = null;
+                    run.Diagnosis = null;
+                    run.Netlist = null;
+                    var batchAudit = SchematicLayout.Audit(batched);
+                    return "已批量应用 " + (command.Operations == null ? 0 : command.Operations.Count) + " 条操作 · 修订 " +
+                        session.Revision + " · 布局评分 " + batchAudit.Score + "/100";
                 case "list_modules":
                     return Json.ToString(session.AvailableModules().Select(definition => new AgentModule {
                         Id = definition.Id, Name = definition.Name, Ports = definition.Ports, Parts = definition.Parts }).ToArray());
@@ -326,12 +357,17 @@ namespace ElectroForge.Core
                 default:
                     var edit = new EngineeringEdit { Operation = command.Tool, Revision = session.Revision,
                         Target = command.Target, Kind = command.Kind, Positive = command.Positive, Negative = command.Negative,
-                        Port = command.Port, Net = command.Net, Nets = command.Nets, From = command.From, To = command.To };
-                    if (command.Tool == "add_part" || command.Tool == "set_parameter" || command.Tool == "set_dc_sweep")
+                        Port = command.Port, Net = command.Net, Nets = command.Nets, From = command.From, To = command.To,
+                        Rotation = command.Rotation, Route = command.Route,
+                        Waveform = command.Waveform, Amplitude = command.Amplitude, FrequencyHz = command.FrequencyHz,
+                        OffsetVolts = command.OffsetVolts, DutyPercent = command.DutyPercent, MeterMode = command.MeterMode,
+                        AcMode = command.AcMode, TimebaseMsPerDiv = command.TimebaseMsPerDiv,
+                        TimeOffsetSeconds = command.TimeOffsetSeconds, ThresholdVolts = command.ThresholdVolts };
+                    if (command.Tool == "add_part" || command.Tool == "set_parameter" || command.Tool == "set_dc_sweep" || command.Tool == "set_ac_sweep")
                         edit.Value = Required(command.Value);
-                    if (command.Tool == "move_part" || command.Tool == "set_environment" ||
-                        command.Tool == "set_dc_sweep" || command.Tool == "set_transient" || command.Tool == "place_module" ||
-                        command.Tool == "place_ground" || command.Tool == "branch_wire")
+                    if (command.Tool == "move_part" || command.Tool == "move_item" || command.Tool == "place_instrument" ||
+                        command.Tool == "set_environment" || command.Tool == "set_dc_sweep" || command.Tool == "set_ac_sweep" ||
+                        command.Tool == "set_transient" || command.Tool == "place_module" || command.Tool == "place_ground" || command.Tool == "branch_wire")
                     {
                         edit.X = Required(command.X);
                         edit.Y = Required(command.Y);
@@ -350,6 +386,13 @@ namespace ElectroForge.Core
                     }
                     if (command.Tool == "bind_port") return change + " · " + edit.Port + " → " + edit.Net;
                     if (command.Tool == "place_ground") return change + " · GND " + updated.Grounds.Last().Id;
+                    if (command.Tool == "place_instrument") return change + " · 仪器 " + updated.Oscilloscopes.Last().Id;
+                    if (command.Tool == "tidy_layout" || command.Tool == "auto_route")
+                    {
+                        var report = SchematicLayout.Audit(updated);
+                        return change + " · 布局评分 " + report.Score + "/100（重叠=" + report.ItemOverlaps +
+                            "，穿件=" + report.WireBodyCollisions + "，交叉=" + report.WireCrossings + "）";
+                    }
                     return change + (command.Value.HasValue ? " · 参数 " + Format(command.Value.Value) + " SI" : "");
             }
         }
@@ -425,6 +468,17 @@ namespace ElectroForge.Core
                 case "remove_part": return "移除元件";
                 case "clear_circuit": return "清空草稿电路";
                 case "move_part": return "摆放元件";
+                case "move_item": return "移动原理图对象";
+                case "rotate_item": return "旋转原理图对象";
+                case "mirror_item": return "镜像元件";
+                case "place_instrument": return "放置虚拟仪器";
+                case "configure_instrument": return "配置虚拟仪器参数";
+                case "batch_edit": return "批量编辑工程草稿";
+                case "set_ac_sweep": return "配置交流扫频";
+                case "set_wire_route": return "调整导线路径";
+                case "auto_route": return "自动避障布线";
+                case "tidy_layout": return "一键整理原理图布局";
+                case "audit_layout": return "布局美观度体检";
                 case "set_environment": return "调整环境";
                 case "set_dc_sweep": return "配置直流扫描";
                 case "inject_fault": return "注入故障";
@@ -445,6 +499,7 @@ namespace ElectroForge.Core
             [DataMember(Name = "grounds")] public List<GroundSymbol> Grounds;
             [DataMember(Name = "wires")] public List<SchematicWire> Wires;
             [DataMember(Name = "junctions")] public List<WireJunction> Junctions;
+            [DataMember(Name = "instruments", EmitDefaultValue = false)] public List<SchematicInstrument> Instruments;
         }
 
         [DataContract]

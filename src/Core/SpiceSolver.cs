@@ -83,22 +83,78 @@ namespace ElectroForge.Core
         private readonly string binary;
         public SpiceSolver(string binary) { this.binary = binary; }
 
+        private static readonly string ConfigFile = Path.Combine(Environment.GetFolderPath(
+            Environment.SpecialFolder.LocalApplicationData), "ElectroForge", "ngspice.txt");
+
+        private static string ResolveBinary(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return null;
+            var trimmed = path.Trim().Trim('"');
+            if (!Path.IsPathRooted(trimmed) || trimmed.StartsWith(@"\\", StringComparison.Ordinal)) return null;
+            var full = Path.GetFullPath(trimmed);
+            if (File.Exists(full) && string.Equals(Path.GetFileName(full), "ngspice_con.exe", StringComparison.OrdinalIgnoreCase))
+                return full;
+            if (Directory.Exists(full))
+            {
+                var direct = Path.Combine(full, "ngspice_con.exe");
+                if (File.Exists(direct)) return Path.GetFullPath(direct);
+                var nested = Path.Combine(full, "bin", "ngspice_con.exe");
+                if (File.Exists(nested)) return Path.GetFullPath(nested);
+            }
+            return null;
+        }
+
+        public static void Configure(string path)
+        {
+            var resolved = ResolveBinary(path);
+            if (resolved == null)
+                throw new FileNotFoundException("请选择有效的 ngspice_con.exe 或 Spice64 目录（需使用完整绝对路径）。");
+            Directory.CreateDirectory(Path.GetDirectoryName(ConfigFile));
+            File.WriteAllText(ConfigFile, resolved);
+        }
+
+        public static void ClearConfiguration()
+        {
+            if (File.Exists(ConfigFile)) File.Delete(ConfigFile);
+        }
+
         public static string Find()
         {
+            string source;
+            return FindWithSource(out source);
+        }
+
+        public static string FindWithSource(out string source)
+        {
             var configured = Environment.GetEnvironmentVariable("ELECTROFORGE_NGSPICE");
-            if (!string.IsNullOrWhiteSpace(configured) && File.Exists(configured)) return Path.GetFullPath(configured);
+            if (!string.IsNullOrWhiteSpace(configured))
+            {
+                var resolved = ResolveBinary(configured);
+                if (resolved != null) { source = "env"; return resolved; }
+                if (File.Exists(configured)) { source = "env"; return Path.GetFullPath(configured); }
+            }
+            if (File.Exists(ConfigFile))
+            {
+                try
+                {
+                    var saved = ResolveBinary(File.ReadAllText(ConfigFile));
+                    if (saved != null) { source = "config"; return saved; }
+                }
+                catch { }
+            }
             var app = AppDomain.CurrentDomain.BaseDirectory;
             foreach (var folder in new[] { app, Path.GetFullPath(Path.Combine(app, "..")) })
             {
                 var relative = Path.Combine(folder, "solver", "bin", "ngspice_con.exe");
-                if (File.Exists(relative)) return relative;
+                if (File.Exists(relative)) { source = "bundled"; return relative; }
             }
             foreach (var folder in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator))
             {
                 if (string.IsNullOrWhiteSpace(folder)) continue;
                 var candidate = Path.Combine(folder, "ngspice_con.exe");
-                if (File.Exists(candidate)) return candidate;
+                if (File.Exists(candidate)) { source = "path"; return candidate; }
             }
+            source = "none";
             return null;
         }
 

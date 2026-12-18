@@ -607,6 +607,7 @@ namespace ElectroForge.Desktop
         private double? pinnedTime, pinnedTime2;
         private double? primaryScale, secondaryScale;
         private double? scopeSpanSeconds;
+        private double scopeOffsetSeconds;
         private bool scopeMode;
         private bool logAxis;
         internal bool Compact { get; set; }
@@ -622,13 +623,14 @@ namespace ElectroForge.Desktop
             cursor = null;
             Invalidate();
         }
-        internal void SetScope(List<double> times, Signal a, Signal b, double? aScale, double? bScale, double? spanSeconds)
+        internal void SetScope(List<double> times, Signal a, Signal b, double? aScale, double? bScale, double? spanSeconds, double offsetSeconds = 0)
         {
             scopeMode = true;
             SetTimeAxis();
             primaryScale = aScale;
             secondaryScale = bScale;
             scopeSpanSeconds = spanSeconds;
+            scopeOffsetSeconds = Math.Max(0, offsetSeconds);
             pinnedTime = null;
             SetSignal(times, a, b);
         }
@@ -641,9 +643,20 @@ namespace ElectroForge.Desktop
         internal void SetTimeAxis() { xLabel = "时间 (ms)"; scale = 1000; logAxis = false; Invalidate(); }
         internal void SetAxis(string label, bool logarithmic = false) { xLabel = label; scale = 1; logAxis = logarithmic; Invalidate(); }
 
+        internal double ScopeStart()
+        {
+            if (time == null || time.Count == 0) return 0;
+            if (!scopeSpanSeconds.HasValue) return time[0];
+            var totalStart = time[0];
+            var totalEnd = time[time.Count - 1];
+            var maxStart = Math.Max(totalStart, totalEnd - scopeSpanSeconds.Value);
+            return Math.Max(totalStart, Math.Min(maxStart, totalStart + scopeOffsetSeconds));
+        }
+
         internal double ScopeEnd()
         {
-            return scopeSpanSeconds.HasValue ? time[0] + scopeSpanSeconds.Value : time[time.Count - 1];
+            if (time == null || time.Count == 0) return 0;
+            return scopeSpanSeconds.HasValue ? ScopeStart() + scopeSpanSeconds.Value : time[time.Count - 1];
         }
 
         protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); cursor = e.X; Invalidate(); }
@@ -656,7 +669,10 @@ namespace ElectroForge.Desktop
             {
                 var area = ScopePlotArea(MeasureScopeAxis(graphics));
                 if (area.Contains(e.Location))
-                    CursorSelected(time[0] + (ScopeEnd() - time[0]) * (e.X - area.Left) / area.Width);
+                {
+                    var start = ScopeStart();
+                    CursorSelected(start + (ScopeEnd() - start) * (e.X - area.Left) / area.Width);
+                }
             }
         }
 
@@ -741,7 +757,12 @@ namespace ElectroForge.Desktop
 
         internal static IEnumerable<int> Envelope(IList<double> values, int end, int stride)
         {
-            for (int start = 0; start < end; start += stride)
+            return Envelope(values, 0, end, stride);
+        }
+
+        internal static IEnumerable<int> Envelope(IList<double> values, int begin, int end, int stride)
+        {
+            for (int start = begin; start < end; start += stride)
             {
                 int low = start, high = start;
                 for (int j = start + 1; j < Math.Min(end, start + stride); j++)
@@ -749,7 +770,7 @@ namespace ElectroForge.Desktop
                     if (values[j] < values[low]) low = j;
                     if (values[j] > values[high]) high = j;
                 }
-                if (start == 0 && low != 0 && high != 0) yield return 0;
+                if (start == begin && low != begin && high != begin) yield return begin;
                 yield return Math.Min(low, high);
                 if (low != high) yield return Math.Max(low, high);
             }
@@ -797,14 +818,18 @@ namespace ElectroForge.Desktop
                 min = bMin = Math.Min(min, comparison.Values.Min());
                 max = bMax = Math.Max(max, comparison.Values.Max());
             }
-            var first = AxisCoordinate(time[0]);
+            var first = AxisCoordinate(scopeMode ? ScopeStart() : time[0]);
             var last = AxisCoordinate(scopeMode ? ScopeEnd() : time[time.Count - 1]);
             if (last <= first) return;
+            var firstPoint = 0;
             var lastPoint = time.Count - 1;
             if (scopeMode && scopeSpanSeconds.HasValue)
             {
-                var index = time.BinarySearch(ScopeEnd());
-                lastPoint = Math.Min(lastPoint, index >= 0 ? index : ~index);
+                var startIdx = time.BinarySearch(ScopeStart());
+                firstPoint = Math.Max(0, (startIdx >= 0 ? startIdx : ~startIdx) - 1);
+                var endIdx = time.BinarySearch(ScopeEnd());
+                lastPoint = Math.Min(lastPoint, endIdx >= 0 ? endIdx : ~endIdx);
+                if (lastPoint < firstPoint) lastPoint = firstPoint;
             }
 
             var box = Rectangle.Round(area);
@@ -849,9 +874,10 @@ namespace ElectroForge.Desktop
                 Action<Signal, Pen, double, double, bool> draw = (item, pen, low, high, fill) =>
                 {
                     var points = new List<PointF>();
-                    var stride = Math.Max(1, (lastPoint + 1) / Math.Max(500, (int)area.Width * 3));
+                    var spanCount = Math.Max(1, lastPoint - firstPoint + 1);
+                    var stride = Math.Max(1, spanCount / Math.Max(500, (int)area.Width * 3));
                     // Keep both extrema in time order so an isolated spike survives display decimation.
-                    foreach (var i in Envelope(item.Values, lastPoint, stride))
+                    foreach (var i in Envelope(item.Values, firstPoint, lastPoint, stride))
                         points.Add(Map(AxisCoordinate(time[i]), item.Values[i], first, last, low, high, area));
                     points.Add(Map(AxisCoordinate(time[lastPoint]), item.Values[lastPoint], first, last, low, high, area));
                     if (fill && points.Count > 2)

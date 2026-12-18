@@ -75,6 +75,7 @@ namespace ElectroForge.Desktop
         internal void ToggleForgeRunMode() { if (forgeView != null) forgeView.ToggleRunModePublic(); }
         internal bool HandleDriveKey(Keys key) { return IsForgeRunMode && forgeView.HandleForgeShortcut(key); }
         internal void ReleaseDriveKey(Keys key) { if (IsForgeRunMode) forgeView.ReleaseDriveKey(key); }
+        internal void ReleaseAllDriveKeys() { if (forgeView != null) forgeView.ReleaseDriveKeysPublic(); }
         internal void ToggleForgeWireMode() { if (forgeView != null) forgeView.ToggleWireModePublic(); }
         internal void TriggerForgeSync() { if (forgeView != null) forgeView.TriggerSyncElectrical(); }
         internal void TriggerForgeExportBom() { if (forgeView != null) forgeView.TriggerExportBom(); }

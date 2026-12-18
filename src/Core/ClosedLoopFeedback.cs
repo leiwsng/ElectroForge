@@ -22,7 +22,8 @@ namespace ElectroForge.Core
                    string.Equals(type, "sensor_photo", StringComparison.OrdinalIgnoreCase) ||
                    string.Equals(type, "power_mosfet", StringComparison.OrdinalIgnoreCase) ||
                    string.Equals(type, "driver_hbridge", StringComparison.OrdinalIgnoreCase) ||
-                   string.Equals(type, "fuse_breaker", StringComparison.OrdinalIgnoreCase);
+                   string.Equals(type, "fuse_breaker", StringComparison.OrdinalIgnoreCase) ||
+                   LogicControlEngine.IsLogicBlock(type);
         }
 
         internal static SensorLiveReading[] EvaluateBeforeCoupling(BlockAssembly assembly, CompiledMachinePlan plan,
@@ -107,8 +108,9 @@ namespace ElectroForge.Core
                 {
                     var axis = (int)Math.Round(MechanicalPhysicsCalculator.GetParam(b, "axis", 0.0)); // 0=X, 1=Y, 2=Z
                     var threshold = MechanicalPhysicsCalculator.GetParam(b, "triggerThresholdM", 0.20);
+                    var triggerBelow = MechanicalPhysicsCalculator.GetParam(b, "triggerBelow", threshold < 0 ? 1.0 : 0.0) > 0.5;
                     var val = axis == 1 ? wy : (axis == 2 ? wz : wx);
-                    var triggered = threshold >= 0 ? val >= threshold : val <= threshold;
+                    var triggered = triggerBelow ? val <= threshold : val >= threshold;
                     var r = new SensorLiveReading
                     {
                         BlockId = b.Id,
@@ -181,35 +183,46 @@ namespace ElectroForge.Core
                 }
             }
 
-            // Build wire net map (pure wires only) to trace signal wires (sensor OUT -> MOSFET G / H-bridge IN1,IN2)
+            // Build wire net map (pure wires only) to trace signal wires (sensor OUT -> logic blocks -> MOSFET G / H-bridge IN1,IN2)
             // and series power-path cutouts (tripped fuse, open MOSFET, triggered bumper/limit NC).
             var wireMap = BlockCircuitSync.BuildWireNetMap(assembly);
             var topo = plan.GetOrUpdateTopology(assembly, session.PowerOn);
 
-            // Helper: read live voltage on a wire net driven by any wired sensor OUT/NO/NC or custom control channel
+            // Seed wire net voltages from physical sensors, then evaluate acyclic composable logic control blocks
+            var netVoltages = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            Action<string, string, double> driveNet = (blockId, term, volts) =>
+            {
+                var net = wireMap.FindTerminal(blockId, term);
+                if (string.IsNullOrEmpty(net)) return;
+                double existing;
+                if (!netVoltages.TryGetValue(net, out existing) || volts > existing)
+                    netVoltages[net] = volts;
+            };
+            foreach (var kv in sensorByBlockId)
+            {
+                var sBlock = assembly.FindBlock(kv.Key);
+                if (sBlock == null) continue;
+                var sType = (sBlock.Type ?? "").ToLowerInvariant();
+                if (sType == "sensor_distance" || sType == "sensor_photo")
+                {
+                    driveNet(kv.Key, "OUT", kv.Value.OutputVolts);
+                }
+                else if (sType == "sensor_bumper" || sType == "sensor_limit")
+                {
+                    driveNet(kv.Key, "NO", kv.Value.Triggered ? 5.0 : 0.0);
+                    driveNet(kv.Key, "NC", kv.Value.Triggered ? 0.0 : 5.0);
+                }
+            }
+
+            LogicControlEngine.EvaluateStep(assembly, wireMap, session.LogicState,
+                ctx.StepDtSeconds > 0 ? ctx.StepDtSeconds : 0.002, netVoltages);
+
+            // Helper: read live voltage on a wire net driven by any wired sensor or logic block output
             Func<string, string, double> readSignalVolts = (blockId, term) =>
             {
                 var net = wireMap.FindTerminal(blockId, term);
-                double maxV = -1.0;
-                foreach (var kv in sensorByBlockId)
-                {
-                    var sBlock = assembly.FindBlock(kv.Key);
-                    if (sBlock == null) continue;
-                    var sType = (sBlock.Type ?? "").ToLowerInvariant();
-                    if (sType == "sensor_distance" || sType == "sensor_photo")
-                    {
-                        if (string.Equals(wireMap.FindTerminal(kv.Key, "OUT"), net, StringComparison.OrdinalIgnoreCase))
-                            maxV = Math.Max(maxV, kv.Value.OutputVolts);
-                    }
-                    else if (sType == "sensor_bumper" || sType == "sensor_limit")
-                    {
-                        if (string.Equals(wireMap.FindTerminal(kv.Key, "NO"), net, StringComparison.OrdinalIgnoreCase))
-                            maxV = Math.Max(maxV, kv.Value.Triggered ? 5.0 : 0.0);
-                        if (string.Equals(wireMap.FindTerminal(kv.Key, "NC"), net, StringComparison.OrdinalIgnoreCase))
-                            maxV = Math.Max(maxV, kv.Value.Triggered ? 0.0 : 5.0);
-                    }
-                }
-                return maxV;
+                double v;
+                return !string.IsNullOrEmpty(net) && netVoltages.TryGetValue(net, out v) ? v : -1.0;
             };
 
             // 2. Apply series power cutouts: tripped fuses, triggered bumper/limit NC switches, and OFF MOSFETs

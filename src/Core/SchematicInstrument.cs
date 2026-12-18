@@ -43,6 +43,7 @@ namespace ElectroForge.Core
         [DataMember(Name = "y")] public double Y { get; set; }
         [DataMember(Name = "rotation", EmitDefaultValue = false)] public int Rotation { get; set; }
         [DataMember(Name = "timebaseMsPerDiv", EmitDefaultValue = false)] public double TimebaseMsPerDiv { get; set; }
+        [DataMember(Name = "timeOffsetSeconds", EmitDefaultValue = false)] public double TimeOffsetSeconds { get; set; }
         [DataMember(Name = "rangeAVoltsPerDiv", EmitDefaultValue = false)] public double RangeA { get; set; }
         [DataMember(Name = "rangeBVoltsPerDiv", EmitDefaultValue = false)] public double RangeB { get; set; }
         [DataMember(Name = "cursorSeconds", EmitDefaultValue = false)] public double? CursorSeconds { get; set; }
@@ -101,6 +102,7 @@ namespace ElectroForge.Core
             if (source == null) return;
             Rotation = source.Rotation;
             TimebaseMsPerDiv = source.TimebaseMsPerDiv;
+            TimeOffsetSeconds = source.TimeOffsetSeconds;
             RangeA = source.RangeA;
             RangeB = source.RangeB;
             CursorSeconds = source.CursorSeconds;

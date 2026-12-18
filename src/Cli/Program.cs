@@ -572,6 +572,64 @@ namespace ElectroForge.Cli
                         Console.WriteLine("{\"file\":" + Json.ToString(args[2]) + ",\"blocks\":" + srcProj.Blocks.Instances.Count + "}");
                         break;
                     }
+                    case "export-package":
+                    {
+                        Require(args, 3);
+                        var srcProj = ProjectStore.Load(args[1]);
+                        var previewPath = args.Length > 3 ? args[3] : null;
+                        var manifest = EngineeringPackageExporter.ExportZip(srcProj, args[2], null, previewPath);
+                        Console.WriteLine(Json.ToString(manifest));
+                        break;
+                    }
+                    case "blocks-diff":
+                    {
+                        Require(args, 3);
+                        var beforeProj = ProjectStore.Load(args[1]);
+                        var afterProj = ProjectStore.Load(args[2]);
+                        var diff = AssemblyDiffAnalyzer.Compare(beforeProj.Blocks, afterProj.Blocks);
+                        Console.WriteLine(Json.ToString(diff));
+                        break;
+                    }
+                    case "design-parse":
+                    {
+                        Require(args, 2);
+                        var spec = EngineeringDesignAssistant.ParseRequirement(args[1]);
+                        Console.WriteLine(Json.ToString(spec));
+                        break;
+                    }
+                    case "design-candidates":
+                    {
+                        Require(args, 3);
+                        var baseProj = ProjectStore.Load(args[1]);
+                        var ng = SpiceSolver.Find();
+                        var designSolver = ng != null ? new SpiceSolver(ng) : null;
+                        var rep = EngineeringDesignAssistant.GenerateAndEvaluateCandidates(baseProj.Blocks, args[2], designSolver, 3);
+                        Console.WriteLine(Json.ToString(rep));
+                        break;
+                    }
+                    case "design-eval-20":
+                    {
+                        var ng = SpiceSolver.Find();
+                        var designSolver = ng != null ? new SpiceSolver(ng) : null;
+                        var summary = EngineeringDesignAssistant.RunFrozen20TaskEvaluation(designSolver);
+                        Console.WriteLine(Json.ToString(summary));
+                        break;
+                    }
+                    case "photo-reconcile":
+                    {
+                        Require(args, 3);
+                        var srcProj = ProjectStore.Load(args[1]);
+                        var doc = Json.FromString<PhotoAnnotationDocument>(File.ReadAllText(args[2], Encoding.UTF8));
+                        var rep = WiringReconciliationEngine.Reconcile(srcProj.Blocks, doc);
+                        Console.WriteLine(Json.ToString(rep));
+                        break;
+                    }
+                    case "diagnose-eval-20":
+                    {
+                        var summary = EmDiagnosisBenchmark.Run20SampleEvaluation();
+                        Console.WriteLine(Json.ToString(summary));
+                        break;
+                    }
                     case "blender-status":
                         Emit(BlenderPlugin.GetStatus());
                         break;
@@ -667,6 +725,12 @@ namespace ElectroForge.Cli
                         selectedSymbol.Place(libraryProject);
                         ProjectStore.Save(args[4], libraryProject);
                         break;
+                    case "create":
+                        Require(args, 3);
+                        var created = Project.Create(args[1]);
+                        ProjectStore.Save(args[2], created);
+                        Emit(created);
+                        break;
                     case "read":
                         Require(args, 2);
                         Emit(ProjectStore.Load(args[1]));
@@ -678,6 +742,15 @@ namespace ElectroForge.Cli
                         session.Apply(Json.FromString<EngineeringEdit>(File.ReadAllText(args[2])));
                         session.Export(args[3]);
                         break;
+                    case "batch-edit":
+                        if (args.Length != 4 && args.Length != 5) throw new ArgumentException("用法：batch-edit <工程> <批量请求> <输出> [设备定义]");
+                        var batchSession = new EngineeringSession(ProjectStore.Load(args[1]), solver,
+                            args.Length == 5 ? new[] { Devices.Load(args[4]) } : null);
+                        var batchReq = Json.FromString<BatchEditRequest>(File.ReadAllText(args[2]));
+                        var batchResult = batchSession.ApplyBatch(batchReq == null ? null : batchReq.Operations);
+                        batchSession.Export(args[3]);
+                        Emit(new BatchEditResult { Project = batchResult, Audit = SchematicLayout.Audit(batchResult) });
+                        break;
                     case "list-modules":
                         if (args.Length != 2 && args.Length != 3) throw new ArgumentException("用法：list-modules <工程> [设备定义]");
                         Emit(new EngineeringSession(ProjectStore.Load(args[1]), solver,
@@ -687,6 +760,35 @@ namespace ElectroForge.Cli
                         Require(args, 2);
                         Emit(SchematicConnections.Resolve(ProjectStore.Load(args[1])).Select(item => new TerminalNet
                             { Terminal = item.Key, Net = item.Value }).ToArray());
+                        break;
+                    case "audit-layout":
+                        Require(args, 2);
+                        Emit(SchematicLayout.Audit(ProjectStore.Load(args[1])));
+                        break;
+                    case "auto-route":
+                        Require(args, 3);
+                        var routed = SchematicLayout.AutoRoute(ProjectStore.Load(args[1]));
+                        ProjectStore.Save(args[2], routed);
+                        Emit(SchematicLayout.Audit(routed));
+                        break;
+                    case "tidy-layout":
+                        Require(args, 3);
+                        var tidied = SchematicLayout.TidyLayout(ProjectStore.Load(args[1]), true);
+                        ProjectStore.Save(args[2], tidied);
+                        Emit(SchematicLayout.Audit(tidied));
+                        break;
+                    case "render-schematic":
+                        if (args.Length != 3 && args.Length != 5) throw new ArgumentException("用法：render-schematic <工程> <输出PNG> [宽 高]");
+                        var renderProj = ProjectStore.Load(args[1]);
+                        var renderW = args.Length == 5 ? Math.Max(400, Math.Min(3600, int.Parse(args[3], CultureInfo.InvariantCulture))) : 1600;
+                        var renderH = args.Length == 5 ? Math.Max(300, Math.Min(2400, int.Parse(args[4], CultureInfo.InvariantCulture))) : 1000;
+                        ElectroForge.Desktop.GbSchematicExport.SavePng(renderProj, args[2], renderW, renderH);
+                        Emit(new RenderSchematicResult { File = args[2], Width = renderW, Height = renderH, Audit = SchematicLayout.Audit(renderProj) });
+                        break;
+                    case "search-kicad":
+                        if (args.Length != 2 && args.Length != 3) throw new ArgumentException("用法：search-kicad <关键词> [数量上限]");
+                        var limit = args.Length == 3 ? Math.Max(1, Math.Min(50, int.Parse(args[2], CultureInfo.InvariantCulture))) : 15;
+                        Emit(SearchBundledKiCad(args[1], limit));
                         break;
                     case "measure":
                         Require(args, 3);
@@ -785,6 +887,90 @@ namespace ElectroForge.Cli
         }
         private static void Emit(object value) { Console.WriteLine(Json.ToString(value)); }
         private static double ParseNumber(string value) { return double.Parse(value, NumberStyles.Float, CultureInfo.InvariantCulture); }
+
+        private static List<KiCadSearchHit> SearchBundledKiCad(string query, int limit)
+        {
+            var q = (query ?? "").Trim();
+            var dir = FindBundledKiCadDirectory();
+            if (dir == null) throw new DirectoryNotFoundException("未找到内置 kicad-symbols-9.0.0 符号库目录。");
+            var hits = new List<KiCadSearchHit>();
+            foreach (var file in Directory.GetFiles(dir, "*.kicad_sym").OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+            {
+                foreach (var sym in KiCadLibrary.Read(file))
+                {
+                    if (!string.IsNullOrEmpty(q) &&
+                        sym.Id.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0 &&
+                        (sym.Description == null || sym.Description.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0))
+                        continue;
+                    hits.Add(new KiCadSearchHit
+                    {
+                        Id = sym.Id,
+                        Kind = sym.Kind,
+                        Description = sym.Description,
+                        PinCount = sym.PinCount,
+                        HasSimulationModel = sym.HasSimulationModel
+                    });
+                }
+            }
+            return hits
+                .OrderByDescending(h => h.HasSimulationModel)
+                .ThenBy(h => h.Id.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0 ? 0 : 1)
+                .ThenBy(h => h.Id.Length)
+                .Take(limit)
+                .ToList();
+        }
+
+        private static string FindBundledKiCadDirectory()
+        {
+            var baseDir = (AppDomain.CurrentDomain.BaseDirectory ?? "").TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            var candidates = new List<string>
+            {
+                Path.Combine(baseDir, "kicad-symbols-9.0.0"),
+                Path.Combine(baseDir, "..", "kicad-symbols-9.0.0")
+            };
+            var cur = baseDir;
+            for (var i = 0; i < 6 && !string.IsNullOrEmpty(cur); i++)
+            {
+                candidates.Add(Path.Combine(cur, "third_party", "kicad-symbols-9.0.0"));
+                candidates.Add(Path.Combine(cur, "kicad-symbols-9.0.0"));
+                cur = Path.GetDirectoryName(cur);
+            }
+            foreach (var c in candidates)
+                if (!string.IsNullOrEmpty(c) && Directory.Exists(c)) return Path.GetFullPath(c);
+            return null;
+        }
+
+        [DataContract]
+        private sealed class BatchEditRequest
+        {
+            [DataMember(Name = "operations")] public List<EngineeringEdit> Operations { get; set; }
+        }
+
+        [DataContract]
+        private sealed class BatchEditResult
+        {
+            [DataMember(Name = "project")] public Project Project { get; set; }
+            [DataMember(Name = "audit")] public SchematicLayoutReport Audit { get; set; }
+        }
+
+        [DataContract]
+        private sealed class RenderSchematicResult
+        {
+            [DataMember(Name = "file")] public string File { get; set; }
+            [DataMember(Name = "width")] public int Width { get; set; }
+            [DataMember(Name = "height")] public int Height { get; set; }
+            [DataMember(Name = "audit")] public SchematicLayoutReport Audit { get; set; }
+        }
+
+        [DataContract]
+        private sealed class KiCadSearchHit
+        {
+            [DataMember(Name = "id")] public string Id { get; set; }
+            [DataMember(Name = "kind", EmitDefaultValue = false)] public string Kind { get; set; }
+            [DataMember(Name = "description", EmitDefaultValue = false)] public string Description { get; set; }
+            [DataMember(Name = "pinCount")] public int PinCount { get; set; }
+            [DataMember(Name = "hasSimulationModel")] public bool HasSimulationModel { get; set; }
+        }
 
         [DataContract]
         private sealed class TerminalNet
