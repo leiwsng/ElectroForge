@@ -201,7 +201,8 @@ namespace ElectroForge.Core
 
         public static bool IsServoLoad(string type)
         {
-            return string.Equals(type, "hinge_servo", StringComparison.OrdinalIgnoreCase);
+            return string.Equals(type, "hinge_servo", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(type, "stepper_motor", StringComparison.OrdinalIgnoreCase);
         }
 
         public static bool IsPassiveResistor(string type)

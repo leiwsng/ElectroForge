@@ -103,7 +103,7 @@ namespace ElectroForge.Core
                 return issues;
             }
             if (!pins.ContainsKey("0"))
-                issues.Add(Issue("missing_ground", "error", "电路缺少参考地。请放置并连接 GND，或明确指定参考网络 0。"));
+                issues.Add(Issue("missing_ground", "error", "电路缺少参考地 (GND)。请放置并连接 GND 符号，或将电源负极连到参考网络 0。"));
             var reachable = Connected(dc, "0");
             foreach (var entry in pins.OrderBy(item => item.Key, StringComparer.Ordinal))
             {
@@ -111,9 +111,9 @@ namespace ElectroForge.Core
                 var first = entry.Value[0];
                 var detached = entry.Value.Count == 1 && net.StartsWith("n_", StringComparison.Ordinal);
                 if (detached)
-                    issues.Add(Issue("unconnected_pin", "error", first.Item1.Designator + " " + first.Item2 + " 端子未连接。", net, first.Item1));
+                    issues.Add(Issue("unconnected_pin", "error", first.Item1.Designator + " 的 " + first.Item2 + " 端子未连接（请拖动导线吸附至该引脚圆点）。", net, first.Item1));
                 else if (pins.ContainsKey("0") && !reachable.Contains(net))
-                    issues.Add(Issue("floating_net", "error", "网络 " + net + " 没有到参考地的直流通路。", net, first.Item1));
+                    issues.Add(Issue("floating_net", "error", "网络 " + net + " 没有到参考地 (GND) 的直流通路（请检查导线是否断开，或在纯电容/变压器副边节点并联 1 MΩ 对地电阻）。", net, first.Item1));
                 else if (includeWarnings && net != "0" && entry.Value.Count == 1)
                     issues.Add(Issue("single_pin_net", "warning", "网络 " + net + " 只有一个器件端子。", net, first.Item1));
             }

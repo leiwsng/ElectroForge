@@ -16,6 +16,8 @@ namespace ElectroForge.Desktop
                 using (var workspace = new Workspace(false)) return workspace.RunUiSmoke(args[1]);
             if (args.Length == 2 && args[0] == "--bench-2d")
                 return Workspace.RunBench2D(args[1]);
+            if (args.Length == 2 && args[0] == "--record-demos")
+                using (var workspace = new Workspace(false)) return workspace.RecordRealDesktopDemos(args[1]);
             Application.Run(new Workspace(true));
             return 0;
         }

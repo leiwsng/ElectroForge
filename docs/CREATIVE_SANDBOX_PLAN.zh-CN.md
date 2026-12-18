@@ -155,8 +155,8 @@ ElectroForge **不是游戏**，而是面向机电/自动化高校师生、机�
   - 已打通可选 `blender_model` 外观建模与 `preview.png` / 三视图自检修正，并由 `AssemblyDiffAnalyzer` 与 `DraftReviewDialog` 保证仅替换 `VisualMesh` 时底层物理与电气动力学零偏差（`dX = 0`, `dI = 0`）。
 - [x] **E3 接线核对与实测 CSV 故障诊断**：
   - 已落地 `WiringReconciliationEngine.Reconcile`（Core + CLI `photo-reconcile` + 桌面端），严格区分「图纸一致」「存在差异」「被遮挡/证据不足」（不可见/被遮挡导线绝不直接判为断路），并提供四段证据溯源报告（`人工观察` / `模型推测` / `实测读数` / `仿真结果`）。
-- [x] **E4 20 组独立样本评测**：
-  - 已通过 `EmDiagnosisBenchmark.Run20SampleEvaluation`（CLI `diagnose-eval-20` + `tests/Verify.cs`）完成 20 组独立样本真实 MuJoCo 诊断评测（合成 10 组 + 脱敏抖动 10 组分开统计）：误报率 `FPR = 0%`、漏报率 `FNR = 0%`、单故障 Top-1 准确率 `100%`、单信号/不可区分提示率 `100%`（总耗时 `492 ms`）。
+- [x] **E4 20 组仿真合成样本评测**：
+  - 已通过 `EmDiagnosisBenchmark.Run20SampleEvaluation`（CLI `diagnose-eval-20` + `tests/Verify.cs`）完成 20 组仿真合成样本真实 MuJoCo 诊断评测（纯净合成 10 组 + 表计抖动合成 10 组分开统计，并显式标注 `dataOrigin = synthetic_simulation_only`，不冒充真实台架脱敏样本）：误报率 `FPR = 0%`、漏报率 `FNR = 0%`、单故障 Top-1 准确率 `100%`、单信号/不可区分提示率 `100%`（总耗时 `492 ms`）。真实物理台架脱敏实测样本待后续现场采集补齐。
 
 ---
 

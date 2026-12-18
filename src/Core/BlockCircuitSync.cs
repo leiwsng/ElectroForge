@@ -290,6 +290,21 @@ namespace ElectroForge.Core
                     blockToDesignator[b.Id] = r.Designator;
                     swRow++;
                 }
+                else if (b.Type.Equals("driver_tb6612", StringComparison.OrdinalIgnoreCase))
+                {
+                    var rds = Math.Max(0.02, MechanicalPhysicsCalculator.GetParam(b, "rdsOnOhm", 0.15));
+                    var rA1 = targetProject.Add(Circuit.Resistor, netFor(b.Id, "VM"), netFor(b.Id, "A1"), rds);
+                    rA1.X = 448; rA1.Y = topRailY + swRow * rowStepY;
+                    var rA2 = targetProject.Add(Circuit.Resistor, netFor(b.Id, "A2"), netFor(b.Id, "GND"), rds);
+                    rA2.X = 448; rA2.Y = branchCenterY + swRow * rowStepY;
+                    var rB1 = targetProject.Add(Circuit.Resistor, netFor(b.Id, "VM"), netFor(b.Id, "B1"), rds);
+                    rB1.X = 528; rB1.Y = topRailY + swRow * rowStepY;
+                    var rB2 = targetProject.Add(Circuit.Resistor, netFor(b.Id, "B2"), netFor(b.Id, "GND"), rds);
+                    rB2.X = 528; rB2.Y = branchCenterY + swRow * rowStepY;
+                    b.Designator = rA1.Designator;
+                    blockToDesignator[b.Id] = rA1.Designator;
+                    swRow++;
+                }
                 else if (b.Type.Equals("sensor_bumper", StringComparison.OrdinalIgnoreCase) ||
                          b.Type.Equals("sensor_limit", StringComparison.OrdinalIgnoreCase))
                 {

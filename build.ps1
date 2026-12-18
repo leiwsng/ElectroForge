@@ -40,7 +40,7 @@ finally { $archive.Dispose() }
 
 $coreSources = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src\Core') -Filter '*.cs' -File | Select-Object -ExpandProperty FullName)
 $desktopSources = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src\Desktop') -Filter '*.cs' -File | Select-Object -ExpandProperty FullName)
-$common = @('/nologo', '/platform:x64', '/codepage:65001', '/utf8output', '/optimize+', '/r:System.Runtime.Serialization.dll', '/r:System.Xml.dll', '/r:System.Web.Extensions.dll', '/r:Microsoft.VisualBasic.dll', '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll')
+$common = @('/nologo', '/platform:x64', '/codepage:65001', '/utf8output', '/optimize+', '/r:System.Runtime.Serialization.dll', '/r:System.Xml.dll', '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll')
 function Invoke-Compiler([string[]] $CompilerArguments) {
     & $compiler @CompilerArguments
     if ($LASTEXITCODE -ne 0) { throw 'Windows 编译失败。' }
@@ -75,6 +75,10 @@ Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'mcp\server.mjs'),(Join-Path $PS
 Copy-Item -LiteralPath $sourceSolver -Destination $bin
 Get-ChildItem -LiteralPath (Join-Path $solverRoot 'bin') -Filter '*.dll' -File |
     Copy-Item -Destination $bin
+$dllCandidate = Join-Path $PSScriptRoot 'third_party\ngspice-dll\Spice64_dll\dll-vs\ngspice.dll'
+if (Test-Path -LiteralPath $dllCandidate) {
+    Copy-Item -LiteralPath $dllCandidate -Destination $bin -Force
+}
 Copy-Item -LiteralPath $sourceInit -Destination $initDir
 Get-ChildItem -LiteralPath (Join-Path $solverRoot 'lib\ngspice') -Filter '*.cm' -File |
     Copy-Item -Destination $modules

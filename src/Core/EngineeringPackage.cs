@@ -63,67 +63,70 @@ namespace ElectroForge.Core
             var tmp = fullZip + ".tmp." + Guid.NewGuid().ToString("N");
             try
             {
-                using (var fs = new FileStream(tmp, FileMode.Create, FileAccess.Write, FileShare.None))
-                using (var archive = new ZipArchive(fs, ZipArchiveMode.Create, false, Encoding.UTF8))
+                using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
-                    // 1. Self-contained .efproj
-                    var projJson = Json.ToString(project);
-                    entries.Add(WriteTextEntry(archive, "project.efproj", projJson, Utf8NoBom));
-
-                    // 2. BOM.csv
-                    var bomCsv = BuildBomCsv(project);
-                    entries.Add(WriteTextEntry(archive, "BOM.csv", bomCsv, Utf8Bom));
-
-                    // 3. assembly.obj (offline, no Blender required)
-                    var hasObj = false;
-                    if (hasBlocks)
+                    using (var archive = new ZipArchive(fs, ZipArchiveMode.Create, true, Encoding.UTF8))
                     {
-                        var objText = BlenderPlugin.ExportAssemblyObj(blocks);
-                        entries.Add(WriteTextEntry(archive, "assembly.obj", objText, Utf8NoBom));
-                        hasObj = true;
+                        // 1. Self-contained .efproj
+                        var projJson = Json.ToString(project);
+                        entries.Add(WriteTextEntry(archive, "project.efproj", projJson, Utf8NoBom));
+
+                        // 2. BOM.csv
+                        var bomCsv = BuildBomCsv(project);
+                        entries.Add(WriteTextEntry(archive, "BOM.csv", bomCsv, Utf8Bom));
+
+                        // 3. assembly.obj (offline, no Blender required)
+                        var hasObj = false;
+                        if (hasBlocks)
+                        {
+                            var objText = BlenderPlugin.ExportAssemblyObj(blocks);
+                            entries.Add(WriteTextEntry(archive, "assembly.obj", objText, Utf8NoBom));
+                            hasObj = true;
+                        }
+
+                        // 4. Optional telemetry.csv
+                        var hasTelemetry = false;
+                        if (telemetryFrames != null && telemetryFrames.Count > 0)
+                        {
+                            var csvText = SimTelemetryCsv.Format(telemetryFrames);
+                            entries.Add(WriteTextEntry(archive, "telemetry.csv", csvText, Utf8Bom));
+                            hasTelemetry = true;
+                        }
+
+                        // 5. Optional preview image
+                        var hasPreview = false;
+                        if (!string.IsNullOrWhiteSpace(optionalPreviewPngPath) && File.Exists(optionalPreviewPngPath))
+                        {
+                            var imgBytes = File.ReadAllBytes(optionalPreviewPngPath);
+                            entries.Add(WriteBinaryEntry(archive, "preview.png", imgBytes));
+                            hasPreview = true;
+                        }
+
+                        // 6. SUMMARY.md with SHA-256 inventory
+                        var summaryMd = BuildSummaryMarkdown(project, entries, hasTelemetry, hasObj, hasPreview);
+                        entries.Add(WriteTextEntry(archive, "SUMMARY.md", summaryMd, Utf8NoBom));
+
+                        var manifest = new EngineeringPackageManifest
+                        {
+                            ProjectName = project.Name ?? "ElectroForge 工程",
+                            ZipPath = fullZip,
+                            CreatedUtc = DateTime.UtcNow.ToString("o"),
+                            BlockCount = hasBlocks ? blocks.Instances.Count : 0,
+                            WireCount = blocks != null && blocks.Wires != null ? blocks.Wires.Count : 0,
+                            ConstraintCount = blocks != null && blocks.Constraints != null ? blocks.Constraints.Count : 0,
+                            CustomVisualCount = hasBlocks ? blocks.Instances.Count(b => b != null && b.VisualMesh != null) : 0,
+                            HasTelemetry = hasTelemetry,
+                            HasObj = hasObj,
+                            HasPreviewImage = hasPreview,
+                            Entries = entries
+                        };
+                        entries.Add(WriteTextEntry(archive, "manifest.json", Json.ToString(manifest), Utf8NoBom));
                     }
-
-                    // 4. Optional telemetry.csv
-                    var hasTelemetry = false;
-                    if (telemetryFrames != null && telemetryFrames.Count > 0)
-                    {
-                        var csvText = SimTelemetryCsv.Format(telemetryFrames);
-                        entries.Add(WriteTextEntry(archive, "telemetry.csv", csvText, Utf8Bom));
-                        hasTelemetry = true;
-                    }
-
-                    // 5. Optional preview image
-                    var hasPreview = false;
-                    if (!string.IsNullOrWhiteSpace(optionalPreviewPngPath) && File.Exists(optionalPreviewPngPath))
-                    {
-                        var imgBytes = File.ReadAllBytes(optionalPreviewPngPath);
-                        entries.Add(WriteBinaryEntry(archive, "preview.png", imgBytes));
-                        hasPreview = true;
-                    }
-
-                    // 6. SUMMARY.md with SHA-256 inventory
-                    var summaryMd = BuildSummaryMarkdown(project, entries, hasTelemetry, hasObj, hasPreview);
-                    entries.Add(WriteTextEntry(archive, "SUMMARY.md", summaryMd, Utf8NoBom));
-
-                    var manifest = new EngineeringPackageManifest
-                    {
-                        ProjectName = project.Name ?? "ElectroForge 工程",
-                        ZipPath = fullZip,
-                        CreatedUtc = DateTime.UtcNow.ToString("o"),
-                        BlockCount = hasBlocks ? blocks.Instances.Count : 0,
-                        WireCount = blocks != null && blocks.Wires != null ? blocks.Wires.Count : 0,
-                        ConstraintCount = blocks != null && blocks.Constraints != null ? blocks.Constraints.Count : 0,
-                        CustomVisualCount = hasBlocks ? blocks.Instances.Count(b => b != null && b.VisualMesh != null) : 0,
-                        HasTelemetry = hasTelemetry,
-                        HasObj = hasObj,
-                        HasPreviewImage = hasPreview,
-                        Entries = entries
-                    };
-                    entries.Add(WriteTextEntry(archive, "manifest.json", Json.ToString(manifest), Utf8NoBom));
+                    fs.Flush(true);
                 }
 
-                if (File.Exists(fullZip)) File.Delete(fullZip);
-                File.Move(tmp, fullZip);
+                if (File.Exists(fullZip)) File.Replace(tmp, fullZip, null);
+                else File.Move(tmp, fullZip);
 
                 return new EngineeringPackageManifest
                 {

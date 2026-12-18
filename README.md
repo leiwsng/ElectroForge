@@ -1,14 +1,30 @@
 # ElectroForge
 
+> **[简体中文](README.md) · [English](README_EN.md)**
+
 **ElectroForge** 是开源、离线优先、AI 原生的 Windows **2D 电路仿真工作台与 3D 机电联合仿真沙盒**。
 
-2D 原理图工作台（真实 **ngspice 47**）与 3D 机电装配沙盒（真实 **MuJoCo 4.1.0**）作为**并列双核心**共用同一工程模型与机电耦合契约：只做电路时无需配置 3D 运行库即可完成绘制、求解、虚拟仪器测量与交付；做机电系统时可直接在 3D 拼装、接线、造场试跑，并与 2D 电路实时双向联动。
+2D 原理图工作台（真实 **ngspice 47 / 进程内 `libngspice` DLL**）与 3D 机电装配沙盒（真实 **MuJoCo 4.1.0**）作为**并列双核心**共用同一工程模型与机电耦合契约：只做电路时无需 3D 运行库即可完成绘制、60 FPS 实时调参、虚拟仪器测量与交付；做机电系统时可直接在 3D 拼装、接线、编写控制闭环（PWM / PID / 脚本状态机）、造场试跑，并与 2D 电气遥测实时双向联动。
 
-[离线中文使用指南 (docs/guide.html)](docs/guide.html) · [完整操作与快捷键手册](docs/SHORTCUTS_AND_MANUAL.zh-CN.md) · [联合仿真性能实测报告](docs/PERFORMANCE_BENCHMARKS.zh-CN.md) · [长期路线图](ROADMAP.md)
+[离线中文使用指南 (docs/guide.html)](docs/guide.html) · [完整操作与快捷键手册](docs/SHORTCUTS_AND_MANUAL.zh-CN.md) · [联合仿真性能实测报告](docs/PERFORMANCE_BENCHMARKS.zh-CN.md) · [.NET 8/10 迁移评估](docs/DOTNET_MIGRATION_ASSESSMENT.zh-CN.md) · [长期路线图](ROADMAP.md)
 
 ---
 
-## 实机界面一览
+## 实机仿真动态演示（真实 MuJoCo 4.1.0 + libngspice 47 数据驱动）
+
+> 以下动态画面全部由 [`scripts/generate-demo-gifs.ps1`](scripts/generate-demo-gifs.ps1) 调用真实 MuJoCo 4.1.0 与进程内 `libngspice 47` 实跑录制，无任何伪造曲线。
+
+### 1. 2D 过流熔断 → 3D 12° 原生斜坡小车瞬间失速滑落
+![2D 过流熔断与 3D 12° 斜坡失速滑落实时联动](docs/assets/demo-slope-fuse-trip.gif)
+
+### 2. AI 仿真闭环：撞墙试跑失败 → 自动加装 3D 测距 + H 桥 → 验证过关
+![AI 闭环试跑失败到自动修复过障](docs/assets/demo-ai-closed-loop-fix.gif)
+
+### 3. 进程内 `libngspice` 60 FPS 实时调参示波器 + 3D PID 闭环定距控制
+![libngspice 进程内实时调参与 3D PID 定距闭环](docs/assets/demo-pid-libngspice-60fps.gif)
+
+<details>
+<summary>展开更多静态界面截图（2D 原理图 / 多表并联 / AC 波特图 / 3D 沙盒）</summary>
 
 | 2D 电路工作台 · 实时虚拟仪器与波形联动 | 3D 机电装配与物理试验场沙盒 |
 | :---: | :---: |
@@ -18,25 +34,27 @@
 | :---: | :---: |
 | ![2D 实时表计联动](docs/assets/workbench-2d-meters.png) | ![交流扫频双图导出](docs/assets/ac-bode-export.png) |
 
+</details>
+
 ---
 
-## 系统架构
+## 系统架构与耦合边界（工程透明声明）
 
 ```mermaid
 flowchart LR
-  subgraph UI["Windows 桌面双核心工作台 (ElectroForge.exe)"]
-    W2D["2D 电路工作台\n原理图 · KiCad 9 符号 · 虚拟仪器\nDC / 瞬态 / AC 扫频 / 蒙特卡洛 / 逻辑分析仪"]
-    W3D["3D 机电沙盒 (Forge3D)\n参数化积木 · 多独立装配体 · 自定义通道\n自由造场 · 碰撞包络 2s 轨迹预测"]
+  subgraph UI["桌面双核心工作台 (ElectroForge.exe)"]
+    W2D["2D 电路工作台\nKiCad 9 符号 · 60 FPS 实时调参\nDC / 瞬态 / AC 波特图 / 蒙特卡洛 / 逻辑分析仪"]
+    W3D["3D 机电沙盒 (Forge3D)\n参数化积木 · 多独立装配体 · 自定义通道\nPWM / PID / 脚本状态机 / 步进电机 / 舵机"]
   end
 
-  subgraph CORE["统一机电核心 (ElectroForge.Core.dll)"]
+  subgraph CORE["统一机电核心 (ElectroForge.Core · net8.0 / net481)"]
     ACT["统一执行器契约\nDcBrushedActuatorModel (2D/3D 共用)"]
-    COUP["双向机电与闭环反馈引擎\n多电路域 KCL/KVL · MOSFET / H 桥 / I²t 熔断\n3D 碰撞 · 限位 · 测距 · 光敏传感器"]
+    COUP["500 Hz 实时机电与控制闭环引擎\n多供电域 KCL/KVL · MOSFET / H 桥 / I²t 熔断\nPWM · PID · 脚本 FSM · 3D 测距/碰撞/限位/光敏"]
     OPT["仿真驱动迭代优化器\nSandboxOptimizer + 事务回滚 AI 副驾"]
   end
 
   subgraph SOLVERS["真实物理与电路求解器"]
-    SPICE["ngspice 47\n电路直流/瞬态/交流求解与堵转对齐"]
+    SPICE["libngspice 47 (ngspice.dll 进程内 · <1 ms)\n自动回退 ngspice_con.exe · 检查点对齐 < 10⁻¹⁵"]
     MJ["MuJoCo 4.1.0 (2 ms 步长)\n原生倾斜斜坡 · 真实竖直重力 · 刚体接触"]
   end
 
@@ -45,6 +63,7 @@ flowchart LR
     MCP["MCP Server (stdio)\nOpenAI / Gemini / Claude / Codex"]
   end
 
+  W2D <--> SPICE
   W2D <--> ACT
   W3D <--> COUP
   ACT <--> COUP
@@ -55,67 +74,74 @@ flowchart LR
   MCP --> CLI
 ```
 
+### 明确耦合边界与 3D 实时联动支持范围
+
+为了避免“黑盒宣传”，ElectroForge 明确区分两条求解路径及其适用边界：
+
+- **3D 500 Hz（2 ms 步长）实时主循环**：运行 Core 内置的高速机电与控制闭环引擎（多独立供电域 KCL/KVL、电池内阻、电机反电动势、功率管/H 桥/熔断器、3D 传感器、控制层模块），并可通过 `libngspice`（0.33 ms/次）在线性 DC/堵转工况下做逐支路检查点对齐（相对误差 `< 10⁻¹⁵`）。
+- **2D 全功能 SPICE 仿真**：直接调用进程内 `libngspice 47`（`ngspice.dll`，内置 KLU 求解器，自动回退 `ngspice_con.exe`），完整支持任意非线性器件与高级分析。
+
+| 器件 / 能力分类 | 3D 500 Hz 实时闭环支持范围 | 2D 完整 `libngspice 47` 支持范围 |
+| --- | --- | --- |
+| 供电与开关 | `battery_3s` / `battery_2s` / `bench_source`（含内阻）、`switch_toggle`、多独立电路域 | 直流/交流/脉冲/函数发生器、任意串并联电源与地网 |
+| 功率与保护 | `power_mosfet`（含 PWM 占空比调制与 $R_{DS(on)}$）、`driver_hbridge`（4 态 + 模拟/PWM 调速）、`driver_tb6612`、`fuse_breaker`（I²t 热熔断） | 完整 SPICE 器件网表与热/光敏开关 |
+| 执行器 | `wheel_65` / `wheel_90` / `dc_motor_tt`、`linear_actuator`、`hinge_servo`（支持 `SIG` 闭环）、`stepper_motor`（NEMA-17 `STEP/DIR/EN` 步进定位） | 统一 `DcBrushedActuatorModel`（风扇/输送带/卷扬机） |
+| 3D 物理传感器 | `sensor_distance`（实时射线测距）、`sensor_bumper`（碰撞开关）、`sensor_limit`（行程限位）、`sensor_photo`（光敏遮挡）、`sensor_imu` | 环境温度/光照参数化扫描（NTC / Pt100 / 光敏） |
+| 控制层闭环模块 | `ctrl_pwm`（PWM 发生器）、`ctrl_pid`（抗饱和 PID）、`ctrl_script`（沙盒表达式/多状态 FSM）、`logic_gate`、`logic_comparator`、`logic_sr_latch`、`logic_delay` | 逻辑反相器、8 路逻辑分析仪 |
+| 通用模拟/非线性器件 | 仅支持 `bench_resistor` 分流与静态同步至 2D（**不含** 3D 每步实时运放/BJT/变压器非线性求解） | **完整支持**：理想运放、NPN BJT、变压器、1N4148/1N4007/肖特基/齐纳/LED、AC 波特图、蒙特卡洛、DC/参数/温度扫描 |
+
 ---
 
-## 核心能力（2D 与 3D 双主线）
+## 实测性能边界（2 ms 步长 · 纯 CPU · `libngspice` 进程内加速）
 
-### 1. 2D 电路仿真与虚拟仪器工作台
-- **原理图与符号库**：内置官方 KiCad 9.0.0 符号库（Device、Diode、Simulation_SPICE、Switch），支持自定义 `.kicad_sym` 映射、子电路模块封装（`.efdevice`）与电气规则检查（ERC）。
-- **多模式真实 ngspice 47 求解**：直流工作点、瞬态分析、直流扫描、交流扫频（幅频+相频波特图）、元件参数扫描、温度扫描、蒙特卡洛容差分析、8 路逻辑分析仪、直流/交流功率与相量图、10 项《电路》课程案例。
-- **独立结果窗与虚拟仪器实时联动**：示波器、万用表、电压表、电流表、功率计、函数发生器、波特图仪按需重算；支持 CSV + 同名 `.notes.txt` 可追溯测量说明、国标高清 PNG、Markdown 实验报告，以及 SPICE / Multisim (`.cir`) / KiCad 9 (`.kicad_sch`) 导出。
-- **2D 机电运行窗口**：保留温控风扇、减速输送带、卷扬升降机交互窗口，并与 3D 执行器共享同一 `DcBrushedActuatorModel` 电气-机械模型契约。
+实测环境：Windows x64 / 24 逻辑处理器 / **MuJoCo 4.1.0** + **libngspice 47 (`ngspice.dll`)**（详情见 [性能基准报告](docs/PERFORMANCE_BENCHMARKS.zh-CN.md)）：
 
-### 2. 3D 机电装配与真物理闭环沙盒
-- **原生 MuJoCo 倾斜静态斜坡**：彻底取消全局倾斜重力近似，始终采用真实竖直重力 `0 0 -9.81`，斜坡、台阶、挡墙与自由落体机构自然共存不穿帮。
-- **多独立装配体与自定义控制通道**：打破“双控制轴 + 单母线”限制，支持多台独立装配体各自拥有独立电路域、分域电源开关与自定义命名控制通道（`channel:<name>`）。
-- **功率驱动与 3D 物理反馈闭环**：补齐 N-MOSFET 功率管（`power_mosfet`）、全桥 H 桥（`driver_hbridge`）、电源内阻、I²t 过流熔断器（`fuse_breaker`）及 3D 碰撞/限位/测距/光敏传感器，实现 **3D 物理工况 → 2D 电路响应 → 反向改变 3D 运动** 的硬实时闭环。
-- **带碰撞包络截断的 2 秒轨迹预测**：追踪车体真实 2D 旋转碰撞包络，自动在首撞障碍点截断安全路径并给出红叉与最小净距预警。
-- **仿真驱动迭代过障**：内置 `SandboxOptimizer` 与带事务回滚保护的 AI 副驾，可结合真实 MuJoCo + ngspice 试跑结果自动加装测距+H 桥避障或升级驱动直到过关。
+| 测试场景 | 零件数 | 单步/单次均值 (ms) | P95 (ms) | 吞吐 (步/秒 或 Hz) | 实时倍率 / 加速比 | 备注 |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| 双驱小车耦合步进 | 10 | 0.0090 | 0.0124 | 111,237 步/秒 | 222.5× RT | 60 FPS 预算余量 99.6% |
+| 闭环测距 + H 桥 + 熔断 + 挡墙 | 13 | 0.0583 | 0.0742 | 17,160 步/秒 | 34.3× RT | 60 FPS 预算余量 97.2% |
+| 双独立装配体（双电路域） | 20 | 0.0165 | 0.0285 | 60,435 步/秒 | 120.9× RT | 60 FPS 预算余量 99.2% |
+| 120 块重型四驱结构装配 | 120 | 0.0222 | 0.0283 | 45,000 步/秒 | 90.0× RT | 60 FPS 预算余量 98.9% |
+| **libngspice 47 进程内 DLL (DC / 瞬态)** | — | **0.326 / 0.810** | — | **3,068 / 1,234 Hz** | **189× / 64.5×** | 对比子进程 61.6 / 52.3 ms；数值一致 `< 10⁻¹²` |
 
 ---
 
-## 实测性能边界（2 ms 步长 · 纯 CPU）
+## 现代 .NET 8/10 多目标与双构建通道
 
-实测环境：Windows x64 / .NET Framework 4.8.1 / MuJoCo 4.1.0 + ngspice 47（详情见 [性能基准报告](docs/PERFORMANCE_BENCHMARKS.zh-CN.md)）：
+`ElectroForge.Core` 已彻底剥离 `System.Web.Extensions` 与 `Microsoft.VisualBasic` 历史依赖，提供双构建方式：
 
-| 测试场景 | 零件数 | 单步均值 (ms) | P95 (ms) | 吞吐 (步/秒) | 实时倍率 | 60 FPS 预算余量 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 双驱小车耦合步进 | 10 | 0.0093 | 0.0130 | 107,835 | 215.7× | 99.6% |
-| 闭环测距 + H 桥 + 熔断 + 挡墙 | 13 | 0.0611 | 0.1005 | 16,363 | 32.7× | 97.1% |
-| 双独立装配体（双电路域） | 20 | 0.0146 | 0.0207 | 68,333 | 136.7× | 99.3% |
-| 120 块重型四驱结构装配 | 120 | 0.0212 | 0.0274 | 47,241 | 94.5× | 99.0% |
-| ngspice 47 外部子进程 DC/瞬态 | — | 64.3 / 74.4 | — | 15.6 / 13.4 Hz | — | 检查点对齐 `< 10⁻¹⁵` |
+1. **现代 .NET 8/10 SDK 构建（推荐开发与 CI）**：直接打开 [`ElectroForge.sln`](ElectroForge.sln) 或执行 `dotnet build src/Core/ElectroForge.Core.csproj -f net8.0`（支持 `net8.0` / `net8.0-windows` 与 `net481` 多目标，已接入 `.github/workflows/dotnet8-ci.yml`）。
+2. **零 SDK Windows 极速构建**：保留 [`build.ps1`](build.ps1)，无须安装 Visual Studio 或 .NET SDK 即可用系统内置 `csc.exe` 一键编译与验收。
 
 ---
 
 ## 快速开始（一键拉取依赖 / 构建 / 打包发布）
 
-### 方式一：直接使用便携发布包
-在 GitHub Releases 下载 `ElectroForge-v*-win-x64-portable.zip`，解压后双击 `ElectroForge.exe`（按 **F1** 打开离线指南，**F5** 运行仿真）。
-
-### 方式二：从源码一键准备依赖并构建
 ```powershell
-# 1. 自动下载并 SHA-256 校验 ngspice 47 与 MuJoCo 4.1.0 Windows x64 运行库
+# 1. 自动下载并 SHA-256 校验 ngspice 47 (含进程内 ngspice.dll) 与 MuJoCo 4.1.0 运行库
 ./scripts/setup-deps.ps1
 
-# 2. 编译桌面程序、Core、CLI、SDK 并运行全量 ngspice + MuJoCo 数值回归
+# 2. 编译桌面程序、Core、CLI、SDK 并运行全量 libngspice + MuJoCo + 控制层数值回归
 ./build.ps1 -NgspiceRoot ./third_party/ngspice/Spice64
 
 # 3. 打包开箱即用的便携发布 ZIP 与 SHA256SUMS.txt
-./scripts/package-release.ps1 -Version 0.2.0 -NgspiceRoot ./third_party/ngspice/Spice64
+./scripts/package-release.ps1 -Version 0.3.1 -NgspiceRoot ./third_party/ngspice/Spice64
 
 # 4. 可选：运行 MCP、回环模型与 LLM 幻觉回滚 E2E 回归
 npm.cmd --prefix mcp ci
 npm.cmd --prefix mcp test
 node ./scripts/agent/run-llm-e2e.mjs
+
+# 5. 可选：从真实仿真重新生成 3 段动态演示 GIF
+./scripts/generate-demo-gifs.ps1
 ```
 
 ---
 
 ## 更多文档
 
-- [完整操作与快捷键手册](docs/SHORTCUTS_AND_MANUAL.zh-CN.md) · [离线交互指南](docs/guide.html)
+- [English README](README_EN.md) · [完整操作与快捷键手册](docs/SHORTCUTS_AND_MANUAL.zh-CN.md) · [离线交互指南](docs/guide.html)
 - [联合仿真帧率与性能边界实测](docs/PERFORMANCE_BENCHMARKS.zh-CN.md)
-- [.NET Framework 4.8.1 → .NET 8/10 迁移止损点评估](docs/DOTNET_MIGRATION_ASSESSMENT.zh-CN.md)
+- [.NET Framework 4.8.1 → .NET 8/10 迁移评估与进展](docs/DOTNET_MIGRATION_ASSESSMENT.zh-CN.md)
 - [架构与工程格式](docs/ARCHITECTURE.md) · [插件与宿主 API](docs/PLUGIN_API.md) · [第三方许可](THIRD_PARTY_NOTICES.md)
 - [长期开发路线图](ROADMAP.md) · [GitHub 仓库 About / Topics 配置](docs/GITHUB_REPO_METADATA.md)

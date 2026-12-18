@@ -1,0 +1,29 @@
+name: .NET 8 Multi-Target CI
+
+on:
+  push:
+    branches:
+      - main
+      - 'codex/**'
+  pull_request:
+
+jobs:
+  build-net8:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build ElectroForge.Core (net8.0)
+        run: dotnet build src/Core/ElectroForge.Core.csproj -c Release -f net8.0
+
+      - name: Build ElectroForge.Cli (net8.0-windows)
+        run: dotnet build src/Cli/ElectroForge.Cli.csproj -c Release -f net8.0-windows
+
+      - name: Build ElectroForge.Desktop (net8.0-windows)
+        run: dotnet build src/Desktop/ElectroForge.Desktop.csproj -c Release -f net8.0-windows

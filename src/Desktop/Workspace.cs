@@ -480,6 +480,8 @@ namespace ElectroForge.Desktop
         private void ScheduleSimulation()
         {
             if (!live.Checked || loading || simPaused || currentStage != 0) return;
+            // In-process libngspice solves in <1 ms, enabling smooth 60 FPS interactive parameter/instrument updates.
+            rerun.Interval = NativeNgspiceRuntime.FindDll(solverPath) != null ? 16 : 350;
             rerun.Stop();
             rerun.Start();
         }

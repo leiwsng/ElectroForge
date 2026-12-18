@@ -5,7 +5,6 @@ using System.IO;
 using System.Linq;
 using System.Runtime.Serialization;
 using System.Text;
-using Microsoft.VisualBasic.FileIO;
 
 namespace ElectroForge.Core
 {
@@ -118,56 +117,51 @@ namespace ElectroForge.Core
             }
 
             var samples = new List<EmMeasurementSample>();
-            using (var csv = new TextFieldParser(path, Encoding.UTF8))
+            var rows = CsvReader.ReadFile(path, Encoding.UTF8);
+            if (rows.Count == 0 || !rows[0].Fields.SequenceEqual(new[] { "signal", "time_s", "value", "unit", "tolerance" }))
+                throw new InvalidDataException("测量 CSV 表头须为 signal,time_s,value,unit,tolerance 或标准遥测表头 time_s,power_on,...。");
+
+            var inv = CultureInfo.InvariantCulture;
+            for (var r = 1; r < rows.Count; r++)
             {
-                csv.SetDelimiters(",");
-                csv.HasFieldsEnclosedInQuotes = true;
-                var header = csv.ReadFields();
-                if (header == null || !header.SequenceEqual(new[] { "signal", "time_s", "value", "unit", "tolerance" }))
-                    throw new InvalidDataException("测量 CSV 表头须为 signal,time_s,value,unit,tolerance 或标准遥测表头 time_s,power_on,...。");
+                var lineNo = rows[r].LineNumber;
+                var row = rows[r].Fields;
+                if (row == null || row.Length != 5)
+                    throw new InvalidDataException("测量 CSV 第 " + lineNo + "行列数错误（需 5 列）。");
+                var sig = (row[0] ?? "").Trim().ToLowerInvariant();
+                string expectedUnit;
+                if (!SignalUnits.TryGetValue(sig, out expectedUnit))
+                    throw new InvalidDataException("第 " + lineNo + " 行包含不支持的机电测量信号：" + row[0]);
 
-                var inv = CultureInfo.InvariantCulture;
-                while (!csv.EndOfData)
+                double val, tol, t = 0;
+                if (!double.TryParse(row[2], NumberStyles.Float, inv, out val) || !Circuit.Finite(val) ||
+                    !double.TryParse(row[4], NumberStyles.Float, inv, out tol) || !Circuit.Finite(tol) || tol <= 0)
+                    throw new InvalidDataException("第 " + lineNo + " 行数值或容差无效。");
+
+                double? stamp = null;
+                if (!string.IsNullOrWhiteSpace(row[1]))
                 {
-                    var lineNo = csv.LineNumber;
-                    var row = csv.ReadFields();
-                    if (row == null || row.Length != 5)
-                        throw new InvalidDataException("测量 CSV 第 " + lineNo + "行列数错误（需 5 列）。");
-                    var sig = (row[0] ?? "").Trim().ToLowerInvariant();
-                    string expectedUnit;
-                    if (!SignalUnits.TryGetValue(sig, out expectedUnit))
-                        throw new InvalidDataException("第 " + lineNo + " 行包含不支持的机电测量信号：" + row[0]);
-
-                    double val, tol, t = 0;
-                    if (!double.TryParse(row[2], NumberStyles.Float, inv, out val) || !Circuit.Finite(val) ||
-                        !double.TryParse(row[4], NumberStyles.Float, inv, out tol) || !Circuit.Finite(tol) || tol <= 0)
-                        throw new InvalidDataException("第 " + lineNo + " 行数值或容差无效。");
-
-                    double? stamp = null;
-                    if (!string.IsNullOrWhiteSpace(row[1]))
-                    {
-                        if (!double.TryParse(row[1], NumberStyles.Float, inv, out t) || !Circuit.Finite(t) || t < 0)
-                            throw new InvalidDataException("第 " + lineNo + " 行时间戳无效。");
-                        stamp = t;
-                    }
-
-                    var rawUnit = (row[3] ?? "").Trim();
-                    var scale = 1.0;
-                    if (rawUnit == "mV" && expectedUnit == "V") scale = 0.001;
-                    else if (rawUnit == "mA" && expectedUnit == "A") scale = 0.001;
-                    else if (rawUnit == "mm" && expectedUnit == "m") scale = 0.001;
-                    else if (!string.Equals(rawUnit, expectedUnit, StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidDataException("第 " + lineNo + " 行单位不匹配：信号 " + sig + " 应为 " + expectedUnit + "，实为 " + rawUnit);
-
-                    samples.Add(new EmMeasurementSample
-                    {
-                        Signal = sig,
-                        TimeSeconds = stamp,
-                        Value = val * scale,
-                        Unit = expectedUnit,
-                        Tolerance = tol * scale
-                    });
+                    if (!double.TryParse(row[1], NumberStyles.Float, inv, out t) || !Circuit.Finite(t) || t < 0)
+                        throw new InvalidDataException("第 " + lineNo + " 行时间戳无效。");
+                    stamp = t;
                 }
+
+                var rawUnit = (row[3] ?? "").Trim();
+                var scale = 1.0;
+                if (rawUnit == "mV" && expectedUnit == "V") scale = 0.001;
+                else if (rawUnit == "mA" && expectedUnit == "A") scale = 0.001;
+                else if (rawUnit == "mm" && expectedUnit == "m") scale = 0.001;
+                else if (!string.Equals(rawUnit, expectedUnit, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("第 " + lineNo + " 行单位不匹配：信号 " + sig + " 应为 " + expectedUnit + "，实为 " + rawUnit);
+
+                samples.Add(new EmMeasurementSample
+                {
+                    Signal = sig,
+                    TimeSeconds = stamp,
+                    Value = val * scale,
+                    Unit = expectedUnit,
+                    Tolerance = tol * scale
+                });
             }
             if (samples.Count == 0)
                 throw new InvalidDataException("测量 CSV 中不包含有效采样行。");

@@ -35,6 +35,10 @@ namespace ElectroForge.Core
         [DataMember(Name = "ngspiceSyncMaxHz", Order = 7)] public double NgspiceSyncMaxHz { get; set; }
         [DataMember(Name = "workingSetMb", Order = 8)] public double WorkingSetMb { get; set; }
         [DataMember(Name = "dragBenchmarks", EmitDefaultValue = false, Order = 9)] public List<DragBenchmarkResult> DragBenchmarks { get; set; }
+        [DataMember(Name = "ngspiceMode", EmitDefaultValue = false, Order = 10)] public string NgspiceMode { get; set; }
+        [DataMember(Name = "ngspiceSubprocessDcMeanMs", EmitDefaultValue = false, Order = 11)] public double NgspiceSubprocessDcMeanMs { get; set; }
+        [DataMember(Name = "ngspiceSubprocessTranMeanMs", EmitDefaultValue = false, Order = 12)] public double NgspiceSubprocessTranMeanMs { get; set; }
+        [DataMember(Name = "ngspiceSpeedupFactor", EmitDefaultValue = false, Order = 13)] public double NgspiceSpeedupFactor { get; set; }
     }
 
     [DataContract]
@@ -94,7 +98,8 @@ namespace ElectroForge.Core
                 var div = Samples.Create(Samples.Divider);
                 var rc = Samples.Create(Samples.Rc);
                 // Warm up 1 run
-                solver.Run(div, "op");
+                var warmRes = solver.Run(div, "op");
+                report.NgspiceMode = warmRes != null ? warmRes.Solver : "unknown";
                 var dcTimes = new List<double>();
                 for (var i = 0; i < 10; i++)
                 {
@@ -111,9 +116,37 @@ namespace ElectroForge.Core
                     sw.Stop();
                     tranTimes.Add(sw.Elapsed.TotalMilliseconds);
                 }
-                report.NgspiceDcMeanMs = dcTimes.Average();
-                report.NgspiceTranMeanMs = tranTimes.Average();
-                report.NgspiceSyncMaxHz = report.NgspiceDcMeanMs > 1e-6 ? 1000.0 / report.NgspiceDcMeanMs : 0.0;
+                report.NgspiceDcMeanMs = Math.Round(dcTimes.Average(), 4);
+                report.NgspiceTranMeanMs = Math.Round(tranTimes.Average(), 4);
+                report.NgspiceSyncMaxHz = report.NgspiceDcMeanMs > 1e-6 ? Math.Round(1000.0 / report.NgspiceDcMeanMs, 1) : 0.0;
+
+                // When running in-process libngspice, also measure subprocess baseline for direct speedup comparison
+                var bin = SpiceSolver.Find();
+                if (!string.IsNullOrEmpty(bin) && bin.EndsWith("ngspice_con.exe", StringComparison.OrdinalIgnoreCase) &&
+                    report.NgspiceMode != null && report.NgspiceMode.IndexOf("libngspice", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    var subSolver = new SpiceSolver(bin, false);
+                    var subDc = new List<double>();
+                    for (var i = 0; i < 3; i++)
+                    {
+                        var sw = Stopwatch.StartNew();
+                        subSolver.Run(div, "op");
+                        sw.Stop();
+                        subDc.Add(sw.Elapsed.TotalMilliseconds);
+                    }
+                    var subTran = new List<double>();
+                    for (var i = 0; i < 3; i++)
+                    {
+                        var sw = Stopwatch.StartNew();
+                        subSolver.Run(rc, "tran");
+                        sw.Stop();
+                        subTran.Add(sw.Elapsed.TotalMilliseconds);
+                    }
+                    report.NgspiceSubprocessDcMeanMs = Math.Round(subDc.Average(), 2);
+                    report.NgspiceSubprocessTranMeanMs = Math.Round(subTran.Average(), 2);
+                    if (report.NgspiceDcMeanMs > 1e-6)
+                        report.NgspiceSpeedupFactor = Math.Round(report.NgspiceSubprocessDcMeanMs / report.NgspiceDcMeanMs, 1);
+                }
             }
 
             report.DragBenchmarks = RunDragBenchmarks();

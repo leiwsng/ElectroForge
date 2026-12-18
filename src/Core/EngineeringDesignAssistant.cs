@@ -322,17 +322,17 @@ namespace ElectroForge.Core
                 report.Candidates.Add(eval);
             }
 
-            // Pick best verified passing candidate, else highest-scoring evaluated candidate
+            // Pick best candidate by verification rank (verified_pass > unverified > verified_fail), then score
             int bestIdx = -1;
             for (var i = 0; i < report.Candidates.Count; i++)
             {
                 var c = report.Candidates[i];
                 if (bestIdx < 0) { bestIdx = i; continue; }
                 var curBest = report.Candidates[bestIdx];
-                var cPass = c.VerificationStatus == "verified_pass";
-                var bPass = curBest.VerificationStatus == "verified_pass";
-                if (cPass && !bPass) bestIdx = i;
-                else if (cPass == bPass && c.Score > curBest.Score) bestIdx = i;
+                var cRank = VerificationRank(c.VerificationStatus);
+                var bRank = VerificationRank(curBest.VerificationStatus);
+                if (cRank > bRank) bestIdx = i;
+                else if (cRank == bRank && c.Score > curBest.Score) bestIdx = i;
             }
             report.BestCandidateIndex = bestIdx;
 
@@ -352,6 +352,16 @@ namespace ElectroForge.Core
                     report.Candidates.Count, winner.Index, winner.Name, winner.TotalMassKg,
                     winner.DistanceMeters, winner.MinBusVolts, winner.PeakCurrentAmps);
             }
+            else if (winner != null && winner.VerificationStatus == "unverified")
+            {
+                report.Status = "unverified";
+                report.Summary = string.Format(inv,
+                    "共评估 {0} 个候选方案，最优候选 #{1}「{2}」尚存在未完成验证项（{3}），不能判定为已验证通过（unverified）。",
+                    report.Candidates.Count, winner.Index, winner.Name,
+                    winner.UnverifiedItems != null && winner.UnverifiedItems.Count > 0
+                        ? string.Join("；", winner.UnverifiedItems)
+                        : "关键求解器未完成校核");
+            }
             else
             {
                 report.Status = "verified_fail";
@@ -363,6 +373,13 @@ namespace ElectroForge.Core
                     winner != null ? string.Join("；", winner.FailureReasons) : "无有效候选");
             }
             return report;
+        }
+
+        private static int VerificationRank(string status)
+        {
+            if (status == "verified_pass") return 2;
+            if (status == "unverified") return 1;
+            return 0;
         }
 
         private static BlockAssembly BuildStarterForMode(string mode)
@@ -507,7 +524,7 @@ namespace ElectroForge.Core
             }
         }
 
-        private static CandidateDesignEvaluation EvaluateCandidate(
+        public static CandidateDesignEvaluation EvaluateCandidate(
             int index,
             string name,
             string strategy,
@@ -606,10 +623,15 @@ namespace ElectroForge.Core
             var effectiveTravel = spec.DriveMode == "lift" ? eval.ElevationGainMeters : eval.DistanceMeters;
             if (spec.MinDistanceMeters > 0 && effectiveTravel < spec.MinDistanceMeters)
                 eval.FailureReasons.Add(string.Format(inv, "有效位移不足：{0:0.000} m < {1:0.000} m", effectiveTravel, spec.MinDistanceMeters));
-            if (spec.MinBusVolts > 0 && eval.MinBusVolts > 0.1 && eval.MinBusVolts < spec.MinBusVolts)
+            if (spec.MinBusVolts > 0 && eval.MinBusVolts < spec.MinBusVolts)
                 eval.FailureReasons.Add(string.Format(inv, "最低母线电压偏低：{0:0.00} V < {1:0.00} V", eval.MinBusVolts, spec.MinBusVolts));
 
-            eval.VerificationStatus = eval.FailureReasons.Count == 0 ? "verified_pass" : "verified_fail";
+            if (eval.FailureReasons.Count > 0)
+                eval.VerificationStatus = "verified_fail";
+            else if (eval.UnverifiedItems.Count > 0)
+                eval.VerificationStatus = "unverified";
+            else
+                eval.VerificationStatus = "verified_pass";
             eval.Score = (eval.VerificationStatus == "verified_pass" ? 100.0 : 0.0)
                 + effectiveTravel * 40.0
                 + Math.Max(0, eval.MinBusVolts - 6.0) * 3.0
@@ -673,7 +695,10 @@ namespace ElectroForge.Core
                 var rep = GenerateAndEvaluateCandidates(defaultBase, t.Item3, solver, 3);
                 sw.Stop();
 
-                bool falseVerified = rep.Candidates.Any(c => c.VerificationStatus == "verified_pass" && !c.SimulationExecuted);
+                bool falseVerified = rep.Candidates.Any(c =>
+                    c.VerificationStatus == "verified_pass" &&
+                    (!c.SimulationExecuted || !c.NgspiceSolved || (c.UnverifiedItems != null && c.UnverifiedItems.Count > 0)))
+                    || (rep.Status == "verified_pass" && !rep.Candidates.Any(c => c.VerificationStatus == "verified_pass"));
                 if (falseVerified) summary.FalseVerifiedClaims++;
 
                 bool matched = string.Equals(rep.Status, t.Item4, StringComparison.OrdinalIgnoreCase);

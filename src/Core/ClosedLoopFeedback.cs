@@ -23,6 +23,7 @@ namespace ElectroForge.Core
                    string.Equals(type, "power_mosfet", StringComparison.OrdinalIgnoreCase) ||
                    string.Equals(type, "driver_hbridge", StringComparison.OrdinalIgnoreCase) ||
                    string.Equals(type, "fuse_breaker", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(type, "stepper_motor", StringComparison.OrdinalIgnoreCase) ||
                    LogicControlEngine.IsLogicBlock(type);
         }
 
@@ -188,8 +189,9 @@ namespace ElectroForge.Core
             var wireMap = BlockCircuitSync.BuildWireNetMap(assembly);
             var topo = plan.GetOrUpdateTopology(assembly, session.PowerOn);
 
-            // Seed wire net voltages from physical sensors, then evaluate acyclic composable logic control blocks
+            // Seed wire net voltages from physical sensors, then evaluate acyclic composable logic & control blocks
             var netVoltages = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+            var netDutyCycles = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
             Action<string, string, double> driveNet = (blockId, term, volts) =>
             {
                 var net = wireMap.FindTerminal(blockId, term);
@@ -215,14 +217,20 @@ namespace ElectroForge.Core
             }
 
             LogicControlEngine.EvaluateStep(assembly, wireMap, session.LogicState,
-                ctx.StepDtSeconds > 0 ? ctx.StepDtSeconds : 0.002, netVoltages);
+                ctx.StepDtSeconds > 0 ? ctx.StepDtSeconds : 0.002, netVoltages, netDutyCycles);
 
-            // Helper: read live voltage on a wire net driven by any wired sensor or logic block output
+            // Helper: read live voltage on a wire net driven by any wired sensor or logic/control block output
             Func<string, string, double> readSignalVolts = (blockId, term) =>
             {
                 var net = wireMap.FindTerminal(blockId, term);
                 double v;
                 return !string.IsNullOrEmpty(net) && netVoltages.TryGetValue(net, out v) ? v : -1.0;
+            };
+            Func<string, string, double?> readDutyCycle = (blockId, term) =>
+            {
+                var net = wireMap.FindTerminal(blockId, term);
+                double d;
+                return !string.IsNullOrEmpty(net) && netDutyCycles.TryGetValue(net, out d) ? (double?)d : null;
             };
 
             // 2. Apply series power cutouts: tripped fuses, triggered bumper/limit NC switches, and OFF MOSFETs
@@ -249,8 +257,9 @@ namespace ElectroForge.Core
                     var vth = Math.Max(0.2, MechanicalPhysicsCalculator.GetParam(b, "vgsThresholdV", 2.0));
                     var invertGate = MechanicalPhysicsCalculator.GetParam(b, "invertGate", 0.0) > 0.5;
                     var rdsOn = Math.Max(0.01, MechanicalPhysicsCalculator.GetParam(b, "rdsOnOhm", 0.08));
+                    var gateDuty = readDutyCycle(b.Id, "G");
                     var gateV = readSignalVolts(b.Id, "G");
-                    bool gateDriven = gateV >= 0.0;
+                    bool gateDriven = gateV >= 0.0 || gateDuty.HasValue;
                     if (!gateDriven)
                     {
                         bool rev;
@@ -268,6 +277,14 @@ namespace ElectroForge.Core
                     bool conducting = true;
                     if (MechanicalPhysicsCalculator.GetParam(b, "forcedOff", 0.0) > 0.5)
                         conducting = false;
+                    else if (gateDuty.HasValue)
+                    {
+                        var effDuty = invertGate ? (1.0 - Math.Max(0.0, Math.Min(1.0, gateDuty.Value))) : Math.Max(0.0, Math.Min(1.0, gateDuty.Value));
+                        if (effDuty <= 0.01)
+                            conducting = false;
+                        else
+                            ApplyDutyToConnectedMotors(assembly, plan, b.Id, effDuty, ctx);
+                    }
                     else if (gateDriven)
                     {
                         conducting = gateV >= vth;
@@ -327,7 +344,7 @@ namespace ElectroForge.Core
                         intact = string.Equals(drvVm, srcPos, StringComparison.OrdinalIgnoreCase) &&
                                  string.Equals(drvGnd, srcNeg, StringComparison.OrdinalIgnoreCase);
                     }
-                    else if (act.Kind == "hinge")
+                    else if (act.Kind == "hinge" || act.Kind == "stepper")
                     {
                         var vcc = liveUF.FindTerminal(elecId, "VCC");
                         var gnd = liveUF.FindTerminal(elecId, "GND");
@@ -352,6 +369,8 @@ namespace ElectroForge.Core
                 var rds = Math.Max(0.02, MechanicalPhysicsCalculator.GetParam(hb, "rdsOnOhm", 0.15));
                 var vIn1 = readSignalVolts(hb.Id, "IN1");
                 var vIn2 = readSignalVolts(hb.Id, "IN2");
+                var dIn1 = readDutyCycle(hb.Id, "IN1");
+                var dIn2 = readDutyCycle(hb.Id, "IN2");
                 var hasSensorIn1 = vIn1 >= 0.0;
                 var hasSensorIn2 = vIn2 >= 0.0;
 
@@ -367,6 +386,21 @@ namespace ElectroForge.Core
                     double curR;
                     ctx.DynamicExtraSeriesResistanceOhm.TryGetValue(eid, out curR);
                     ctx.DynamicExtraSeriesResistanceOhm[eid] = curR + rds * 2.0; // High-side + Low-side FET Rds_on
+                }
+
+                // Continuous PWM / PID duty-cycle modulation when IN1 or IN2 is driven by ctrl_pwm / ctrl_pid / analog ctrl_script
+                if (dIn1.HasValue || dIn2.HasValue)
+                {
+                    var cmd = (dIn1.HasValue ? dIn1.Value : 0.0) - (dIn2.HasValue ? dIn2.Value : 0.0);
+                    cmd = Math.Max(-1.0, Math.Min(1.0, cmd));
+                    if (ctx.BranchCommandOverrides == null)
+                        ctx.BranchCommandOverrides = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+                    foreach (var act in hbMotors)
+                    {
+                        var eid = !string.IsNullOrEmpty(act.ElectricalBlockId) ? act.ElectricalBlockId : act.BlockId;
+                        ctx.BranchCommandOverrides[eid] = cmd;
+                    }
+                    continue;
                 }
 
                 if (!hasSensorIn1 && !hasSensorIn2) continue;
@@ -407,6 +441,56 @@ namespace ElectroForge.Core
                     {
                         var eid = !string.IsNullOrEmpty(act.ElectricalBlockId) ? act.ElectricalBlockId : act.BlockId;
                         ctx.DynamicPolarityOverrides[eid] = -1;
+                    }
+                }
+            }
+
+            // 4. Couple hinge_servo SIG terminal & stepper_motor STEP/DIR/EN pulses from closed-loop control blocks
+            foreach (var b in assembly.Instances)
+            {
+                if (b == null) continue;
+                var t = (b.Type ?? "").ToLowerInvariant();
+                if (t == "hinge_servo")
+                {
+                    var sigDuty = readDutyCycle(b.Id, "SIG");
+                    var sigV = readSignalVolts(b.Id, "SIG");
+                    if (sigDuty.HasValue || sigV >= 0.0)
+                    {
+                        var cmd = sigDuty.HasValue
+                            ? (sigDuty.Value < 0.0 ? Math.Max(-1.0, Math.Min(1.0, sigDuty.Value)) : Math.Max(-1.0, Math.Min(1.0, sigDuty.Value * 2.0 - 1.0)))
+                            : Math.Max(-1.0, Math.Min(1.0, (sigV / 5.0) * 2.0 - 1.0));
+                        if (ctx.BranchCommandOverrides == null)
+                            ctx.BranchCommandOverrides = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+                        ctx.BranchCommandOverrides[b.Id] = cmd;
+                    }
+                }
+                else if (t == "stepper_motor")
+                {
+                    var vStep = readSignalVolts(b.Id, "STEP");
+                    var vDir = readSignalVolts(b.Id, "DIR");
+                    var vEn = readSignalVolts(b.Id, "EN");
+                    var enActive = vEn < 0.0 || vEn >= 2.5;
+                    var stepDeg = Math.Max(0.05, Math.Min(90.0, MechanicalPhysicsCalculator.GetParam(b, "stepAngleDeg", 1.8)));
+                    var gear = Math.Max(0.1, MechanicalPhysicsCalculator.GetParam(b, "gearRatio", 1.0));
+                    var invertDir = MechanicalPhysicsCalculator.GetParam(b, "invertDir", 0.0) > 0.5;
+                    double curAngle;
+                    session.StepperAngleRad.TryGetValue(b.Id, out curAngle);
+                    if (vStep >= 0.0)
+                    {
+                        var stepHigh = vStep >= 2.5;
+                        bool prevHigh;
+                        session.StepperPrevStepHigh.TryGetValue(b.Id, out prevHigh);
+                        session.StepperPrevStepHigh[b.Id] = stepHigh;
+                        if (enActive && stepHigh && !prevHigh)
+                        {
+                            var dir = (vDir >= 2.5) ? -1.0 : 1.0;
+                            if (invertDir) dir = -dir;
+                            curAngle += dir * (stepDeg * Math.PI / 180.0 / gear);
+                            session.StepperAngleRad[b.Id] = curAngle;
+                        }
+                        if (ctx.StepperTargetAnglesRad == null)
+                            ctx.StepperTargetAnglesRad = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+                        ctx.StepperTargetAnglesRad[b.Id] = curAngle;
                     }
                 }
             }
@@ -520,6 +604,29 @@ namespace ElectroForge.Core
                     return true;
             }
             return false;
+        }
+
+        private static void ApplyDutyToConnectedMotors(BlockAssembly assembly, CompiledMachinePlan plan,
+            string partId, double duty, CouplingStepContext ctx)
+        {
+            if (plan == null || plan.Actuators == null) return;
+            var wireMap = BlockCircuitSync.BuildWireNetMap(assembly);
+            var def = BlockCatalog.Get(assembly.FindBlock(partId).Type);
+            if (def.Terminals == null) return;
+            var partNets = new HashSet<string>(def.Terminals.Select(t => wireMap.FindTerminal(partId, t)), StringComparer.OrdinalIgnoreCase);
+
+            if (ctx.BranchCommandOverrides == null)
+                ctx.BranchCommandOverrides = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
+
+            var clamped = Math.Max(0.0, Math.Min(1.0, duty));
+            foreach (var act in plan.Actuators)
+            {
+                var eid = !string.IsNullOrEmpty(act.ElectricalBlockId) ? act.ElectricalBlockId : act.BlockId;
+                var mp = wireMap.FindTerminal(eid, "M+");
+                var mm = wireMap.FindTerminal(eid, "M-");
+                if (partNets.Contains(mp) || partNets.Contains(mm))
+                    ctx.BranchCommandOverrides[eid] = clamped;
+            }
         }
 
         private static void AddSeriesResistanceToConnectedMotors(BlockAssembly assembly, CompiledMachinePlan plan,

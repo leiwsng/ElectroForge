@@ -407,6 +407,7 @@ namespace ElectroForge.Desktop
         {
             string ngSource;
             var ngPath = SpiceSolver.FindWithSource(out ngSource);
+            var ngDllPath = NativeNgspiceRuntime.FindDll(ngPath);
             string mjSource;
             var mjPath = MuJoCoRuntime.FindDllWithSource(out mjSource);
             var blender = BlenderPlugin.GetStatus();
@@ -415,12 +416,12 @@ namespace ElectroForge.Desktop
             {
                 new StartHubDialog.BackendStatusItem
                 {
-                    Name = "ngspice",
-                    Role = "2D 电路求解",
-                    Available = ngPath != null,
-                    Source = ngSource,
-                    Path = ngPath,
-                    FallbackNote = "未检测到 ngspice_con.exe，电路原理图可正常编辑，F5 求解前请配置路径。",
+                    Name = ngDllPath != null ? "ngspice (libngspice 进程内)" : "ngspice",
+                    Role = ngDllPath != null ? "2D 60 FPS 实时电路求解" : "2D 电路求解",
+                    Available = ngPath != null || ngDllPath != null,
+                    Source = ngDllPath != null ? "dll+" + ngSource : ngSource,
+                    Path = ngDllPath ?? ngPath,
+                    FallbackNote = "未检测到 ngspice 运行库，电路原理图可正常编辑，F5 求解前请配置路径或运行 scripts/setup-deps.ps1。",
                     Configure = owner =>
                     {
                         using (var dlg = new OpenFileDialog { Title = "选择 ngspice_con.exe", Filter = "ngspice (ngspice_con.exe)|ngspice_con.exe|可执行文件 (*.exe)|*.exe" })

@@ -5,7 +5,6 @@ using System.Linq;
 using System.Net;
 using System.Runtime.Serialization;
 using System.Text;
-using System.Web.Script.Serialization;
 
 namespace ElectroForge.Core
 {
@@ -91,8 +90,7 @@ namespace ElectroForge.Core
 
         internal static Dictionary<string, object> PostJson(Uri uri, Dictionary<string, string> headers, object body)
         {
-            var serializer = new JavaScriptSerializer { MaxJsonLength = 2 * 1024 * 1024 };
-            var payload = Encoding.UTF8.GetBytes(serializer.Serialize(body));
+            var payload = Encoding.UTF8.GetBytes(MiniJson.Serialize(body));
             var request = (HttpWebRequest)WebRequest.Create(uri);
             request.Method = "POST";
             request.ContentType = "application/json";
@@ -115,7 +113,7 @@ namespace ElectroForge.Core
                     var chars = reader.ReadBlock(buffer, 0, buffer.Length);
                     if (chars > 262144) throw new InvalidDataException("模型响应超过 256 KiB 大小上限。");
                     var text = new string(buffer, 0, chars);
-                    var parsed = serializer.DeserializeObject(text) as Dictionary<string, object>;
+                    var parsed = MiniJson.DeserializeObject(text) as Dictionary<string, object>;
                     if (parsed == null) throw new InvalidDataException("模型未返回有效的 JSON 对象。");
                     return parsed;
                 }
@@ -162,10 +160,9 @@ namespace ElectroForge.Core
             var lastBrace = trimmed.LastIndexOf('}');
             if (firstBrace >= 0 && lastBrace > firstBrace)
                 trimmed = trimmed.Substring(firstBrace, lastBrace - firstBrace + 1);
-            var serializer = new JavaScriptSerializer();
             try
             {
-                return serializer.DeserializeObject(trimmed) as Dictionary<string, object> ?? new Dictionary<string, object>();
+                return MiniJson.DeserializeObject(trimmed) as Dictionary<string, object> ?? new Dictionary<string, object>();
             }
             catch
             {
@@ -196,7 +193,6 @@ namespace ElectroForge.Core
 
         public ModelTurnResult CompleteWithTools(string systemPrompt, IList<ModelMessage> messages, IList<ModelToolDef> tools)
         {
-            var serializer = new JavaScriptSerializer();
             var wireMsgs = new List<object>();
             if (!string.IsNullOrEmpty(systemPrompt))
                 wireMsgs.Add(new Dictionary<string, object> { { "role", "system" }, { "content", systemPrompt } });
@@ -217,7 +213,7 @@ namespace ElectroForge.Core
                     {
                         { "id", tc.Id },
                         { "type", "function" },
-                        { "function", new Dictionary<string, object> { { "name", tc.Name }, { "arguments", serializer.Serialize(tc.Arguments ?? new Dictionary<string, object>()) } } }
+                        { "function", new Dictionary<string, object> { { "name", tc.Name }, { "arguments", MiniJson.Serialize(tc.Arguments ?? new Dictionary<string, object>()) } } }
                     }).ToArray();
                     wireMsgs.Add(new Dictionary<string, object>
                     {

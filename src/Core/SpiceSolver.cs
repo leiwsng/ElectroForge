@@ -81,7 +81,22 @@ namespace ElectroForge.Core
     public sealed class SpiceSolver : ISolver
     {
         private readonly string binary;
-        public SpiceSolver(string binary) { this.binary = binary; }
+        private readonly bool preferInProcessDll;
+        public SpiceSolver(string binary, bool preferInProcessDll = true)
+        {
+            this.binary = binary;
+            this.preferInProcessDll = preferInProcessDll;
+        }
+
+        public bool IsInProcessAvailable
+        {
+            get
+            {
+                if (!preferInProcessDll || string.IsNullOrEmpty(binary)) return false;
+                if (binary.EndsWith("ngspice.dll", StringComparison.OrdinalIgnoreCase) && File.Exists(binary)) return true;
+                return NativeNgspiceRuntime.FindDll(binary) != null;
+            }
+        }
 
         private static readonly string ConfigFile = Path.Combine(Environment.GetFolderPath(
             Environment.SpecialFolder.LocalApplicationData), "ElectroForge", "ngspice.txt");
@@ -159,6 +174,17 @@ namespace ElectroForge.Core
         }
 
         public static string CreateNetlist(Project project, string analysis)
+        {
+            string[] saveCurrents;
+            var body = CreateNetlistBody(project, analysis, out saveCurrents);
+            var builder = new StringBuilder(body);
+            builder.Append(".control\nset filetype=ascii\nset numdgt=15\n");
+            if (analysis != "ac" && saveCurrents.Length > 0) builder.AppendLine("save all " + string.Join(" ", saveCurrents));
+            builder.Append("run\nwrite result.raw\nquit\n.endc\n.end\n");
+            return builder.ToString();
+        }
+
+        private static string CreateNetlistBody(Project project, string analysis, out string[] saveCurrents)
         {
             if (analysis != "op" && analysis != "tran" && analysis != "dc" && analysis != "ac")
                 throw new ArgumentException("支持 op、tran、dc 和 ac 分析。");
@@ -310,13 +336,10 @@ namespace ElectroForge.Core
                     Circuit.Number(ac.StartHz), Circuit.Number(ac.StopHz)));
             else builder.AppendLine(analysis == "op" ? ".op" :
                     ".tran " + Circuit.Number(project.Step) + " " + Circuit.Number(project.Stop) + " 0 " + Circuit.Number(project.Step));
-            builder.Append(".control\nset filetype=ascii\nset numdgt=15\n");
-            var currents = parts.Where(part => Circuit.Prefix(part.Kind) != "V" && part.Kind != Circuit.Inductor &&
+            saveCurrents = parts.Where(part => Circuit.Prefix(part.Kind) != "V" && part.Kind != Circuit.Inductor &&
                 part.Kind != Circuit.LogicInverter && !MotorModel.IsMotor(part.Kind) && !Circuit.IsMultiTerminal(part.Kind))
                 .Select(part => "@" + part.Designator + (Circuit.IsDiode(part.Kind) ? "[id]" :
                      part.Kind == Circuit.CurrentSource ? "[current]" : "[i]")).ToArray();
-            if (ac == null && currents.Length > 0) builder.AppendLine("save all " + string.Join(" ", currents));
-            builder.Append("run\nwrite result.raw\nquit\n.endc\n.end\n");
             return builder.ToString();
         }
 
@@ -343,8 +366,38 @@ namespace ElectroForge.Core
 
         public Simulation Run(Project project, string analysis, CancellationToken cancellation)
         {
-            var netlist = CreateNetlist(project, analysis);
-            if (string.IsNullOrEmpty(binary) || !File.Exists(binary)) throw new FileNotFoundException("未找到 ngspice 求解器。请保留软件旁的 solver 文件夹。");
+            string[] saveCurrents;
+            var deckBody = CreateNetlistBody(project, analysis, out saveCurrents);
+            if (string.IsNullOrEmpty(binary) || !File.Exists(binary))
+                throw new FileNotFoundException("未找到 ngspice 求解器。请保留软件旁的 solver 文件夹，或运行 scripts/setup-deps.ps1 拉取运行库。");
+
+            // Fast path: in-process libngspice (ngspice.dll) eliminates subprocess startup & temp file I/O (~20x-50x faster)
+            if (preferInProcessDll)
+            {
+                var dllPath = binary.EndsWith("ngspice.dll", StringComparison.OrdinalIgnoreCase)
+                    ? binary
+                    : NativeNgspiceRuntime.FindDll(binary);
+                if (!string.IsNullOrEmpty(dllPath))
+                {
+                    var dllResult = NativeNgspiceRuntime.TryRun(dllPath, deckBody, saveCurrents, project, analysis, cancellation);
+                    if (dllResult != null)
+                    {
+                        PostProcessResult(project, analysis, dllResult);
+                        return dllResult;
+                    }
+                }
+            }
+
+            // Subprocess fallback: ngspice_con.exe
+            if (binary.EndsWith("ngspice.dll", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("ngspice.dll 初始化失败且未配置 ngspice_con.exe 回退路径。");
+
+            var netlistBuilder = new StringBuilder(deckBody);
+            netlistBuilder.Append(".control\nset filetype=ascii\nset numdgt=15\n");
+            if (analysis != "ac" && saveCurrents.Length > 0) netlistBuilder.AppendLine("save all " + string.Join(" ", saveCurrents));
+            netlistBuilder.Append("run\nwrite result.raw\nquit\n.endc\n.end\n");
+            var netlist = netlistBuilder.ToString();
+
             var watch = Stopwatch.StartNew();
             var dir = Path.Combine(Path.GetTempPath(), "electroforge-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(dir);
@@ -383,51 +436,10 @@ namespace ElectroForge.Core
                         line.IndexOf("simulation(s) aborted", StringComparison.OrdinalIgnoreCase) >= 0).ToArray();
                     var raw = new FileInfo(Path.Combine(dir, "result.raw"));
                     if (process.ExitCode != 0 || !raw.Exists || failures.Length > 0)
-                        throw new InvalidOperationException("求解失败。\n" + string.Join("\n", (failures.Length > 0 ? failures : log).Take(8)));
+                        throw new InvalidOperationException(NativeNgspiceRuntime.BuildFriendlyFailureMessage(failures.Length > 0 ? failures : log, "求解失败。"));
                     if (raw.Length > 48 * 1024 * 1024) throw new InvalidDataException("仿真数据超过 48 MiB。");
                     var result = ReadRaw(raw.FullName, analysis);
-                    if (analysis == "ac") result.AcSpacing = (project.AcSweep ?? AcSweep.Default()).Spacing;
-                    var parts = Devices.Expand(project);
-                    var groundAlias = GroundAlias(parts);
-                    if (groundAlias != null)
-                    {
-                        var groundNamedSignal = result.Signals.Find(signal => signal.Name == "v(" + groundAlias + ")");
-                        if (groundNamedSignal != null) groundNamedSignal.Name = "v(gnd)";
-                    }
-                    if (analysis == "ac")
-                        foreach (var part in parts.Where(part => part.Kind == Circuit.Resistor || Circuit.IsCapacitor(part.Kind) ||
-                            Circuit.IsTemperatureSensor(part.Kind)))
-                        {
-                            var equivalent = Circuit.IsTemperatureSensor(part.Kind) ? new Part { Kind = Circuit.Resistor,
-                                Designator = part.Designator, Positive = part.Positive, Negative = part.Negative,
-                                Value = Circuit.TemperatureResistance(part, (project.Environment ?? Conditions.Default()).TempC) } : part;
-                            var current = SimulationProbes.Current(result, equivalent);
-                            if (current != null) result.Signals.Add(current);
-                        }
-                    var kinds = parts.Select(p => p.Kind).Distinct().ToArray();
-                    result.ModelNotes = new List<string>();
-                    foreach (var motor in parts.Where(part => MotorModel.IsMotor(part.Kind))) MotorModel.ReadSignals(result, motor);
-                    if (kinds.Any(MotorModel.IsMotor)) result.ModelNotes.Add(MotorModel.Note);
-                    if (kinds.Any(MotorModel.HasLinearMotion)) result.ModelNotes.Add(MotorModel.DriveNote);
-                    if (kinds.Contains(Circuit.OpAmp))
-                        result.ModelNotes.Add("理想运算放大器采用高开环增益受控源模型（输入阻抗 10 MΩ），未模拟电源轨饱和与压摆率。");
-                    if (kinds.Contains(Circuit.BjtNpn))
-                        result.ModelNotes.Add("NPN 三极管采用通用 Gummel–Poon 直流模型（IS=1e-14 A，VAF=100 V，可调 β），未模拟高频结电容。");
-                    if (kinds.Contains(Circuit.Transformer))
-                        result.ModelNotes.Add("理想变压器采用高耦合度双绕组电感模型（k=0.9999，原边微阻 10 mΩ，Lp=10 H），适用于交流与暂态变压。");
-                    if (kinds.Contains(Circuit.LogicInverter))
-                        result.ModelNotes.Add("反相器为接地参考的行为模型，阈值为高电平的一半。未建模电源引脚、传播延时及数字事件。");
-                    if (kinds.Contains(Circuit.Led)) result.ModelNotes.Add("LED 使用通用 SPICE 二极管模型，未做实物校准。");
-                    if (kinds.Any(kind => Circuit.IsDiode(kind) && kind != Circuit.Led)) result.ModelNotes.Add(DiodeModels.Note);
-                    if (kinds.Contains(Circuit.PhotoSwitch) || kinds.Contains(Circuit.ThermalSwitch))
-                        result.ModelNotes.Add("环境开关按阈值选择 0.25 Ω 或 1 GΩ，环境在单次仿真中保持恒定。");
-                    if (kinds.Any(Circuit.IsTemperatureSensor))
-                        result.ModelNotes.Add("温度传感器按工程环境温度计算电阻（NTC：B = 3950 K，铂电阻：Callendar–Van Dusen），未模拟自热。");
-                    if (kinds.Contains(Circuit.PolarizedCapacitor))
-                        result.ModelNotes.Add("有极性电容使用理想电容模型，未模拟反接失效、漏电或 ESR。");
-                    if (project.Name == Samples.Fan || (project.Devices ?? new List<DeviceInstance>()).Any(device =>
-                        string.Equals(device.Definition.Id, Devices.FanLoadId, StringComparison.OrdinalIgnoreCase)))
-                        result.ModelNotes.Add(Devices.FanModelNote);
+                    PostProcessResult(project, analysis, result);
                     result.Solver = Path.GetFileNameWithoutExtension(binary);
                     result.ElapsedMilliseconds = watch.ElapsedMilliseconds;
                     result.Warnings = log.Where(line => line.IndexOf("warning", StringComparison.OrdinalIgnoreCase) >= 0)
@@ -441,6 +453,52 @@ namespace ElectroForge.Core
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
             }
+        }
+
+        private static void PostProcessResult(Project project, string analysis, Simulation result)
+        {
+            if (analysis == "ac") result.AcSpacing = (project.AcSweep ?? AcSweep.Default()).Spacing;
+            var parts = Devices.Expand(project);
+            var groundAlias = GroundAlias(parts);
+            if (groundAlias != null)
+            {
+                var groundNamedSignal = result.Signals.Find(signal => signal.Name == "v(" + groundAlias + ")");
+                if (groundNamedSignal != null) groundNamedSignal.Name = "v(gnd)";
+            }
+            if (analysis == "ac")
+                foreach (var part in parts.Where(part => part.Kind == Circuit.Resistor || Circuit.IsCapacitor(part.Kind) ||
+                    Circuit.IsTemperatureSensor(part.Kind)))
+                {
+                    var equivalent = Circuit.IsTemperatureSensor(part.Kind) ? new Part { Kind = Circuit.Resistor,
+                        Designator = part.Designator, Positive = part.Positive, Negative = part.Negative,
+                        Value = Circuit.TemperatureResistance(part, (project.Environment ?? Conditions.Default()).TempC) } : part;
+                    var current = SimulationProbes.Current(result, equivalent);
+                    if (current != null) result.Signals.Add(current);
+                }
+            var kinds = parts.Select(p => p.Kind).Distinct().ToArray();
+            result.ModelNotes = new List<string>();
+            foreach (var motor in parts.Where(part => MotorModel.IsMotor(part.Kind))) MotorModel.ReadSignals(result, motor);
+            if (kinds.Any(MotorModel.IsMotor)) result.ModelNotes.Add(MotorModel.Note);
+            if (kinds.Any(MotorModel.HasLinearMotion)) result.ModelNotes.Add(MotorModel.DriveNote);
+            if (kinds.Contains(Circuit.OpAmp))
+                result.ModelNotes.Add("理想运算放大器采用高开环增益受控源模型（输入阻抗 10 MΩ），未模拟电源轨饱和与压摆率。");
+            if (kinds.Contains(Circuit.BjtNpn))
+                result.ModelNotes.Add("NPN 三极管采用通用 Gummel–Poon 直流模型（IS=1e-14 A，VAF=100 V，可调 β），未模拟高频结电容。");
+            if (kinds.Contains(Circuit.Transformer))
+                result.ModelNotes.Add("理想变压器采用高耦合度双绕组电感模型（k=0.9999，原边微阻 10 mΩ，Lp=10 H），适用于交流与暂态变压。");
+            if (kinds.Contains(Circuit.LogicInverter))
+                result.ModelNotes.Add("反相器为接地参考的行为模型，阈值为高电平的一半。未建模电源引脚、传播延时及数字事件。");
+            if (kinds.Contains(Circuit.Led)) result.ModelNotes.Add("LED 使用通用 SPICE 二极管模型，未做实物校准。");
+            if (kinds.Any(kind => Circuit.IsDiode(kind) && kind != Circuit.Led)) result.ModelNotes.Add(DiodeModels.Note);
+            if (kinds.Contains(Circuit.PhotoSwitch) || kinds.Contains(Circuit.ThermalSwitch))
+                result.ModelNotes.Add("环境开关按阈值选择 0.25 Ω 或 1 GΩ，环境在单次仿真中保持恒定。");
+            if (kinds.Any(Circuit.IsTemperatureSensor))
+                result.ModelNotes.Add("温度传感器按工程环境温度计算电阻（NTC：B = 3950 K，铂电阻：Callendar–Van Dusen），未模拟自热。");
+            if (kinds.Contains(Circuit.PolarizedCapacitor))
+                result.ModelNotes.Add("有极性电容使用理想电容模型，未模拟反接失效、漏电或 ESR。");
+            if (project.Name == Samples.Fan || (project.Devices ?? new List<DeviceInstance>()).Any(device =>
+                string.Equals(device.Definition.Id, Devices.FanLoadId, StringComparison.OrdinalIgnoreCase)))
+                result.ModelNotes.Add(Devices.FanModelNote);
         }
 
         private static string[] Tokens(string line)
