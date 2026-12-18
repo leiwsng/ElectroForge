@@ -394,13 +394,100 @@ namespace ElectroForge.Desktop
 
             var recents = RecentProjects.Load(true);
             Action pending = null;
-            using (var hub = new StartHubDialog(scenarios, templates, recents, OpenRecentFile, Open))
+            using (var hub = new StartHubDialog(scenarios, templates, recents, OpenRecentFile, Open, ProbeStartHubBackends))
             {
                 if (hub.ShowDialog(this) == DialogResult.OK) pending = hub.SelectedAction;
             }
             if (pending == null) return;
             try { pending(); }
             catch (Exception error) { ShowMessage(error.Message, true); }
+        }
+
+        private IList<StartHubDialog.BackendStatusItem> ProbeStartHubBackends()
+        {
+            string ngSource;
+            var ngPath = SpiceSolver.FindWithSource(out ngSource);
+            string mjSource;
+            var mjPath = MuJoCoRuntime.FindDllWithSource(out mjSource);
+            var blender = BlenderPlugin.GetStatus();
+
+            return new List<StartHubDialog.BackendStatusItem>
+            {
+                new StartHubDialog.BackendStatusItem
+                {
+                    Name = "ngspice",
+                    Role = "2D 电路求解",
+                    Available = ngPath != null,
+                    Source = ngSource,
+                    Path = ngPath,
+                    FallbackNote = "未检测到 ngspice_con.exe，电路原理图可正常编辑，F5 求解前请配置路径。",
+                    Configure = owner =>
+                    {
+                        using (var dlg = new OpenFileDialog { Title = "选择 ngspice_con.exe", Filter = "ngspice (ngspice_con.exe)|ngspice_con.exe|可执行文件 (*.exe)|*.exe" })
+                        {
+                            if (dlg.ShowDialog(owner) != DialogResult.OK) return false;
+                            try
+                            {
+                                SpiceSolver.Configure(dlg.FileName);
+                                solverPath = SpiceSolver.Find();
+                                header.SolverReady = solverPath != null;
+                                status.SolverReady = solverPath != null;
+                                return true;
+                            }
+                            catch (Exception ex) { MessageBox.Show(owner, ex.Message, "配置 ngspice", MessageBoxButtons.OK, MessageBoxIcon.Warning); return false; }
+                        }
+                    }
+                },
+                new StartHubDialog.BackendStatusItem
+                {
+                    Name = "MuJoCo",
+                    Role = "3D 物理仿真",
+                    Available = mjPath != null,
+                    Source = mjSource,
+                    Path = mjPath,
+                    FallbackNote = string.Equals(mjSource, "disabled", StringComparison.OrdinalIgnoreCase)
+                        ? "已通过环境变量禁用；纯 2D 电路功能完全不受影响。"
+                        : "未检测到 mujoco.dll；纯 2D 电路功能不受影响，3D 试跑时将提示配置。",
+                    Configure = owner =>
+                    {
+                        using (var dlg = new OpenFileDialog { Title = "选择 mujoco.dll", Filter = "MuJoCo 运行库 (mujoco.dll)|mujoco.dll|DLL 文件 (*.dll)|*.dll" })
+                        {
+                            if (dlg.ShowDialog(owner) != DialogResult.OK) return false;
+                            try
+                            {
+                                MuJoCoRuntime.Configure(dlg.FileName);
+                                mujocoAvailableCache = null;
+                                return true;
+                            }
+                            catch (Exception ex) { MessageBox.Show(owner, ex.Message, "配置 MuJoCo", MessageBoxButtons.OK, MessageBoxIcon.Warning); return false; }
+                        }
+                    }
+                },
+                new StartHubDialog.BackendStatusItem
+                {
+                    Name = "Blender",
+                    Role = "可选外观建模",
+                    Available = blender.Available,
+                    Source = blender.Source,
+                    Path = blender.Path,
+                    FallbackNote = "可选依赖；未配置时自动使用内置参数化外观，全部仿真功能零影响。",
+                    Configure = owner =>
+                    {
+                        using (var dlg = new OpenFileDialog { Title = "选择受信任的 blender.exe", Filter = "Blender (blender.exe)|blender.exe|可执行文件 (*.exe)|*.exe" })
+                        {
+                            if (dlg.ShowDialog(owner) != DialogResult.OK) return false;
+                            try
+                            {
+                                BlenderPlugin.Configure(dlg.FileName);
+                                blenderChecked = false;
+                                EnsureBlenderPlugin();
+                                return true;
+                            }
+                            catch (Exception ex) { MessageBox.Show(owner, ex.Message, "配置 Blender", MessageBoxButtons.OK, MessageBoxIcon.Warning); return false; }
+                        }
+                    }
+                }
+            };
         }
 
         private void OpenRecentFile(string filePath)

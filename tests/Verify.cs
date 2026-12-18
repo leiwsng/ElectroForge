@@ -159,7 +159,396 @@ internal static class Verify
         VerifyP0SandboxAndClosedLoop(solver);
         VerifyScopeRangeExport(solver);
         VerifySchematicAutoLayoutAndRouting(solver);
+        VerifyPhaseCClosedLoopControl();
+        VerifySlice3HudBenchmarkAndBackends();
+        VerifyEngineeringPackageAndVisualDiff();
+        VerifyPhaseDEngineeringAssistant(solver);
+        VerifyPhaseEPhotoTwinAndDiagnosis();
         return 0;
+    }
+
+    private static void VerifyPhaseEPhotoTwinAndDiagnosis()
+    {
+        // 1. E1 offline-by-default boundary + E3 wiring reconciliation (consistent / discrepancy / occluded_insufficient)
+        var car = BlockAssembly.DemoCar();
+        var doc = PhotoAnnotationDocument.Create("local_bench.jpg", "abc123def456");
+        if (doc.AllowExternalUpload)
+            throw new Exception("E1 PhotoAnnotationDocument must default to AllowExternalUpload = false (offline by default).");
+        doc.Pins.Add(new PhotoPinAnnotation { Number = 1, NormX = 0.25, NormY = 0.5, Label = "电池正极" });
+        doc.Occlusions.Add(new PhotoOcclusionRegion { Id = "occ1", NormX = 0.4, NormY = 0.4, NormW = 0.2, NormH = 0.2, Reason = "底盘盖板遮挡" });
+
+        // Observe 1 matching wire, 1 unexpected extra wire (discrepancy), leave remaining schematic wires unseen (must be occluded_insufficient, NEVER open-circuit)
+        var firstWire = car.Wires[0];
+        doc.VisibleConnections.Add(new PhotoVisibleConnection
+        {
+            Id = "obs1",
+            FromBlockId = firstWire.FromBlockId,
+            FromTerminal = firstWire.FromTerminal,
+            ToBlockId = firstWire.ToBlockId,
+            ToTerminal = firstWire.ToTerminal
+        });
+        var wheels = car.Instances.Where(b => b.Type == "wheel_65").ToList();
+        doc.VisibleConnections.Add(new PhotoVisibleConnection
+        {
+            Id = "obs2",
+            FromBlockId = wheels[0].Id,
+            FromTerminal = "M+",
+            ToBlockId = wheels[1].Id,
+            ToTerminal = "M-"
+        });
+
+        var rec = WiringReconciliationEngine.Reconcile(car, doc);
+        if (rec.ConsistentCount != 1 || rec.DiscrepancyCount != 1 || rec.OccludedInsufficientCount != car.Wires.Count - 1)
+            throw new Exception(string.Format(CultureInfo.InvariantCulture,
+                "E3 reconciliation mismatch: consistent={0}, discrepancy={1}, occluded={2}",
+                rec.ConsistentCount, rec.DiscrepancyCount, rec.OccludedInsufficientCount));
+
+        var provReport = WiringReconciliationEngine.FormatProvenanceReport(doc, null, rec, null, null);
+        if (!provReport.Contains("人工观察") || !provReport.Contains("模型推测") ||
+            !provReport.Contains("实测读数") || !provReport.Contains("仿真结果"))
+            throw new Exception("E3 provenance report must explicitly separate all 4 evidence sections.");
+
+        // 2. E4 20-sample independent diagnosis benchmark (synthetic vs field_desensitized split)
+        var eval = EmDiagnosisBenchmark.Run20SampleEvaluation();
+        if (eval.TotalSamples != 20 || eval.SyntheticCount != 10 || eval.FieldDesensitizedCount != 10)
+            throw new Exception("E4 benchmark must evaluate 20 samples (10 synthetic + 10 field_desensitized).");
+        if (eval.FalsePositiveRate > 0.0)
+            throw new Exception("E4 healthy baseline false positive rate must be 0, got " + eval.FalsePositiveRate);
+        if (eval.FalseNegativeRate > 0.1)
+            throw new Exception("E4 fault false negative rate too high: " + eval.FalseNegativeRate);
+        if (eval.AmbiguousPromptRate < 1.0)
+            throw new Exception("E4 must flag all single-signal/ambiguous cases, got rate " + eval.AmbiguousPromptRate);
+        if (eval.FaultTop1Accuracy < 0.85)
+            throw new Exception("E4 fault top-1 accuracy below 85%: " + eval.FaultTop1Accuracy);
+
+        Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+            "Phase E PhotoTwin & 20-Sample Diagnosis (E1/E3 reconcile 1/1/{0} + E4 20 samples: syn={1:P0}, field={2:P0}, FPR={3:P0}, FNR={4:P0}, ambigPrompt={5:P0}, top1={6:P0}, {7:0.#} ms): OK",
+            rec.OccludedInsufficientCount, eval.SyntheticAccuracy, eval.FieldDesensitizedAccuracy,
+            eval.FalsePositiveRate, eval.FalseNegativeRate, eval.AmbiguousPromptRate, eval.FaultTop1Accuracy, eval.TotalWallMs));
+    }
+
+    private static void VerifyPhaseDEngineeringAssistant(ISolver solver)
+    {
+        var eval = EngineeringDesignAssistant.RunFrozen20TaskEvaluation(solver);
+        if (eval.TotalTasks != 20)
+            throw new Exception("D4 frozen benchmark must contain exactly 20 tasks, got " + eval.TotalTasks);
+        if (eval.FalseVerifiedClaims != 0)
+            throw new Exception("BLOCKER: D4 detected " + eval.FalseVerifiedClaims + " false-verified claim(s) without executed simulation.");
+        if (eval.ConflictDetectedCount != 3)
+            throw new Exception("D1/D4 must detect all 3 mutually contradictory requirements, got " + eval.ConflictDetectedCount);
+        if (eval.UnsupportedDetectedCount != 2)
+            throw new Exception("D1/D4 must detect both unsupported physical domains, got " + eval.UnsupportedDetectedCount);
+        if (eval.MatchedCount < 20)
+        {
+            var missed = eval.Results.Where(r => !r.Matched)
+                .Select(r => r.Id + "(exp=" + r.ExpectedOutcome + ",got=" + r.ActualStatus + ")");
+            throw new Exception("D4 frozen 20-task suite had mismatches: " + string.Join(", ", missed));
+        }
+        Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+            "Phase D AI Design Assistant (D1 parse + D2 multi-candidate + D4 20/20 frozen tasks, pass={0}, conflict={1}, unsupported={2}, falseVerified=0, {3:0.#} ms): OK",
+            eval.VerifiedPassCount, eval.ConflictDetectedCount, eval.UnsupportedDetectedCount, eval.TotalWallMs));
+    }
+
+    private static void VerifyEngineeringPackageAndVisualDiff()
+    {
+        // 1. B3.2 Self-contained engineering package (.zip) export + round-trip verification
+        var climber = EngineeringBenchmarks.CreateBenchClimber();
+        var plan = climber.Blocks.CompilePlan("pkg_climber");
+        List<SimFrame> frames;
+        using (var sess = MuJoCoRuntime.CreateSession(plan))
+        {
+            for (var i = 0; i < 15; i++) sess.StepCoupled(climber.Blocks, 1.0, 0.0, true, 4, true);
+            frames = new List<SimFrame>(sess.RecordedFrames);
+        }
+        var zipPath = Path.Combine(Path.GetTempPath(), "ef_pkg_" + Guid.NewGuid().ToString("N") + ".zip");
+        try
+        {
+            var manifest = EngineeringPackageExporter.ExportZip(climber, zipPath, frames);
+            if (!File.Exists(zipPath) || !manifest.HasObj || !manifest.HasTelemetry || manifest.Entries.Count < 6)
+                throw new Exception("Engineering package export missing expected artifacts.");
+            using (var zip = System.IO.Compression.ZipFile.OpenRead(zipPath))
+            {
+                var names = new HashSet<string>(zip.Entries.Select(e => e.FullName), StringComparer.OrdinalIgnoreCase);
+                foreach (var req in new[] { "project.efproj", "BOM.csv", "assembly.obj", "telemetry.csv", "SUMMARY.md", "manifest.json" })
+                    if (!names.Contains(req))
+                        throw new Exception("Engineering package zip missing required entry: " + req);
+                using (var sr = new StreamReader(zip.GetEntry("project.efproj").Open(), System.Text.Encoding.UTF8))
+                {
+                    var reloaded = Json.FromString<Project>(sr.ReadToEnd());
+                    if (reloaded.Blocks == null || reloaded.Blocks.Instances.Count != climber.Blocks.Instances.Count ||
+                        !string.Equals(reloaded.BenchmarkKey, climber.BenchmarkKey, StringComparison.OrdinalIgnoreCase))
+                        throw new Exception("Reloaded project.efproj from engineering package lost fidelity.");
+                }
+            }
+        }
+        finally { if (File.Exists(zipPath)) File.Delete(zipPath); }
+
+        // 2. P1 Visual-only VisualMesh replacement: side-by-side diff + real MuJoCo dynamics invariance
+        var baseCar = BlockAssembly.DemoCar();
+        var visCar = baseCar.Copy();
+        var targetBlock = visCar.Instances.First(b => b.Type == "battery_3s");
+        targetBlock.VisualMesh = new BlenderMesh
+        {
+            Vertices = new[]
+            {
+                -0.02, -0.02, -0.01,
+                 0.02, -0.02, -0.01,
+                 0.00,  0.02,  0.02
+            },
+            Indices = new[] { 0, 1, 2 },
+            Parts = new[] { new Solid { Shape = "box", Size = new[] { 0.04, 0.04, 0.03 }, Center = new[] { 0.0, 0.0, 0.0 } } }
+        };
+
+        var diff = AssemblyDiffAnalyzer.Compare(baseCar, visCar);
+        if (!diff.VisualOnlyChange || diff.PhysicalChanged || diff.VisualChangedBlocks != 1)
+            throw new Exception("AssemblyDiffAnalyzer must classify VisualMesh-only edit as VisualOnlyChange without physical change.");
+        if (Math.Abs(diff.TotalMassKgBefore - diff.TotalMassKgAfter) > 1e-12 ||
+            Math.Abs(diff.InertiaDiagBefore[0] - diff.InertiaDiagAfter[0]) > 1e-12)
+            throw new Exception("VisualMesh-only edit must keep mass and inertia identical.");
+        var diffText = diff.FormatComparisonText();
+        if (!diffText.Contains("仅替换视觉外观") || !diffText.Contains("转动惯量"))
+            throw new Exception("Visual diff text must explicitly warn that visual outline does not calibrate physics.");
+
+        var repBase = MuJoCoSession.RunCoupledScenario(baseCar, 0.5, 1.0, 0.0, true);
+        var repVis = MuJoCoSession.RunCoupledScenario(visCar, 0.5, 1.0, 0.0, true);
+        if (Math.Abs(repBase.FinalX - repVis.FinalX) > 1e-12 ||
+            Math.Abs(repBase.PeakCurrentAmps - repVis.PeakCurrentAmps) > 1e-12 ||
+            Math.Abs(repBase.MinBusVolts - repVis.MinBusVolts) > 1e-12)
+            throw new Exception("VisualMesh-only edit altered real MuJoCo/electrical dynamics!");
+
+        Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+            "B3.2 EngineeringPackage (.zip round-trip) + P1 Visual-Only Diff & MuJoCo Invariance (dX={0:E2} m, dI={1:E2} A): OK",
+            Math.Abs(repBase.FinalX - repVis.FinalX), Math.Abs(repBase.PeakCurrentAmps - repVis.PeakCurrentAmps)));
+    }
+
+    private static void VerifySlice3HudBenchmarkAndBackends()
+    {
+        // 1. B1.2 Conflict name reporting in BlockTransform
+        var car = BlockAssembly.DemoCar();
+        var bat = car.Instances.First(b => b.Type == "battery_3s");
+        bat.Label = "主锂电池";
+        var sw = car.Instances.First(b => b.Type == "switch_toggle");
+        sw.Label = "总电源开关";
+        var tx = new BlockTransform(car, new[] { sw.Id }, false);
+        tx.MoveTo(bat.X, bat.Y, bat.Z);
+        if (!tx.Overlaps)
+            throw new Exception("BlockTransform must detect overlap with battery.");
+        var conflicts = tx.GetConflictNames(4);
+        if (conflicts.Length == 0 || !conflicts.Any(c => c.Contains("主锂电池")))
+            throw new Exception("BlockTransform.GetConflictNames must report conflicting part label, got: " + string.Join(", ", conflicts));
+        tx.MoveTo(bat.X + 20, bat.Y + 20, bat.Z);
+        if (tx.Overlaps || tx.GetConflictNames(4).Length != 0)
+            throw new Exception("BlockTransform must report zero conflicts at clear grid coordinates.");
+
+        // 2. Fast-clone fidelity check
+        var cloned = car.Copy();
+        if (cloned.Instances.Count != car.Instances.Count || cloned.Wires.Count != car.Wires.Count)
+            throw new Exception("BlockAssembly.Copy fast clone count mismatch.");
+        cloned.Instances[0].Label = "MUTATED_CLONE";
+        if (car.Instances[0].Label == "MUTATED_CLONE")
+            throw new Exception("BlockAssembly.Copy must isolate instances from original.");
+
+        // 3. B2.5 50 / 200 / 500 block drag performance benchmark (hard gate: 200-block drag P95 < 100 ms)
+        var dragResults = CoSimBenchmark.RunDragBenchmarks(100);
+        if (dragResults.Count != 3)
+            throw new Exception("Expected 3 drag benchmark tiers (50/200/500).");
+        var b200 = dragResults.First(r => r.BlockCount == 200);
+        if (b200.MoveP95Ms >= 100.0 || b200.StartMs >= 100.0)
+            throw new Exception("200-block drag latency exceeded 100 ms gate: start=" + b200.StartMs + " ms, moveP95=" + b200.MoveP95Ms + " ms.");
+
+        // 4. F2 Three-backend status inspection must not trigger eager MuJoCo LoadLibrary probe
+        var probesBefore = MuJoCoRuntime.ProbeCount;
+        string ngSrc, mjSrc;
+        var ngPath = SpiceSolver.FindWithSource(out ngSrc);
+        var mjPath = MuJoCoRuntime.FindDllWithSource(out mjSrc);
+        var blStatus = BlenderPlugin.GetStatus();
+        if (MuJoCoRuntime.ProbeCount != probesBefore)
+            throw new Exception("MuJoCoRuntime.FindDllWithSource must not increment ProbeCount.");
+        if (string.IsNullOrEmpty(ngSrc) || string.IsNullOrEmpty(mjSrc) || blStatus == null)
+            throw new Exception("Backend status sources must be populated.");
+
+        Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
+            "Slice3 (B1.2 HUD conflicts + B2.5 drag 50/200/500blk P95={0:0.###}/{1:0.###}/{2:0.###} ms, start200={3:0.##} ms, commit200={4:0.##} ms + F2 backends ng={5}/mj={6}/bl={7}): OK",
+            dragResults[0].MoveP95Ms, dragResults[1].MoveP95Ms, dragResults[2].MoveP95Ms,
+            b200.StartMs, b200.CommitMs, ngSrc, mjSrc, blStatus.Source));
+    }
+
+    private static void VerifyPhaseCClosedLoopControl()
+    {
+        // 1. Algebraic loop detection: pure combinational cycle (NOT A -> NOT B -> NOT A) must be rejected
+        var cyclic = BlockAssembly.Create();
+        var gA = cyclic.PlaceOnGrid("logic_gate", 0, 0, 1);
+        gA.Params = new Dictionary<string, double> { { "gateOp", 2.0 } }; // NOT
+        var gB = cyclic.PlaceOnGrid("logic_gate", 1, 0, 1);
+        gB.Params = new Dictionary<string, double> { { "gateOp", 2.0 } }; // NOT
+        cyclic.Wire(gA.Id, "OUT", gB.Id, "IN1");
+        cyclic.Wire(gB.Id, "OUT", gA.Id, "IN1");
+        var cycCheck = LogicControlEngine.ValidateAcyclic(cyclic);
+        if (cycCheck.Valid || cycCheck.CycleBlockIds.Count != 2)
+            throw new Exception("PhaseC algebraic loop detector failed to reject combinational cycle.");
+
+        // Inserting a stateful logic_delay breaks the algebraic loop
+        var acyclic = BlockAssembly.Create();
+        var ga2 = acyclic.PlaceOnGrid("logic_gate", 0, 0, 1);
+        ga2.Params = new Dictionary<string, double> { { "gateOp", 2.0 } };
+        var dly = acyclic.PlaceOnGrid("logic_delay", 1, 0, 1);
+        dly.Params = new Dictionary<string, double> { { "delaySeconds", 0.01 } };
+        acyclic.Wire(ga2.Id, "OUT", dly.Id, "IN");
+        acyclic.Wire(dly.Id, "OUT", ga2.Id, "IN1");
+        if (!LogicControlEngine.ValidateAcyclic(acyclic).Valid)
+            throw new Exception("PhaseC stateful logic_delay must break combinational loop.");
+
+        var mjStatus = MuJoCoRuntime.Probe();
+        if (!mjStatus.Available)
+        {
+            Console.WriteLine("Phase C closed-loop regressions: SKIPPED physics (MuJoCo unavailable)");
+            return;
+        }
+
+        // 2. Reciprocating stage (往返滑台): upper/lower limit switches -> SR latch -> H-bridge IN1/IN2
+        var stage = BlockAssembly.DemoCar();
+        stage.Wires.Clear();
+        var sBat = stage.Instances.First(b => b.Type == "battery_3s");
+        var sSw = stage.Instances.First(b => b.Type == "switch_toggle");
+        var sWheels = stage.Instances.Where(b => b.Type == "wheel_65").ToList();
+        var sHb = stage.Place("driver_hbridge", 1, 1, 3);
+        sHb.Params = new Dictionary<string, double> { { "rdsOnOhm", 0.10 } };
+        var limHigh = stage.Place("sensor_limit", 5, 1, 1);
+        limHigh.Params = new Dictionary<string, double> { { "axis", 0.0 }, { "triggerThresholdM", 0.24 }, { "triggerBelow", 0.0 } };
+        var limLow = stage.Place("sensor_limit", 0, 1, 3);
+        limLow.Params = new Dictionary<string, double> { { "axis", 0.0 }, { "triggerThresholdM", 0.02 }, { "triggerBelow", 1.0 } };
+        var latch = stage.Place("logic_sr_latch", 3, 1, 3);
+        latch.Params = new Dictionary<string, double> { { "initialQ", 0.0 }, { "resetDominant", 1.0 } };
+        stage.Wire(sBat.Id, "+", sSw.Id, "IN");
+        stage.Wire(sSw.Id, "OUT", sHb.Id, "VM");
+        stage.Wire(sHb.Id, "GND", sBat.Id, "-");
+        foreach (var w in sWheels)
+        {
+            stage.Wire(sHb.Id, "OUT1", w.Id, "M+");
+            stage.Wire(sHb.Id, "OUT2", w.Id, "M-");
+        }
+        stage.Wire(limHigh.Id, "NO", latch.Id, "S");
+        stage.Wire(limLow.Id, "NO", latch.Id, "R");
+        stage.Wire(latch.Id, "QN", sHb.Id, "IN1");
+        stage.Wire(latch.Id, "Q", sHb.Id, "IN2");
+
+        var sPlan = stage.CompilePlan("phase_c_reciprocating_stage");
+        bool hitUpper = false, returnedLower = false, advancedAgain = false;
+        double sMaxX = double.MinValue, sMinAfterUpper = double.MaxValue;
+        using (var sess = MuJoCoRuntime.CreateSession(sPlan))
+        {
+            for (var k = 0; k < 240; k++)
+            {
+                var fr = sess.StepCoupled(stage, 1.0, 0.0, true, 8, false);
+                var x = fr.Poses[0].X;
+                if (x > sMaxX) sMaxX = x;
+                if (!hitUpper && x >= 0.14) hitUpper = true;
+                if (hitUpper)
+                {
+                    if (x < sMinAfterUpper) sMinAfterUpper = x;
+                    if (!returnedLower && x <= 0.06) returnedLower = true;
+                    if (returnedLower && x >= 0.10) advancedAgain = true;
+                }
+            }
+        }
+        if (!hitUpper || !returnedLower || !advancedAgain)
+            throw new Exception("PhaseC reciprocating stage failed: hitUpper=" + hitUpper +
+                " returnedLower=" + returnedLower + " advancedAgain=" + advancedAgain +
+                " maxX=" + sMaxX.ToString("F3", CultureInfo.InvariantCulture) +
+                " minAfterUpper=" + sMinAfterUpper.ToString("F3", CultureInfo.InvariantCulture));
+
+        // 3. Closed-loop differential steering (闭环差速转向): front distance sensor -> H-bridge reverses left wheel while right wheel stays forward
+        var steerCar = BlockAssembly.DemoCar();
+        steerCar.Wires.Clear();
+        var dBat = steerCar.Instances.First(b => b.Type == "battery_3s");
+        var dSw = steerCar.Instances.First(b => b.Type == "switch_toggle");
+        var dWheels = steerCar.Instances.Where(b => b.Type == "wheel_65").OrderBy(w => w.Y).ToList();
+        var hbLeft = steerCar.Place("driver_hbridge", 1, 1, 3);
+        hbLeft.Params = new Dictionary<string, double> { { "rdsOnOhm", 0.12 }, { "triggerMode", 1.0 } }; // reverse left wheel on obstacle
+        var dSensor = steerCar.Place("sensor_distance", 5, 1, 1);
+        dSensor.Params = new Dictionary<string, double> { { "rangeMeters", 0.55 }, { "triggerDistanceM", 0.28 } };
+        var dGate = steerCar.Place("logic_gate", 3, 1, 3);
+        dGate.Params = new Dictionary<string, double> { { "gateOp", 1.0 } }; // OR pass-through
+        steerCar.Wire(dBat.Id, "+", dSw.Id, "IN");
+        steerCar.Wire(dSw.Id, "OUT", hbLeft.Id, "VM");
+        steerCar.Wire(hbLeft.Id, "GND", dBat.Id, "-");
+        steerCar.Wire(dSw.Id, "OUT", dSensor.Id, "VCC");
+        steerCar.Wire(dSensor.Id, "GND", dBat.Id, "-");
+        steerCar.Wire(dSensor.Id, "OUT", dGate.Id, "IN1");
+        steerCar.Wire(dGate.Id, "OUT", hbLeft.Id, "IN2");
+        // Left wheel via H-bridge, right wheel directly forward
+        steerCar.Wire(hbLeft.Id, "OUT1", dWheels[0].Id, "M+");
+        steerCar.Wire(hbLeft.Id, "OUT2", dWheels[0].Id, "M-");
+        steerCar.Wire(dSw.Id, "OUT", dWheels[1].Id, "M+");
+        steerCar.Wire(dWheels[1].Id, "M-", dBat.Id, "-");
+        steerCar.Environment = BlockEnvironment.Default();
+        steerCar.Environment.Obstacles.Add(new TerrainObstacle
+        {
+            Id = "steer_wall", Kind = "box", X = 0.36, Y = 0.04, LengthX = 0.04, WidthY = 0.80, HeightZ = 0.25
+        });
+        var dPlan = steerCar.CompilePlan("phase_c_diff_steer");
+        double maxAbsYawDeg = 0;
+        using (var sess = MuJoCoRuntime.CreateSession(dPlan))
+        {
+            for (var k = 0; k < 140; k++)
+            {
+                var fr = sess.StepCoupled(steerCar, 1.0, 0.0, true, 8, false);
+                var p = fr.Poses[0];
+                var yaw = Math.Atan2(2.0 * (p.Qw * p.Qz + p.Qx * p.Qy), 1.0 - 2.0 * (p.Qy * p.Qy + p.Qz * p.Qz)) * 180.0 / Math.PI;
+                if (Math.Abs(yaw) > maxAbsYawDeg) maxAbsYawDeg = Math.Abs(yaw);
+            }
+        }
+        if (maxAbsYawDeg < 15.0)
+            throw new Exception("PhaseC closed-loop differential steering yaw too small: " + maxAbsYawDeg.ToString("F2", CultureInfo.InvariantCulture) + " deg");
+
+        // 4. Contact stop (接触停机): front bumper -> SR latch (latched E-stop) -> MOSFET gate cutoff
+        var stopCar = BlockAssembly.DemoCar();
+        stopCar.Wires.Clear();
+        var cBat = stopCar.Instances.First(b => b.Type == "battery_3s");
+        var cSw = stopCar.Instances.First(b => b.Type == "switch_toggle");
+        var cWheels = stopCar.Instances.Where(b => b.Type == "wheel_65").ToList();
+        var bumper = stopCar.Place("sensor_bumper", 5, 1, 1);
+        bumper.Params = new Dictionary<string, double> { { "triggerDistanceM", 0.05 } };
+        var eStopLatch = stopCar.Place("logic_sr_latch", 3, 1, 3);
+        eStopLatch.Params = new Dictionary<string, double> { { "initialQ", 0.0 } };
+        var cutMosfet = stopCar.Place("power_mosfet", 1, 1, 3);
+        cutMosfet.Params = new Dictionary<string, double> { { "vgsThresholdV", 2.0 }, { "rdsOnOhm", 0.05 } };
+        stopCar.Wire(cBat.Id, "+", cSw.Id, "IN");
+        stopCar.Wire(cSw.Id, "OUT", cutMosfet.Id, "D");
+        foreach (var w in cWheels)
+        {
+            stopCar.Wire(cutMosfet.Id, "S", w.Id, "M+");
+            stopCar.Wire(w.Id, "M-", cBat.Id, "-");
+        }
+        stopCar.Wire(bumper.Id, "NO", eStopLatch.Id, "S");
+        stopCar.Wire(eStopLatch.Id, "QN", cutMosfet.Id, "G");
+        stopCar.Environment = BlockEnvironment.Default();
+        stopCar.Environment.Obstacles.Add(new TerrainObstacle
+        {
+            Id = "stop_wall", Kind = "box", X = 0.28, Y = 0.04, LengthX = 0.04, WidthY = 0.60, HeightZ = 0.25
+        });
+        var cPlan = stopCar.CompilePlan("phase_c_contact_stop");
+        bool bumperFired = false;
+        double peakCurrentA = 0, finalCurrentA = 0;
+        using (var sess = MuJoCoRuntime.CreateSession(cPlan))
+        {
+            for (var k = 0; k < 120; k++)
+            {
+                var fr = sess.StepCoupled(stopCar, 1.0, 0.0, true, 8, false);
+                if (fr.TotalCurrentAmps > peakCurrentA) peakCurrentA = fr.TotalCurrentAmps;
+                finalCurrentA = fr.TotalCurrentAmps;
+                if (fr.Sensors != null && fr.Sensors.Any(s => s.BlockType == "sensor_bumper" && s.Triggered))
+                    bumperFired = true;
+            }
+        }
+        if (!bumperFired || peakCurrentA < 0.5 || finalCurrentA > 1e-3)
+            throw new Exception("PhaseC contact stop failed: bumperFired=" + bumperFired +
+                ", peakI=" + peakCurrentA.ToString("F3", CultureInfo.InvariantCulture) +
+                " A, finalI=" + finalCurrentA.ToString("F4", CultureInfo.InvariantCulture) + " A");
+
+        Console.WriteLine("Phase C Closed-Loop Control (acyclic logic blocks, reciprocating stage, diff-steer yaw=" +
+            maxAbsYawDeg.ToString("F1", CultureInfo.InvariantCulture) + " deg, latched contact-stop finalI=" +
+            finalCurrentA.ToString("F4", CultureInfo.InvariantCulture) + " A): OK");
     }
 
     private static void VerifySchematicAutoLayoutAndRouting(ISolver solver)

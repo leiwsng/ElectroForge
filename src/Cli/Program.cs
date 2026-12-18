@@ -572,6 +572,64 @@ namespace ElectroForge.Cli
                         Console.WriteLine("{\"file\":" + Json.ToString(args[2]) + ",\"blocks\":" + srcProj.Blocks.Instances.Count + "}");
                         break;
                     }
+                    case "export-package":
+                    {
+                        Require(args, 3);
+                        var srcProj = ProjectStore.Load(args[1]);
+                        var previewPath = args.Length > 3 ? args[3] : null;
+                        var manifest = EngineeringPackageExporter.ExportZip(srcProj, args[2], null, previewPath);
+                        Console.WriteLine(Json.ToString(manifest));
+                        break;
+                    }
+                    case "blocks-diff":
+                    {
+                        Require(args, 3);
+                        var beforeProj = ProjectStore.Load(args[1]);
+                        var afterProj = ProjectStore.Load(args[2]);
+                        var diff = AssemblyDiffAnalyzer.Compare(beforeProj.Blocks, afterProj.Blocks);
+                        Console.WriteLine(Json.ToString(diff));
+                        break;
+                    }
+                    case "design-parse":
+                    {
+                        Require(args, 2);
+                        var spec = EngineeringDesignAssistant.ParseRequirement(args[1]);
+                        Console.WriteLine(Json.ToString(spec));
+                        break;
+                    }
+                    case "design-candidates":
+                    {
+                        Require(args, 3);
+                        var baseProj = ProjectStore.Load(args[1]);
+                        var ng = SpiceSolver.Find();
+                        var designSolver = ng != null ? new SpiceSolver(ng) : null;
+                        var rep = EngineeringDesignAssistant.GenerateAndEvaluateCandidates(baseProj.Blocks, args[2], designSolver, 3);
+                        Console.WriteLine(Json.ToString(rep));
+                        break;
+                    }
+                    case "design-eval-20":
+                    {
+                        var ng = SpiceSolver.Find();
+                        var designSolver = ng != null ? new SpiceSolver(ng) : null;
+                        var summary = EngineeringDesignAssistant.RunFrozen20TaskEvaluation(designSolver);
+                        Console.WriteLine(Json.ToString(summary));
+                        break;
+                    }
+                    case "photo-reconcile":
+                    {
+                        Require(args, 3);
+                        var srcProj = ProjectStore.Load(args[1]);
+                        var doc = Json.FromString<PhotoAnnotationDocument>(File.ReadAllText(args[2], Encoding.UTF8));
+                        var rep = WiringReconciliationEngine.Reconcile(srcProj.Blocks, doc);
+                        Console.WriteLine(Json.ToString(rep));
+                        break;
+                    }
+                    case "diagnose-eval-20":
+                    {
+                        var summary = EmDiagnosisBenchmark.Run20SampleEvaluation();
+                        Console.WriteLine(Json.ToString(summary));
+                        break;
+                    }
                     case "blender-status":
                         Emit(BlenderPlugin.GetStatus());
                         break;

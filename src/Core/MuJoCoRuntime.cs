@@ -108,36 +108,90 @@ namespace ElectroForge.Core
             }
         }
 
+        private static readonly string ConfigFile = Path.Combine(Environment.GetFolderPath(
+            Environment.SpecialFolder.LocalApplicationData), "ElectroForge", "mujoco.txt");
+
+        private static string ResolveDll(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return null;
+            var trimmed = path.Trim().Trim('"');
+            if (!Path.IsPathRooted(trimmed) || trimmed.StartsWith(@"\\", StringComparison.Ordinal)) return null;
+            var full = Path.GetFullPath(trimmed);
+            if (File.Exists(full) && string.Equals(Path.GetFileName(full), "mujoco.dll", StringComparison.OrdinalIgnoreCase))
+                return full;
+            if (Directory.Exists(full))
+            {
+                var direct = Path.Combine(full, "mujoco.dll");
+                if (File.Exists(direct)) return Path.GetFullPath(direct);
+                var nested = Path.Combine(full, "bin", "mujoco.dll");
+                if (File.Exists(nested)) return Path.GetFullPath(nested);
+            }
+            return null;
+        }
+
+        public static void Configure(string path)
+        {
+            var resolved = ResolveDll(path);
+            if (resolved == null)
+                throw new FileNotFoundException("请选择有效的 mujoco.dll 或包含它的目录（需使用完整绝对路径）。");
+            Directory.CreateDirectory(Path.GetDirectoryName(ConfigFile));
+            File.WriteAllText(ConfigFile, resolved);
+        }
+
+        public static void ClearConfiguration()
+        {
+            if (File.Exists(ConfigFile)) File.Delete(ConfigFile);
+        }
+
         public static string FindDll()
         {
+            string source;
+            return FindDllWithSource(out source);
+        }
+
+        public static string FindDllWithSource(out string source)
+        {
             if (string.Equals(Environment.GetEnvironmentVariable("ELECTROFORGE_DISABLE_MUJOCO"), "1", StringComparison.OrdinalIgnoreCase))
+            {
+                source = "disabled";
                 return null;
-            var candidates = new List<string>();
+            }
             var env = Environment.GetEnvironmentVariable("ELECTROFORGE_MUJOCO");
             if (!string.IsNullOrWhiteSpace(env))
             {
-                candidates.Add(env);
-                candidates.Add(Path.Combine(env, "mujoco.dll"));
-                candidates.Add(Path.Combine(env, "bin", "mujoco.dll"));
+                var resolved = ResolveDll(env);
+                if (resolved != null) { source = "env"; return resolved; }
+                foreach (var c in new[] { env, Path.Combine(env, "mujoco.dll"), Path.Combine(env, "bin", "mujoco.dll") })
+                    if (!string.IsNullOrEmpty(c) && File.Exists(c)) { source = "env"; return Path.GetFullPath(c); }
+            }
+            if (File.Exists(ConfigFile))
+            {
+                try
+                {
+                    var saved = ResolveDll(File.ReadAllText(ConfigFile));
+                    if (saved != null) { source = "config"; return saved; }
+                }
+                catch { }
             }
             var baseDir = (AppDomain.CurrentDomain.BaseDirectory ?? "").TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            candidates.Add(Path.Combine(baseDir, "mujoco.dll"));
-            candidates.Add(Path.Combine(baseDir, "solver", "mujoco", "mujoco.dll"));
-            candidates.Add(Path.Combine(baseDir, "third_party", "mujoco", "bin", "mujoco.dll"));
+            var bundled = new[]
+            {
+                Path.Combine(baseDir, "mujoco.dll"),
+                Path.Combine(baseDir, "solver", "mujoco", "mujoco.dll"),
+                Path.Combine(baseDir, "third_party", "mujoco", "bin", "mujoco.dll")
+            };
+            foreach (var c in bundled)
+                if (!string.IsNullOrEmpty(c) && File.Exists(c)) { source = "bundled"; return Path.GetFullPath(c); }
 
             // Walk up to find repo root third_party/mujoco/bin/mujoco.dll
             var dir = baseDir;
             for (var i = 0; i < 6 && !string.IsNullOrEmpty(dir); i++)
             {
-                candidates.Add(Path.Combine(dir, "third_party", "mujoco", "bin", "mujoco.dll"));
-                candidates.Add(Path.Combine(dir, "third_party", "mujoco", "mujoco.dll"));
+                foreach (var c in new[] { Path.Combine(dir, "third_party", "mujoco", "bin", "mujoco.dll"), Path.Combine(dir, "third_party", "mujoco", "mujoco.dll") })
+                    if (!string.IsNullOrEmpty(c) && File.Exists(c)) { source = "repo"; return Path.GetFullPath(c); }
                 dir = Path.GetDirectoryName(dir);
             }
-
-            foreach (var c in candidates)
-            {
-                if (!string.IsNullOrEmpty(c) && File.Exists(c)) return Path.GetFullPath(c);
-            }
+            source = "none";
             return null;
         }
 
@@ -641,6 +695,7 @@ namespace ElectroForge.Core
         internal readonly Dictionary<string, double> FuseThermalAccumSeconds = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
         internal readonly HashSet<string> TrippedFuses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         internal readonly Dictionary<string, bool> SensorLatchStates = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        internal LogicBlockRuntimeState LogicState = new LogicBlockRuntimeState();
 
         public void SetChannel(string name, double value)
         {
@@ -663,6 +718,7 @@ namespace ElectroForge.Core
             FuseThermalAccumSeconds.Clear();
             TrippedFuses.Clear();
             SensorLatchStates.Clear();
+            LogicState = new LogicBlockRuntimeState();
         }
 
         internal MuJoCoSession(CompiledMachinePlan plan)

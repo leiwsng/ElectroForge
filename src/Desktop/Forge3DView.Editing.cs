@@ -17,6 +17,7 @@ namespace ElectroForge.Desktop
             AccessibleName = "允许在空地独立搭建", Margin = new Padding(4, 6, 8, 0) };
         private BlockTransform transformDraft;
         private ModelVisual3D transformPreview;
+        private TranslateTransform3D transformPreviewTranslate;
         private LinesVisual3D selectionOutline;
         private UiButton moveSelection, copySelection, confirmTransform, cancelTransform;
         private bool selectingFromViewport;
@@ -25,7 +26,21 @@ namespace ElectroForge.Desktop
         private Point? previewOrigin;
         private int drawnX, drawnY, drawnZ;
         private bool drawnValid;
+        private int savedSideScrollY, savedPaletteScrollY;
+        private static readonly SolidColorBrush GhostValidBrush = CreateFrozenBrush(Color.FromArgb(143, 34, 197, 94));
+        private static readonly SolidColorBrush GhostInvalidBrush = CreateFrozenBrush(Color.FromArgb(143, 239, 68, 68));
+        private static readonly SolidColorBrush HudValidBorder = CreateFrozenBrush(Color.FromRgb(34, 197, 94));
+        private static readonly SolidColorBrush HudInvalidBorder = CreateFrozenBrush(Color.FromRgb(239, 68, 68));
+        private static readonly SolidColorBrush HudValidText = CreateFrozenBrush(Color.FromRgb(134, 239, 172));
+        private static readonly SolidColorBrush HudInvalidText = CreateFrozenBrush(Color.FromRgb(252, 165, 165));
         private Control[] transformTools;
+
+        private static SolidColorBrush CreateFrozenBrush(Color c)
+        {
+            var b = new SolidColorBrush(c);
+            if (b.CanFreeze) b.Freeze();
+            return b;
+        }
         private bool CanPlaceHere(int x, int y, int z, out string reason)
         {
             return freeGrid.Checked
@@ -121,6 +136,8 @@ namespace ElectroForge.Desktop
             {
                 if (wireMode) ToggleWireMode();
                 if (placeMode || deleteMode) ExitToSelectMode();
+                savedSideScrollY = sideScrollHost.ScrollOffset;
+                savedPaletteScrollY = paletteScrollHost.ScrollOffset;
                 var draft = new BlockTransform(assembly, selectedBlocks, copy);
                 if (copy) draft.MoveTo(draft.X, draft.Y + draft.Depth + 1, draft.Z);
                 transformDraft = draft;
@@ -141,6 +158,8 @@ namespace ElectroForge.Desktop
                 if (!driveTools.Contains(c)) c.Visible = transformTools.Contains(c) == editing;
             topBar.ResumeLayout(true);
             sideScrollHost.Enabled = paletteScrollHost.Enabled = !editing;
+            sideScrollHost.ScrollOffset = savedSideScrollY;
+            paletteScrollHost.ScrollOffset = savedPaletteScrollY;
         }
 
         private void FinishTransform(bool apply)
@@ -158,6 +177,8 @@ namespace ElectroForge.Desktop
             previewOrigin = null;
             grabSelection = false;
             transformPreview = null;
+            transformPreviewTranslate = null;
+            HideTransformHud();
             SetTransformTools(false);
             if (apply)
             {
@@ -168,6 +189,8 @@ namespace ElectroForge.Desktop
                 selectedInspectorBlockId = selectedBlocks.First();
                 if (draft.IsCopy) { electricalSynced = false; wireCurrents.Clear(); }
                 CommitAndRefresh(false, !draft.IsCopy);
+                sideScrollHost.ScrollOffset = savedSideScrollY;
+                paletteScrollHost.ScrollOffset = savedPaletteScrollY;
             }
             statusLabel.Text = !apply ? "预览已取消 · 原装配未修改" :
                 (draft.IsCopy ? "已复制 " : "已移动 ") + selectedBlocks.Count + " 块 · Ctrl+Z 撤销";
@@ -175,15 +198,101 @@ namespace ElectroForge.Desktop
             viewport.Focus();
         }
 
+        private void HideTransformHud()
+        {
+            if (transformHudBorder != null)
+                transformHudBorder.Visibility = System.Windows.Visibility.Collapsed;
+        }
+
+        private void UpdateTransformHud(BlockTransform edit, bool valid)
+        {
+            if (transformHudBorder == null || edit == null) return;
+            var gMm = (assembly.GridMeters > 0 ? assembly.GridMeters : BlockAssembly.DefaultGrid) * 1000.0;
+            var inv = System.Globalization.CultureInfo.InvariantCulture;
+            var modeText = edit.IsCopy ? "复制预览" : "移动预览";
+            transformHudHeader.Text = modeText + " · 已选 " + edit.PartCount + " 件";
+            transformHudCoords.Text = string.Format(inv,
+                "网格: ({0}, {1}, {2})   物理: ({3:0.#}, {4:0.#}, {5:0.#}) mm",
+                edit.X, edit.Y, edit.Z, edit.X * gMm, edit.Y * gMm, edit.Z * gMm);
+            if (valid)
+            {
+                transformHudBorder.BorderBrush = HudValidBorder;
+                transformHudStatus.Foreground = HudValidText;
+                transformHudStatus.Text = "可放置 · Enter/左键确认 · Esc/右键取消 · R/F 旋转 · Q/E 升降";
+            }
+            else
+            {
+                var conflicts = edit.GetConflictNames(4);
+                var conflictText = conflicts.Length > 0 ? string.Join("、", conflicts) : "已有积木";
+                transformHudBorder.BorderBrush = HudInvalidBorder;
+                transformHudStatus.Foreground = HudInvalidText;
+                transformHudStatus.Text = "位置重叠 · 冲突零件：" + conflictText;
+            }
+            transformHudBorder.Visibility = System.Windows.Visibility.Visible;
+        }
+
+        private static void ApplyGhostTint(Visual3D root, bool valid)
+        {
+            if (root == null) return;
+            var brush = valid ? GhostValidBrush : GhostInvalidBrush;
+            var stack = new Stack<Visual3D>();
+            stack.Push(root);
+            while (stack.Count > 0)
+            {
+                var current = stack.Pop();
+                var meshEl = current as MeshElement3D;
+                if (meshEl != null)
+                {
+                    meshEl.Fill = brush;
+                    continue;
+                }
+                var mv = current as ModelVisual3D;
+                if (mv != null)
+                {
+                    var gm = mv.Content as GeometryModel3D;
+                    if (gm != null)
+                    {
+                        var mat = new DiffuseMaterial(brush);
+                        gm.Material = mat;
+                        gm.BackMaterial = mat;
+                    }
+                    var mg = mv.Content as Model3DGroup;
+                    if (mg != null)
+                    {
+                        var mat = new DiffuseMaterial(brush);
+                        foreach (var childModel in mg.Children)
+                        {
+                            var childGm = childModel as GeometryModel3D;
+                            if (childGm != null) { childGm.Material = mat; childGm.BackMaterial = mat; }
+                        }
+                    }
+                    for (var i = 0; i < mv.Children.Count; i++)
+                        stack.Push(mv.Children[i]);
+                }
+            }
+        }
+
         private void DrawTransform(bool translationOnly = false)
         {
             var edit = transformDraft;
             if (edit == null) return;
             var valid = !edit.Overlaps;
-            if (translationOnly && transformPreview != null && drawnValid == valid)
+            if (translationOnly && transformPreview != null)
             {
                 var g = assembly.GridMeters;
-                transformPreview.Transform = new TranslateTransform3D((edit.X - drawnX) * g, (edit.Y - drawnY) * g, (edit.Z - drawnZ) * g);
+                if (transformPreviewTranslate == null)
+                {
+                    transformPreviewTranslate = new TranslateTransform3D();
+                    transformPreview.Transform = transformPreviewTranslate;
+                }
+                transformPreviewTranslate.OffsetX = (edit.X - drawnX) * g;
+                transformPreviewTranslate.OffsetY = (edit.Y - drawnY) * g;
+                transformPreviewTranslate.OffsetZ = (edit.Z - drawnZ) * g;
+                if (drawnValid != valid)
+                {
+                    drawnValid = valid;
+                    ApplyGhostTint(transformPreview, valid);
+                }
             }
             else
             {
@@ -191,12 +300,24 @@ namespace ElectroForge.Desktop
                 drawnValid = valid;
                 drawnX = edit.X; drawnY = edit.Y; drawnZ = edit.Z;
                 transformPreview = new ModelVisual3D();
+                transformPreviewTranslate = new TranslateTransform3D();
+                transformPreview.Transform = transformPreviewTranslate;
                 foreach (var b in edit.Parts)
                     transformPreview.Children.Add(CreateGhostBlockVisual(b, valid));
                 viewport.Children.Add(transformPreview);
             }
-            statusLabel.Text = (valid ? (edit.IsCopy ? "复制" : "移动") : "位置重叠") +
-                " (" + edit.X + ", " + edit.Y + ", " + edit.Z + ") · 方向键微调 · Q/E 升降 · R/F 旋转 · 左键确认 · 右键取消";
+            UpdateTransformHud(edit, valid);
+            if (valid)
+            {
+                statusLabel.Text = (edit.IsCopy ? "复制" : "移动") +
+                    " (" + edit.X + ", " + edit.Y + ", " + edit.Z + ") · 方向键微调 · Q/E 升降 · R/F 旋转 · 左键确认 · 右键取消";
+            }
+            else
+            {
+                var conflicts = edit.GetConflictNames(3);
+                statusLabel.Text = "位置重叠 (" + edit.X + ", " + edit.Y + ", " + edit.Z + ") · 冲突：" +
+                    (conflicts.Length > 0 ? string.Join("、", conflicts) : "已有积木") + " · 移动后再确认";
+            }
         }
 
         private void PositionTransform(Point pos)

@@ -28,7 +28,7 @@ namespace ElectroForge.Desktop
         private readonly Results results = new Results();
         private readonly UiTabs tabs = new UiTabs { Dock = DockStyle.Fill };
         private readonly FlowLayoutPanel actions = Toolbar();
-        private readonly string solverPath = SpiceSolver.Find();
+        private string solverPath = SpiceSolver.Find();
         private readonly PluginRegistry plugins = new PluginRegistry();
         private readonly UiCheck live = new UiCheck { Text = "实时", Switch = true, AutoSize = true, Margin = new Padding(2, 1, 8, 0) };
         private readonly System.Windows.Forms.Timer rerun = new System.Windows.Forms.Timer { Interval = 350 };
@@ -93,6 +93,10 @@ namespace ElectroForge.Desktop
             KeyUp += delegate(object sender, KeyEventArgs args)
             {
                 if (modelView != null) modelView.ReleaseDriveKey(args.KeyCode);
+            };
+            Deactivate += delegate
+            {
+                if (modelView != null) modelView.ReleaseAllDriveKeys();
             };
             Theme.ApplyDarkTitleBar(this);
 
