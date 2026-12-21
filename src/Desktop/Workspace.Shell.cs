@@ -179,6 +179,25 @@ namespace ElectroForge.Desktop
         private void ActivateExplorerNode(TreeNode node)
         {
             if (node == null || running || instrumentRunning) return;
+            var projectPart = node.Tag as Part;
+            if (projectPart != null)
+            {
+                SetStage(0);
+                view.SelectItem(projectPart.Id);
+                for (var i = 0; i < circuit.Rows.Count; i++)
+                {
+                    var rowPart = circuit.Rows[i].Tag as Part;
+                    if (rowPart != null && rowPart.Id == projectPart.Id)
+                    {
+                        circuit.ClearSelection();
+                        circuit.Rows[i].Selected = true;
+                        circuit.CurrentCell = circuit.Rows[i].Cells[0];
+                        break;
+                    }
+                }
+                ShowMessage("已定位本工程元件 " + projectPart.Designator + "（" + Circuit.FormatValue(projectPart.Value, projectPart.Kind) + "）");
+                return;
+            }
             var symbol = node.Tag as KiCadLibrarySymbol;
             if (symbol != null)
             {

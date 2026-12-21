@@ -210,7 +210,7 @@ namespace ElectroForge.Desktop
                     string.Format(inv, "{0:0.00} V / {1:0.00} A", c.MinBusVolts, c.PeakCurrentAmps),
                     c.NgspiceSolved ? "ngspice 已校核" : "耦合电学实算");
                 AddRow("抗倾稳定裕度 (mm)", "—",
-                    c.StabilityMarginMm.ToString("0.1", inv) + " mm",
+                    StabilitySummary.FormatMillimeters(c.StabilityMarginMm, includePositiveSign: true),
                     c.StabilityMarginMm >= 0 ? "质心在支撑面内" : "⚠ 存在倾翻风险");
             }
             else

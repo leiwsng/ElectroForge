@@ -37,7 +37,7 @@ namespace ElectroForge.Core
     /// ElectroForge 2D schematic Project, solves real ngspice DC currents for wire coloring,
     /// and generates structured BOM tables.
     /// </summary>
-    public static class BlockCircuitSync
+    public static partial class BlockCircuitSync
     {
         public static List<BlockBomItem> BuildBom(BlockAssembly assembly)
         {
@@ -145,6 +145,23 @@ namespace ElectroForge.Core
             if (targetProject == null) throw new ArgumentNullException("targetProject");
             assembly.Validate();
 
+            if (assembly.CircuitLinks != null && (assembly.CircuitLinks.Count == 0 || targetProject.Parts.Count > 0))
+                return UpdateSchematic(assembly, targetProject, out netCount);
+            var links = new Dictionary<string, string[]>();
+            var result = CompileAssembly(assembly, targetProject, links, out netCount);
+            assembly.CircuitLinks = links;
+            // The visible wires now carry connectivity. Keeping a second implicit
+            // connection on every pin would leave a deleted wire electrically live.
+            var labelled = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "0" };
+            foreach (var part in targetProject.Parts)
+                for (int i = 0; i < 2; i++)
+                    if (!labelled.Add(part.GetNet(i))) part.SetNet(i, Devices.UnconnectedNet());
+            return result;
+        }
+
+        private static Dictionary<string, string> CompileAssembly(BlockAssembly assembly, Project targetProject,
+            Dictionary<string, string[]> links, out int netCount)
+        {
             var wireNets = BuildWireNetMap(assembly);
 
             // Identify ground root(s): any battery "-" or "GND" terminal maps to SPICE node "0"
@@ -197,6 +214,7 @@ namespace ElectroForge.Core
             {
                 var d = BlockCatalog.Get(b.Type);
                 if (d.Terminals == null || d.Terminals.Length < 2) continue;
+                var firstPart = targetProject.Parts.Count;
 
                 if (b.Type.Equals("battery_3s", StringComparison.OrdinalIgnoreCase) ||
                     b.Type.Equals("battery_2s", StringComparison.OrdinalIgnoreCase))
@@ -228,9 +246,11 @@ namespace ElectroForge.Core
                 else if (b.Type.Equals("wheel_65", StringComparison.OrdinalIgnoreCase) ||
                          b.Type.Equals("wheel_90", StringComparison.OrdinalIgnoreCase) ||
                          b.Type.Equals("dc_motor_tt", StringComparison.OrdinalIgnoreCase) ||
+                         b.Type.Equals("bench_motor", StringComparison.OrdinalIgnoreCase) ||
                          b.Type.Equals("linear_actuator", StringComparison.OrdinalIgnoreCase))
                 {
-                    var m = targetProject.Add(Circuit.DcMotor, netFor(b.Id, "M+"), netFor(b.Id, "M-"), MotorModel.DefaultDamping);
+                    var m = targetProject.Add(Circuit.DcMotor, netFor(b.Id, "M+"), netFor(b.Id, "M-"),
+                        MechanicalPhysicsCalculator.GetParam(b, "damping", MotorModel.DefaultDamping));
                     m.Rotation = 1;
                     loadParts.Add(m);
                     b.Designator = m.Designator;
@@ -238,9 +258,9 @@ namespace ElectroForge.Core
                 }
                 else if (b.Type.Equals("bench_source", StringComparison.OrdinalIgnoreCase))
                 {
-                    var volts = Math.Max(0.0, MechanicalPhysicsCalculator.GetParam(b, "voltageV", 5.0));
-                    var rInt = Math.Max(0.0, MechanicalPhysicsCalculator.GetParam(b, "internalResistanceOhm", 0.05));
-                    if (rInt > 1e-4)
+                    var volts = MechanicalPhysicsCalculator.GetParam(b, "voltageV", 5.0);
+                    var rInt = Math.Max(0.0, MechanicalPhysicsCalculator.GetParam(b, "internalResistanceOhm", 0.0));
+                    if (rInt > 0)
                     {
                         var emfNet = "vsrc_emf_" + (srcRow + 1);
                         var v = targetProject.Add(Circuit.Voltage, emfNet, netFor(b.Id, "-"), volts);
@@ -357,6 +377,17 @@ namespace ElectroForge.Core
                     blockToDesignator[b.Id] = dio.Designator;
                     benchIdx++;
                 }
+                else if (b.Type.StartsWith("schematic_", StringComparison.Ordinal))
+                {
+                    var kind = b.Type.Substring("schematic_".Length);
+                    var part = targetProject.AddUnconnected(kind, MechanicalPhysicsCalculator.GetParam(b, "valueSI", 1));
+                    for (var pin = 0; pin < d.Terminals.Length; pin++) part.SetNet(pin, netFor(b.Id, d.Terminals[pin]));
+                    part.PhaseDegrees = MechanicalPhysicsCalculator.GetParam(b, "phaseDegrees", 0);
+                    part.FrequencyHz = MechanicalPhysicsCalculator.GetParam(b, "frequencyHz", 0);
+                    part.X = 272 + (benchIdx % 3) * 160; part.Y = topRailY + (benchIdx / 3) * 160;
+                    benchIdx++;
+                    blockToDesignator[b.Id] = b.Designator = part.Designator;
+                }
                 else if (d.Terminals.Contains("VCC") && d.Terminals.Contains("GND"))
                 {
                     var loadOhms = b.Type.Equals("hinge_servo", StringComparison.OrdinalIgnoreCase) ? 20.0 : 500.0;
@@ -366,6 +397,8 @@ namespace ElectroForge.Core
                     b.Designator = r.Designator;
                     blockToDesignator[b.Id] = r.Designator;
                 }
+                if (targetProject.Parts.Count > firstPart)
+                    links[b.Id] = targetProject.Parts.Skip(firstPart).Select(p => p.Id).ToArray();
             }
 
             // Place parallel vertical loads side-by-side, keeping same-net groups contiguous on one row
@@ -527,191 +560,15 @@ namespace ElectroForge.Core
         }
 
         /// <summary>
-        /// Propagates edited 2D schematic parameters (e.g. battery voltage V1, internal resistance R1)
-        /// back into the linked 3D BlockAssembly so 2D edits immediately drive 3D MuJoCo physics.
-        /// </summary>
-        public static bool SyncParametersFromProject(Project project, BlockAssembly assembly)
-        {
-            if (project == null || project.Parts == null || assembly == null || assembly.Instances == null)
-                return false;
-            var changed = false;
-            var batBlock = assembly.Instances.FirstOrDefault(b => b.Type.StartsWith("battery_", StringComparison.OrdinalIgnoreCase));
-            if (batBlock != null)
-            {
-                var batPart = project.Parts.FirstOrDefault(p =>
-                    !string.IsNullOrWhiteSpace(batBlock.Designator) &&
-                    string.Equals(p.Designator, batBlock.Designator, StringComparison.OrdinalIgnoreCase))
-                    ?? project.Parts.FirstOrDefault(p => p.Kind == Circuit.Battery || p.Kind == Circuit.Voltage);
-                if (batPart != null && Circuit.Finite(batPart.Value) && batPart.Value >= 0)
-                {
-                    double curV, curR;
-                    MechanicalPhysicsCalculator.ResolveBatteryParams(assembly, out curV, out curR);
-                    if (Math.Abs(curV - batPart.Value) > 1e-6)
-                    {
-                        assembly.SetBlockParam(batBlock.Id, "voltageV", batPart.Value);
-                        changed = true;
-                    }
-                    // Also check series internal resistor connected to battery positive node
-                    var rIntPart = project.Parts.FirstOrDefault(p => p.Kind == Circuit.Resistor &&
-                        (string.Equals(p.Positive, batPart.Positive, StringComparison.OrdinalIgnoreCase) ||
-                         string.Equals(p.Negative, batPart.Positive, StringComparison.OrdinalIgnoreCase)));
-                    if (rIntPart != null && Circuit.Finite(rIntPart.Value) && rIntPart.Value >= 0.01 && Math.Abs(curR - rIntPart.Value) > 1e-6)
-                    {
-                        assembly.SetBlockParam(batBlock.Id, "internalResistanceOhm", rIntPart.Value);
-                        changed = true;
-                    }
-                }
-            }
-
-            // Sync bench components (bench_source, bench_resistor, bench_capacitor, bench_inductor) by matching Designator
-            foreach (var b in assembly.Instances)
-            {
-                if (string.IsNullOrWhiteSpace(b.Designator)) continue;
-                var part = project.Parts.FirstOrDefault(p => string.Equals(p.Designator, b.Designator, StringComparison.OrdinalIgnoreCase));
-                if (part == null || !Circuit.Finite(part.Value)) continue;
-                if (b.Type.Equals("bench_source", StringComparison.OrdinalIgnoreCase))
-                {
-                    if (Math.Abs(MechanicalPhysicsCalculator.GetParam(b, "voltageV", 5.0) - part.Value) > 1e-6)
-                    { assembly.SetBlockParam(b.Id, "voltageV", part.Value); changed = true; }
-                }
-                else if (b.Type.Equals("bench_resistor", StringComparison.OrdinalIgnoreCase))
-                {
-                    if (Math.Abs(MechanicalPhysicsCalculator.GetParam(b, "resistanceOhm", 1000.0) - part.Value) > 1e-6)
-                    { assembly.SetBlockParam(b.Id, "resistanceOhm", part.Value); changed = true; }
-                }
-                else if (b.Type.Equals("bench_capacitor", StringComparison.OrdinalIgnoreCase))
-                {
-                    if (Math.Abs(MechanicalPhysicsCalculator.GetParam(b, "capacitanceF", 1e-6) - part.Value) > 1e-12)
-                    { assembly.SetBlockParam(b.Id, "capacitanceF", part.Value); changed = true; }
-                }
-                else if (b.Type.Equals("bench_inductor", StringComparison.OrdinalIgnoreCase))
-                {
-                    if (Math.Abs(MechanicalPhysicsCalculator.GetParam(b, "inductanceH", 1e-3) - part.Value) > 1e-9)
-                    { assembly.SetBlockParam(b.Id, "inductanceH", part.Value); changed = true; }
-                }
-            }
-            return changed;
-        }
-
-        /// <summary>
-        /// Automatically builds a corresponding 3D bench BlockAssembly for ANY 2D schematic Project
-        /// (e.g., 5V divider, RC, RL, diode rectifier, motor circuit) with matching Designators and 3D wires.
-        /// </summary>
-        public static BlockAssembly SyncFromProject(Project project)
-        {
-            var asm = BlockAssembly.Create();
-            if (project == null || project.Parts == null || project.Parts.Count == 0)
-                return asm;
-
-            var parts = project.Parts.Where(p => p != null).Take(24).ToList();
-            if (parts.Count == 0) return asm;
-
-            // Compute tiled 100x100mm aluminum bench baseplates at z = 0
-            var cols = Math.Max(2, Math.Min(4, (int)Math.Ceiling(Math.Sqrt(parts.Count))));
-            var rows = Math.Max(1, (int)Math.Ceiling(parts.Count / (double)cols));
-            var platesX = Math.Max(1, (int)Math.Ceiling((cols * 3 + 1) / 5.0));
-            var platesY = Math.Max(1, (int)Math.Ceiling((rows * 3 + 1) / 5.0));
-            for (var px = 0; px < platesX; px++)
-                for (var py = 0; py < platesY; py++)
-                    asm.Place("plate_100", px * 5, py * 5, 0);
-
-            var resolved = SchematicConnections.Resolve(project);
-            var netTerminals = new Dictionary<string, List<Tuple<string, string>>>(StringComparer.OrdinalIgnoreCase);
-
-            for (var i = 0; i < parts.Count; i++)
-            {
-                var p = parts[i];
-                var gx = (i % cols) * 3;
-                var gy = (i / cols) * 3;
-                string blockType;
-                string posTerm = "1", negTerm = "2";
-                string paramKey = null;
-
-                switch (p.Kind)
-                {
-                    case Circuit.Battery:
-                    case Circuit.Voltage:
-                    case Circuit.Sine:
-                    case Circuit.Pulse:
-                    case Circuit.CurrentSource:
-                        blockType = "bench_source"; posTerm = "+"; negTerm = "-"; paramKey = "voltageV";
-                        break;
-                    case Circuit.Resistor:
-                    case Circuit.NtcThermistor:
-                    case Circuit.PlatinumRtd:
-                        blockType = "bench_resistor"; posTerm = "1"; negTerm = "2"; paramKey = "resistanceOhm";
-                        break;
-                    case Circuit.Capacitor:
-                    case Circuit.PolarizedCapacitor:
-                        blockType = "bench_capacitor"; posTerm = "+"; negTerm = "-"; paramKey = "capacitanceF";
-                        break;
-                    case Circuit.Inductor:
-                        blockType = "bench_inductor"; posTerm = "1"; negTerm = "2"; paramKey = "inductanceH";
-                        break;
-                    case Circuit.SwitchingDiode:
-                    case Circuit.RectifierDiode:
-                    case Circuit.Led:
-                    case Circuit.SchottkyDiode:
-                    case Circuit.ZenerDiode:
-                        blockType = "bench_diode"; posTerm = "A"; negTerm = "K";
-                        break;
-                    case Circuit.ManualSwitch:
-                    case Circuit.PhotoSwitch:
-                    case Circuit.ThermalSwitch:
-                        blockType = "switch_toggle"; posTerm = "IN"; negTerm = "OUT";
-                        break;
-                    case Circuit.DcMotor:
-                        blockType = "dc_motor_tt"; posTerm = "M+"; negTerm = "M-";
-                        break;
-                    default:
-                        blockType = "bench_resistor"; posTerm = "1"; negTerm = "2";
-                        break;
-                }
-
-                string _;
-                if (!asm.CanPlace(blockType, gx, gy, 1, 0, out _)) continue;
-                var inst = asm.Place(blockType, gx, gy, 1, 0);
-                inst.Designator = p.Designator;
-                inst.Label = p.Designator + " (" + Circuit.Label(p.Kind) + ")";
-                if (paramKey != null && Circuit.Finite(p.Value) && p.Value >= 0)
-                    asm.SetBlockParam(inst.Id, paramKey, p.Value);
-
-                string pNet, nNet;
-                if (!resolved.TryGetValue(new SchematicTerminal(p.Id, 0), out pNet)) pNet = p.Positive;
-                if (!resolved.TryGetValue(new SchematicTerminal(p.Id, 1), out nNet)) nNet = p.Negative;
-
-                if (!string.IsNullOrWhiteSpace(pNet) && !pNet.StartsWith("nc_", StringComparison.OrdinalIgnoreCase))
-                {
-                    List<Tuple<string, string>> list;
-                    if (!netTerminals.TryGetValue(pNet, out list)) netTerminals[pNet] = list = new List<Tuple<string, string>>();
-                    list.Add(Tuple.Create(inst.Id, posTerm));
-                }
-                if (!string.IsNullOrWhiteSpace(nNet) && !nNet.StartsWith("nc_", StringComparison.OrdinalIgnoreCase))
-                {
-                    List<Tuple<string, string>> list;
-                    if (!netTerminals.TryGetValue(nNet, out list)) netTerminals[nNet] = list = new List<Tuple<string, string>>();
-                    list.Add(Tuple.Create(inst.Id, negTerm));
-                }
-            }
-
-            foreach (var kv in netTerminals)
-            {
-                var list = kv.Value;
-                for (var i = 1; i < list.Count; i++)
-                {
-                    try { asm.Wire(list[i - 1].Item1, list[i - 1].Item2, list[i].Item1, list[i].Item2); }
-                    catch { }
-                }
-            }
-
-            return asm;
-        }
-
-        /// <summary>
         /// Synchronizes to a temporary Project, solves real ngspice DC operating point + branch currents,
         /// and maps actual currents back onto every 3D block and 3D wire.
         /// </summary>
         public static BlockElectricalReport SolveElectrical(BlockAssembly assembly, ISolver solver)
+        {
+            return SolveElectrical(assembly, solver, null);
+        }
+
+        public static BlockElectricalReport SolveElectrical(BlockAssembly assembly, ISolver solver, Project schematic)
         {
             var report = new BlockElectricalReport
             {
@@ -724,9 +581,12 @@ namespace ElectroForge.Core
                 report.Error = "装配为空。";
                 return report;
             }
-            var temp = Project.Create("Forge3D Electrical Sync");
+            var useProject = schematic != null && assembly.CircuitLinks != null;
+            var temp = useProject ? schematic : Project.Create("Forge3D Electrical Sync");
             int netCount;
-            var map = SyncToProject(assembly, temp, out netCount);
+            var map = !useProject
+                ? CompileAssembly(assembly.Copy(), temp, new Dictionary<string, string[]>(), out netCount)
+                : LinkedDesignators(assembly, temp, out netCount);
             report.PartCount = temp.Parts.Count;
             report.NetCount = netCount;
 

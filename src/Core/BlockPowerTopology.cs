@@ -193,7 +193,8 @@ namespace ElectroForge.Core
 
         public static bool IsMotorLoad(string type)
         {
-            return string.Equals(type, "wheel_65", StringComparison.OrdinalIgnoreCase) ||
+            return string.Equals(type, "bench_motor", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(type, "wheel_65", StringComparison.OrdinalIgnoreCase) ||
                    string.Equals(type, "wheel_90", StringComparison.OrdinalIgnoreCase) ||
                    string.Equals(type, "dc_motor_tt", StringComparison.OrdinalIgnoreCase) ||
                    string.Equals(type, "linear_actuator", StringComparison.OrdinalIgnoreCase);
@@ -235,7 +236,7 @@ namespace ElectroForge.Core
             else if (string.Equals(source.Type, "bench_source", StringComparison.OrdinalIgnoreCase))
             {
                 voltageV = Math.Max(0.0, MechanicalPhysicsCalculator.GetParam(source, "voltageV", 5.0));
-                internalResistanceOhm = Math.Max(0.01, MechanicalPhysicsCalculator.GetParam(source, "internalResistanceOhm", 0.05));
+                internalResistanceOhm = Math.Max(0.0, MechanicalPhysicsCalculator.GetParam(source, "internalResistanceOhm", 0.0));
             }
         }
 

@@ -193,6 +193,14 @@ namespace ElectroForge.Core
                 horn.PitchDegrees = hornDeg;
                 prims.Add(horn);
             }
+            else if (t == "bench_motor")
+            {
+                spinMarker = movable = true;
+                prims.Add(Cyl("motor_can", "static", 0, -0.002, 0, 0.008, 0.012, 0, 1, 0, "0.38 0.47 0.52 1", "brushed_metal"));
+                prims.Add(Cyl("rotor_face", "rotor", 0, 0.006, 0, 0.007, 0.003, 0, 1, 0, "0.18 0.22 0.28 1", "anodized_alu"));
+                prims.Add(Cyl("output_shaft", "rotor", 0, 0.008, 0, 0.0016, 0.004, 0, 1, 0, "0.86 0.76 0.32 1", "brass"));
+                prims.Add(Box("spin_index", "rotor", 0.004, 0.008, 0, 0.005, 0.001, 0.0015, "1 0.45 0.10 1", "paint_accent"));
+            }
             else if (t == "stepper_motor")
             {
                 spinMarker = true;

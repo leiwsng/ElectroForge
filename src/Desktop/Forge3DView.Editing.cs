@@ -83,6 +83,33 @@ namespace ElectroForge.Desktop
             };
         }
 
+        internal string[] SelectedCircuitParts()
+        {
+            if (assembly.CircuitLinks == null) return new string[0];
+            return assembly.CircuitLinks.Where(link => selectedBlocks.Contains(link.Key))
+                .SelectMany(link => link.Value).ToArray();
+        }
+
+        internal void SelectCircuitParts(string[] ids)
+        {
+            if (assembly.CircuitLinks == null || runMode) return;
+            var matches = assembly.CircuitLinks.Where(link => link.Value.Any(ids.Contains))
+                .Select(link => link.Key).ToList();
+            selectedBlocks.Clear();
+            selectedBlocks.UnionWith(matches);
+            var first = assembly.Instances.FirstOrDefault(block => selectedBlocks.Contains(block.Id));
+            if (first != null)
+            {
+                selectingFromViewport = true;
+                try { SelectBlockInInspector(first); }
+                finally { selectingFromViewport = false; }
+                statusLabel.Text = "已定位原理图元件 · " + string.Join("、",
+                    assembly.Instances.Where(block => selectedBlocks.Contains(block.Id)).Select(block => block.Designator).ToArray());
+            }
+            DrawSelection();
+            UpdateJointPairHint();
+        }
+
         private void SelectBlocks(BlockInstance hit, bool extend)
         {
             if (!extend) selectedBlocks.Clear();

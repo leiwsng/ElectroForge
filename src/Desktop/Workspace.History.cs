@@ -62,20 +62,44 @@ namespace ElectroForge.Desktop
             try
             {
                 var next = ReadProject(true);
-                if (!RememberSchematic(previous, next)) return;
+                var row = args.RowIndex >= 0 && args.RowIndex < circuit.Rows.Count ? circuit.Rows[args.RowIndex] : null;
+                if (row != null)
+                {
+                    row.ErrorText = "";
+                    if (args.RowIndex < next.Parts.Count)
+                    {
+                        loading = true;
+                        try { row.Cells[4].Value = next.Parts[args.RowIndex].Value.ToString("R", System.Globalization.CultureInfo.InvariantCulture); }
+                        finally { loading = false; }
+                    }
+                }
+                if (!RememberSchematic(previous, next))
+                {
+                    // Even if value unchanged after a previous error, clear stale error bar.
+                    if (status.Error) ShowMessage("参数已确认");
+                    return;
+                }
                 schematicHistoryChange = true;
                 try { Changed(); }
                 finally { schematicHistoryChange = false; }
                 RefreshConnections(next);
+                var editedDesignator = args.RowIndex >= 0 && args.RowIndex < next.Parts.Count ? next.Parts[args.RowIndex].Designator : "";
+                ShowMessage(string.IsNullOrEmpty(editedDesignator) ? "已更新元件参数" : "已更新 " + editedDesignator + " 参数");
             }
             catch (InvalidDataException error)
             {
                 var part = previous.Parts[args.RowIndex];
                 var row = circuit.Rows[args.RowIndex];
-                row.Cells[0].Value = part.Designator;
-                row.Cells[2].Value = part.Positive;
-                row.Cells[3].Value = part.Negative;
-                row.Cells[4].Value = part.Value.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+                loading = true;
+                try
+                {
+                    row.Cells[0].Value = part.Designator;
+                    row.Cells[2].Value = part.Positive;
+                    row.Cells[3].Value = part.Negative;
+                    row.Cells[4].Value = part.Value.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+                }
+                finally { loading = false; }
+                row.ErrorText = error.Message;
                 ShowMessage(error.Message, true);
             }
         }

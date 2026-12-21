@@ -226,7 +226,7 @@ namespace ElectroForge.Desktop
             }
         }
 
-        private void LoadBenchmarkProject(Project benchProj)
+        internal void LoadBenchmarkProject(Project benchProj)
         {
             if (benchProj == null || benchProj.Blocks == null) return;
             if (runMode) ToggleRunMode();
@@ -246,7 +246,9 @@ namespace ElectroForge.Desktop
             lastRecordedFrames = 0;
             wireCurrents.Clear();
             SyncArenaPickerFromEnvironment();
-            CommitAndRefresh(true);
+            // The benchmark already owns a complete circuit. Its part IDs cannot
+            // be resolved against the previous document's schematic.
+            if (!CommitAndRefresh(true, false, benchProj)) return;
             RefreshRunComparisonPanel();
             statusLabel.Text = "已载入工程基准：" + projectName + " · 按 F5 试跑并查看侧栏指标达标对照";
             NotifyStateChanged();

@@ -191,16 +191,56 @@ namespace ElectroForge.Core
             bool runningPhysics,
             int recordedFrames,
             bool dirty,
-            bool hasSavedPath)
+            bool hasSavedPath,
+            bool schematicSynced = false,
+            string lastSolveError = null)
         {
             var summary = new WorkflowSummary { Stage = 1 };
             var count = blocks != null && blocks.Instances != null ? blocks.Instances.Count : 0;
             var wires = blocks != null && blocks.Wires != null ? blocks.Wires.Count : 0;
             var massKg = 0.0;
+            var hasPowerConflict = false;
+            var unconnectedTerminalCount = 0;
+            var electricalBlockCount = 0;
             if (blocks != null && count > 0)
             {
-                try { massKg = blocks.Summarize().TotalMassKg; }
+                try
+                {
+                    var s = blocks.Summarize();
+                    massKg = s.TotalMassKg;
+                    hasPowerConflict = s.PowerIssues != null &&
+                        s.PowerIssues.Any(i => i != null && string.Equals(i.Severity, "error", StringComparison.OrdinalIgnoreCase));
+                }
                 catch (Exception) { massKg = 0.0; }
+
+                var wiredTerminals = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                if (blocks.Wires != null)
+                {
+                    foreach (var w in blocks.Wires)
+                    {
+                        if (w == null) continue;
+                        wiredTerminals.Add(w.FromBlockId + ":" + w.FromTerminal);
+                        wiredTerminals.Add(w.ToBlockId + ":" + w.ToTerminal);
+                    }
+                }
+                foreach (var b in blocks.Instances)
+                {
+                    if (b == null) continue;
+                    var def = BlockCatalog.Get(b.Type);
+                    if (def == null || def.Terminals == null || def.Terminals.Length < 2) continue;
+                    var isCoreElectrical = b.Type.StartsWith("battery_", StringComparison.OrdinalIgnoreCase) ||
+                        b.Type.StartsWith("bench_", StringComparison.OrdinalIgnoreCase) ||
+                        b.Type.StartsWith("switch_", StringComparison.OrdinalIgnoreCase) ||
+                        b.Type.StartsWith("schematic_", StringComparison.OrdinalIgnoreCase) ||
+                        BlockPowerTopology.IsMotorLoad(b.Type);
+                    if (!isCoreElectrical) continue;
+                    electricalBlockCount++;
+                    foreach (var term in def.Terminals)
+                    {
+                        if (!wiredTerminals.Contains(b.Id + ":" + term))
+                            unconnectedTerminalCount++;
+                    }
+                }
             }
 
             // Step 1: Assemble 3D blocks
@@ -216,30 +256,82 @@ namespace ElectroForge.Core
                 Status = count == 0 ? WorkflowStepStatus.Active : WorkflowStepStatus.Done
             });
 
-            // Step 2: 3D Wiring
+            // Step 2: 3D Wiring (UX-06: distinguish empty / incomplete / conflict / closed)
+            WorkflowStepStatus wireStatus;
+            string wireDetail;
+            if (count == 0)
+            {
+                wireStatus = WorkflowStepStatus.Pending;
+                wireDetail = "未接线";
+            }
+            else if (hasPowerConflict)
+            {
+                wireStatus = WorkflowStepStatus.Warning;
+                wireDetail = "接线错误";
+            }
+            else if (wires == 0)
+            {
+                wireStatus = WorkflowStepStatus.Warning;
+                wireDetail = "未接线";
+            }
+            else if (electricalBlockCount > 0 && unconnectedTerminalCount > 0)
+            {
+                wireStatus = WorkflowStepStatus.Warning;
+                wireDetail = string.Format(CultureInfo.InvariantCulture, "{0} 条导线 · 未闭合", wires);
+            }
+            else
+            {
+                wireStatus = WorkflowStepStatus.Done;
+                wireDetail = string.Format(CultureInfo.InvariantCulture, "{0} 条导线 · 已闭合", wires);
+            }
             summary.Steps.Add(new WorkflowStep
             {
                 Id = "wire3d",
                 Number = 2,
                 Title = "三维接线",
-                Detail = wires == 0 ? "未接线" : string.Format(CultureInfo.InvariantCulture, "{0} 条导线", wires),
-                Tooltip = "点击切换接线模式 (W)，依次点选两个 3D 端子球连线",
-                Status = count == 0
-                    ? WorkflowStepStatus.Pending
-                    : wires == 0 ? WorkflowStepStatus.Warning : WorkflowStepStatus.Done
+                Detail = wireDetail,
+                Tooltip = "点击切换接线模式 (W)，依次点选两个 3D 端子球连线；需所有电气元件端子闭合构成回路",
+                Status = wireStatus
             });
 
-            // Step 3: Sync to 2D Schematic & ngspice check
+            // Step 3: Sync to 2D Schematic & ngspice check (UX-06: separate schematic sync vs solve)
+            WorkflowStepStatus syncStatus;
+            string syncDetail;
+            string syncTooltip = "将 3D 积木接线同步生成 2D 原理图，并用 ngspice 计算实时导线电流";
+            if (count == 0)
+            {
+                syncStatus = WorkflowStepStatus.Pending;
+                syncDetail = "待同步";
+            }
+            else if (electricalSynced)
+            {
+                syncStatus = WorkflowStepStatus.Done;
+                syncDetail = "已同步并校核";
+            }
+            else if (schematicSynced && !string.IsNullOrEmpty(lastSolveError))
+            {
+                syncStatus = WorkflowStepStatus.Warning;
+                syncDetail = "已同步 · 校核未通过";
+                syncTooltip = "原理图已同步，但电气校核未通过：" + lastSolveError;
+            }
+            else if (schematicSynced)
+            {
+                syncStatus = WorkflowStepStatus.Active;
+                syncDetail = "已同步 · 待校核";
+            }
+            else
+            {
+                syncStatus = WorkflowStepStatus.Active;
+                syncDetail = "待同步";
+            }
             summary.Steps.Add(new WorkflowStep
             {
                 Id = "sync2d",
                 Number = 3,
                 Title = "同步 2D 电路",
-                Detail = electricalSynced ? "已同步校核" : "待同步",
-                Tooltip = "将 3D 积木接线同步生成 2D 原理图，并用 ngspice 计算实时导线电流",
-                Status = count == 0
-                    ? WorkflowStepStatus.Pending
-                    : electricalSynced ? WorkflowStepStatus.Done : WorkflowStepStatus.Active
+                Detail = syncDetail,
+                Tooltip = syncTooltip,
+                Status = syncStatus
             });
 
             // Step 4: MuJoCo 60fps Physics Run

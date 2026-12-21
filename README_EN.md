@@ -167,7 +167,7 @@ End users can simply download the portable ZIP above. If you want to modify the 
 ./build.ps1 -NgspiceRoot ./third_party/ngspice/Spice64
 
 # 3. Package the ready-to-run portable ZIP & SHA256SUMS.txt
-./scripts/package-release.ps1 -Version 0.3.1 -NgspiceRoot ./third_party/ngspice/Spice64
+./scripts/package-release.ps1 -Version 0.3.2 -NgspiceRoot ./third_party/ngspice/Spice64
 
 # 4. Optional: run MCP server & LLM hallucination-rollback E2E tests
 npm.cmd --prefix mcp ci

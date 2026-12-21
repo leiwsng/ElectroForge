@@ -153,6 +153,102 @@ namespace ElectroForge.Core
         private static readonly Regex NetPattern = new Regex(@"^(?:0|[A-Za-z][A-Za-z0-9_]{0,30})\z");
         private static readonly Regex ReferencePattern = new Regex(@"^[A-Za-z][A-Za-z0-9_]{0,30}\z");
 
+        /// <summary>
+        /// UX-09: Parses decimal, scientific notation, or engineering-unit strings (e.g. "2.2k", "10u", "100m", "1M", "4.7n", "1kΩ").
+        /// </summary>
+        public static bool TryParseEngineeringValue(string raw, out double value)
+        {
+            value = 0;
+            if (string.IsNullOrWhiteSpace(raw)) return false;
+            var s = raw.Trim().Replace(" ", "");
+            if (double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out value))
+                return Finite(value);
+
+            // Strip common trailing electrical unit symbols
+            string[] unitSuffixes = { "ohm", "ohms", "hz", "Ω", "ω", "v", "a", "f", "h", "w" };
+            foreach (var unit in unitSuffixes)
+            {
+                if (s.Length > unit.Length && s.EndsWith(unit, StringComparison.OrdinalIgnoreCase))
+                {
+                    // Avoid stripping 'f' or 'a' if it would leave nothing numeric, or 'm'/'M' prefix
+                    var candidate = s.Substring(0, s.Length - unit.Length);
+                    if (candidate.Length > 0 && (char.IsDigit(candidate[candidate.Length - 1]) ||
+                        "kKmMuµμnNpPgG".IndexOf(candidate[candidate.Length - 1]) >= 0 ||
+                        candidate.EndsWith("meg", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        s = candidate;
+                        break;
+                    }
+                }
+            }
+
+            if (double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out value))
+                return Finite(value);
+
+            double multiplier = 1.0;
+            string numPart = s;
+            if (s.EndsWith("Meg", StringComparison.OrdinalIgnoreCase) && s.Length > 3)
+            {
+                multiplier = 1e6;
+                numPart = s.Substring(0, s.Length - 3);
+            }
+            else if (s.Length > 1)
+            {
+                var last = s[s.Length - 1];
+                if (last == 'G' || last == 'g') { multiplier = 1e9; numPart = s.Substring(0, s.Length - 1); }
+                else if (last == 'M') { multiplier = 1e6; numPart = s.Substring(0, s.Length - 1); }
+                else if (last == 'k' || last == 'K') { multiplier = 1e3; numPart = s.Substring(0, s.Length - 1); }
+                else if (last == 'm') { multiplier = 1e-3; numPart = s.Substring(0, s.Length - 1); }
+                else if (last == 'u' || last == 'U' || last == 'µ' || last == 'μ') { multiplier = 1e-6; numPart = s.Substring(0, s.Length - 1); }
+                else if (last == 'n' || last == 'N') { multiplier = 1e-9; numPart = s.Substring(0, s.Length - 1); }
+                else if (last == 'p' || last == 'P') { multiplier = 1e-12; numPart = s.Substring(0, s.Length - 1); }
+                else return false;
+            }
+            else return false;
+
+            double baseVal;
+            if (!double.TryParse(numPart, NumberStyles.Float, CultureInfo.InvariantCulture, out baseVal))
+                return false;
+            value = baseVal * multiplier;
+            return Finite(value);
+        }
+
+        /// <summary>
+        /// UX-11: Builds deterministic short display aliases (N1, N2, ...) and endpoint summaries for auto-generated internal nets (n_...).
+        /// </summary>
+        public static Dictionary<string, Tuple<string, string>> BuildReadableNetAliases(Project project)
+        {
+            var result = new Dictionary<string, Tuple<string, string>>(StringComparer.OrdinalIgnoreCase);
+            if (project == null || project.Parts == null) return result;
+            var nets = SchematicConnections.Resolve(project);
+            var byNet = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+            foreach (var part in project.Parts)
+            {
+                if (part == null) continue;
+                var pinCount = PinCount(part.Kind);
+                for (int pin = 0; pin < pinCount; pin++)
+                {
+                    string resolved;
+                    if (!nets.TryGetValue(new SchematicTerminal(part.Id, pin), out resolved)) continue;
+                    if (string.IsNullOrEmpty(resolved) || !resolved.StartsWith("n_", StringComparison.OrdinalIgnoreCase) || resolved.Length <= 6)
+                        continue;
+                    List<string> endpoints;
+                    if (!byNet.TryGetValue(resolved, out endpoints)) byNet[resolved] = endpoints = new List<string>();
+                    var pinNames = PinNames(part.Kind);
+                    var pinLabel = pinNames != null && pin >= 0 && pin < pinNames.Length ? pinNames[pin] : (pin + 1).ToString(CultureInfo.InvariantCulture);
+                    endpoints.Add(part.Designator + "." + pinLabel);
+                }
+            }
+            var idx = 1;
+            foreach (var kv in byNet.OrderBy(k => k.Value.FirstOrDefault() ?? k.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                var summary = string.Join(" — ", kv.Value.Take(3));
+                if (kv.Value.Count > 3) summary += " 等";
+                result[kv.Key] = Tuple.Create("N" + (idx++), summary);
+            }
+            return result;
+        }
+
         public static string Label(string kind)
         {
             switch (kind)
@@ -310,6 +406,21 @@ namespace ElectroForge.Core
         public static bool IsDiode(string kind) { return kind == Led || kind == SwitchingDiode || kind == RectifierDiode || kind == SchottkyDiode || kind == ZenerDiode; }
         public static bool IsTimeSource(string kind) { return kind == Pulse || kind == Sine; }
         public static string Number(double n) { return n.ToString("G17", CultureInfo.InvariantCulture); }
+
+        public static string FormatValue(double value, string kind)
+        {
+            var unit = Unit(kind);
+            var mag = Math.Abs(value);
+            if (!Finite(value)) return "—";
+            if (mag >= 1e9) return (value / 1e9).ToString("G4", CultureInfo.InvariantCulture) + " G" + unit;
+            if (mag >= 1e6) return (value / 1e6).ToString("G4", CultureInfo.InvariantCulture) + " M" + unit;
+            if (mag >= 1e3) return (value / 1e3).ToString("G4", CultureInfo.InvariantCulture) + " k" + unit;
+            if (mag >= 1.0 || mag == 0.0) return value.ToString("G4", CultureInfo.InvariantCulture) + (string.IsNullOrEmpty(unit) ? "" : " " + unit);
+            if (mag >= 1e-3) return (value * 1e3).ToString("G4", CultureInfo.InvariantCulture) + " m" + unit;
+            if (mag >= 1e-6) return (value * 1e6).ToString("G4", CultureInfo.InvariantCulture) + " µ" + unit;
+            if (mag >= 1e-9) return (value * 1e9).ToString("G4", CultureInfo.InvariantCulture) + " n" + unit;
+            return (value * 1e12).ToString("G4", CultureInfo.InvariantCulture) + " p" + unit;
+        }
         public static string Net(string name) { return (name ?? "").Trim().ToLowerInvariant(); }
         public static bool IsNet(string name) { return NetPattern.IsMatch(Net(name)); }
         public static double DefaultValue(string kind)

@@ -79,26 +79,69 @@ namespace ElectroForge.Desktop
         {
             var issues = ElectricalRules.Check(Snapshot(false));
             if (issues.Count == 0) { ShowMessage("电气规则检查通过"); return; }
-            using (var dialog = Window("电气规则检查", 710, 415))
+            using (var dialog = Window("电气规则检查", 780, 440))
             {
+                var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 2, BackColor = Theme.AppBg };
+                layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
+
                 var grid = MakeGrid();
                 grid.Dock = DockStyle.Fill;
                 grid.ReadOnly = true;
+                grid.DefaultCellStyle.WrapMode = DataGridViewTriState.True;
+                grid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.AllCells;
                 grid.Columns.Add("severity", "级别");
-                grid.Columns.Add("part", "元件");
-                grid.Columns.Add("message", "问题");
-                grid.Columns[0].FillWeight = 22;
-                grid.Columns[1].FillWeight = 30;
+                grid.Columns.Add("part", "对象");
+                grid.Columns.Add("message", "问题与修复建议");
+                grid.Columns[0].FillWeight = 14;
+                grid.Columns[1].FillWeight = 18;
+                grid.Columns[2].FillWeight = 68;
+                var hasMissingGround = false;
                 foreach (var issue in issues)
-                    grid.Rows.Add(issue.Severity == "error" ? "错误" : "警告", issue.Part, issue.Message);
-                grid.CellDoubleClick += delegate(object sender, DataGridViewCellEventArgs args)
                 {
-                    if (args.RowIndex < 0 || string.IsNullOrEmpty(issues[args.RowIndex].Net)) return;
-                    tabs.SelectedIndex = 0;
-                    view.HighlightNetwork(issues[args.RowIndex].Net);
-                    dialog.Close();
+                    var isGnd = string.Equals(issue.Code, "missing_ground", StringComparison.OrdinalIgnoreCase) ||
+                        (!string.IsNullOrEmpty(issue.Message) && (issue.Message.Contains("参考地") || issue.Message.Contains("GND")));
+                    if (isGnd) hasMissingGround = true;
+                    grid.Rows.Add(issue.Severity == "error" ? "错误" : "警告",
+                        string.IsNullOrWhiteSpace(issue.Part) ? "全局电路" : issue.Part,
+                        issue.Message);
+                }
+
+                Action<int> actOnRow = rowIndex =>
+                {
+                    if (rowIndex < 0 || rowIndex >= issues.Count) return;
+                    var issue = issues[rowIndex];
+                    var isGnd = string.Equals(issue.Code, "missing_ground", StringComparison.OrdinalIgnoreCase) ||
+                        (!string.IsNullOrEmpty(issue.Message) && (issue.Message.Contains("参考地") || issue.Message.Contains("GND")));
+                    if (isGnd)
+                    {
+                        dialog.Close();
+                        SetStage(0);
+                        AddGround();
+                        return;
+                    }
+                    if (!string.IsNullOrEmpty(issue.Net))
+                    {
+                        SetStage(0);
+                        view.HighlightNetwork(issue.Net);
+                        dialog.Close();
+                    }
                 };
-                dialog.Controls.Add(grid);
+                grid.CellDoubleClick += delegate(object sender, DataGridViewCellEventArgs args) { actOnRow(args.RowIndex); };
+
+                var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, Padding = new Padding(10, 6, 10, 6), BackColor = Theme.AppBg };
+                actions.Controls.Add(Button("关闭", null, delegate { dialog.Close(); }));
+                if (hasMissingGround)
+                    actions.Controls.Add(Button("放置参考地 (GND)", "ground", delegate { dialog.Close(); SetStage(0); AddGround(); }, true));
+                actions.Controls.Add(Button("定位所选问题", "search", delegate
+                {
+                    var idx = grid.CurrentRow != null ? grid.CurrentRow.Index : 0;
+                    actOnRow(idx);
+                }));
+
+                layout.Controls.Add(grid, 0, 0);
+                layout.Controls.Add(actions, 0, 1);
+                dialog.Controls.Add(layout);
                 dialog.ShowDialog(this);
             }
         }
@@ -130,6 +173,8 @@ namespace ElectroForge.Desktop
         private void ApplySchematic(Project next, bool fromForge = false, bool positionsOnly = false)
         {
             Circuit.Validate(next, false);
+            if (!fromForge && !positionsOnly && next.Blocks != null && next.Blocks.CircuitLinks != null)
+                next.Blocks = BlockCircuitSync.SyncFromProject(next);
             var previous = schematicHistoryChange ? null : Snapshot();
             loading = true;
             try
@@ -216,11 +261,28 @@ namespace ElectroForge.Desktop
                     }
                     var componentDraft = Snapshot();
                     var part = componentDraft.Parts.Single(item => item.Id == id);
-                    var componentSetting = Ask("编辑元件 " + part.Designator, Circuit.Label(part.Kind), new[] {
+                    double value = part.Value;
+                    var hint = Circuit.Label(part.Kind);
+                    if (componentDraft.Blocks != null && componentDraft.Blocks.CircuitLinks != null)
+                    {
+                        var owner = componentDraft.Blocks.Instances.Find(b => {
+                            string[] ids;
+                            return BlockPowerTopology.IsPowerSource(b.Type) &&
+                                componentDraft.Blocks.CircuitLinks.TryGetValue(b.Id, out ids) && ids.Length == 2 && ids[1] == id;
+                        });
+                        if (owner != null) hint = owner.Designator + " 的串联内阻 · 与 3D 电源属性同步";
+                    }
+                    var componentSetting = Ask("编辑元件 " + part.Designator, hint, new[] {
                         Tuple.Create("数值 (" + Circuit.Unit(part.Kind) + ")", Circuit.Number(part.Value))
+                    }, delegate(string input) {
+                        if (!double.TryParse(input, NumberStyles.Float, CultureInfo.InvariantCulture, out value) ||
+                            !Circuit.Finite(value))
+                            return part.Designator + " 请输入有效数字，例如 1000 或 1e3，无需填写单位。";
+                        if (part.Kind == Circuit.Resistor && value <= 0)
+                            return part.Designator + " 的电阻必须大于 0 Ω。";
+                        return null;
                     });
                     if (componentSetting == null) return;
-                    var value = double.Parse(componentSetting[0], CultureInfo.InvariantCulture);
                     if (value == part.Value) return;
                     part.Value = value;
                     ApplySchematic(componentDraft);
@@ -422,51 +484,59 @@ namespace ElectroForge.Desktop
                 project.Mechanical = world;
                 Changed();
             };
-            modelView.BlocksChanged += (blocks, preserveCircuit) =>
+            modelView.BlocksChanged += (blocks, preserveCircuit, restore) =>
             {
-                project.Blocks = blocks;
                 if (preserveCircuit)
                 {
+                    project.Blocks = blocks;
                     dirty = true;
                     revision++;
                     UpdateAgentActions();
                     Text = "ElectroForge · " + name.Text.Trim() + " *";
                     RefreshChrome();
-                    return;
+                    return Snapshot(false);
                 }
-                if (blocks != null && blocks.Instances != null && blocks.Wires != null && blocks.Wires.Count > 0)
+                var next = Snapshot(false);
+                if (restore != null)
                 {
-                    try
-                    {
-                        int nets;
-                        var next = Snapshot(false);
-                        next.Blocks = blocks;
-                        BlockCircuitSync.SyncToProject(blocks, next, out nets);
-                        if (next.Parts.Count > 0)
-                        {
-                            ApplySchematic(next, true);
-                            return;
-                        }
-                    }
-                    catch { }
+                    var prior = ProjectStore.Copy(restore);
+                    next.Parts = prior.Parts;
+                    next.Wires = prior.Wires;
+                    next.Grounds = prior.Grounds;
+                    next.Junctions = prior.Junctions;
+                    next.BenchmarkKey = prior.BenchmarkKey;
+                    next.BenchmarkRuleVersion = prior.BenchmarkRuleVersion;
                 }
-                Changed();
+                else
+                {
+                    if (blocks.CircuitLinks == null)
+                    {
+                        next.BenchmarkKey = null;
+                        next.BenchmarkRuleVersion = 0;
+                    }
+                    int nets;
+                    BlockCircuitSync.SyncToProject(blocks, next, out nets);
+                }
+                next.Blocks = blocks;
+                ApplySchematic(next, true);
+                return next;
             };
             modelView.SyncSchematicRequested += blocks =>
             {
+                var next = Snapshot();
+                var before = Json.ToString(next);
                 int nets;
-                var next = Snapshot(false);
-                next.Blocks = blocks;
                 BlockCircuitSync.SyncToProject(blocks, next, out nets);
-                ApplySchematic(next, true);
-                view.FitAll();
-                ShowMessage("已将 3D 接线同步到 2D 原理图（" + next.Parts.Count + " 元件 / " + nets + " 网络）· 按 Ctrl+1 查看原理图");
+                next.Blocks = blocks;
+                if (Json.ToString(next) != before) ApplySchematic(next, true);
+                return next;
             };
             modelView.ForgeStateChanged += delegate
             {
                 RefreshChrome();
                 RefreshWorkflowGuide();
             };
+            modelView.GlobalShortcutRequested += keyData => HandleGlobalShortcut(keyData);
             modelView.LoadCarRequested += delegate
             {
                 if (!CanReplace()) return;
@@ -537,16 +607,26 @@ namespace ElectroForge.Desktop
                     (entry.Error ?? string.Join(Environment.NewLine, rows));
             };
 
-            const string empty = "导入含信号、单位和测量容差的 CSV。";
             var example = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "examples", "monitor.csv");
             Func<string> sourceLabel = () => Path.GetFileName(measurementPath) +
                 (string.Equals(measurementPath, example, StringComparison.OrdinalIgnoreCase) ? " · 合成示例" : "");
+            UiButton diagnoseBtn = null;
+            UiButton exportDiagBtn = null;
+            Action updateDiagnosisButtons = () =>
+            {
+                if (diagnoseBtn != null) diagnoseBtn.Enabled = observations != null;
+                if (exportDiagBtn != null) exportDiagBtn.Enabled = lastDiagnosis != null;
+            };
             clearDiagnosis = delegate
             {
                 lastDiagnosis = null;
                 table.Rows.Clear();
                 detail.Clear();
-                status.Text = observations == null ? empty : sourceLabel() + " · " + observations.Count + " 条数据";
+                status.Text = observations == null
+                    ? "尚未载入测量数据 · 请先点击「导入 CSV…」或「试用示例数据」"
+                    : (string.Equals(measurementPath, example, StringComparison.OrdinalIgnoreCase) ? "[示例数据] " : "[用户实测] ") +
+                      sourceLabel() + " · " + observations.Count + " 条数据（可点击「开始诊断」）";
+                updateDiagnosisButtons();
             };
             loadMeasurement = asset =>
             {
@@ -557,7 +637,7 @@ namespace ElectroForge.Desktop
                     measurementPath = file;
                     clearDiagnosis();
                 }
-                catch (Exception error) { status.Text = "测量资料读取失败 · " + error.Message; }
+                catch (Exception error) { status.Text = "测量资料读取失败 · " + error.Message; updateDiagnosisButtons(); }
             };
             showDiagnosis = report =>
             {
@@ -570,7 +650,15 @@ namespace ElectroForge.Desktop
                     table.Rows[index].Tag = result;
                 }
                 if (table.Rows.Count > 1) table.CurrentCell = table.Rows[1].Cells[0];
-                status.Text = "已完成 · " + report.Candidates.Count + " 个候选 · " + sourceLabel();
+                var scored = report.Candidates.Where(c => c.Score.HasValue).OrderBy(c => c.Score.Value).ToList();
+                var tiedTop = scored.Count > 1
+                    ? scored.Count(c => Math.Abs(c.Score.Value - scored[0].Score.Value) <= Math.Max(1e-6, Math.Abs(scored[0].Score.Value) * 1e-4))
+                    : 0;
+                var dataTag = string.Equals(measurementPath, example, StringComparison.OrdinalIgnoreCase) ? "[示例数据] " : "[用户实测] ";
+                status.Text = tiedTop > 1
+                    ? "⚠ " + dataTag + "发现 " + tiedTop + " 个并列候选（残差相同，无法仅凭当前测点唯一定位，请补充测量）· 共 " + report.Candidates.Count + " 项"
+                    : dataTag + "诊断完成 · " + report.Candidates.Count + " 个候选 · " + sourceLabel();
+                updateDiagnosisButtons();
             };
             Action<string> associate = file =>
             {
@@ -582,14 +670,14 @@ namespace ElectroForge.Desktop
             {
                 using (var dialog = new OpenFileDialog { Filter = "CSV 文件 (*.csv)|*.csv" })
                     if (dialog.ShowDialog(this) == DialogResult.OK) associate(dialog.FileName);
-            }));
-            bar.Controls.Add(Button("示例数据", "folder", delegate
+            }, true));
+            bar.Controls.Add(Button("试用示例数据", "folder", delegate
             {
                 associate(example);
             }));
-            bar.Controls.Add(Button("诊断", "diagnose", async delegate
+            diagnoseBtn = Button("开始诊断", "diagnose", async delegate
             {
-                if (observations == null) { status.Text = "请先导入测量 CSV。"; return; }
+                if (observations == null) { status.Text = "尚未载入测量数据 · 请先导入 CSV 或试用示例数据。"; return; }
                 bar.Enabled = false;
                 table.Rows.Clear();
                 lastDiagnosis = null;
@@ -606,9 +694,11 @@ namespace ElectroForge.Desktop
                     showDiagnosis(report);
                 }
                 catch (Exception error) { if (!IsDisposed) status.Text = error.Message; }
-                finally { if (!IsDisposed) bar.Enabled = true; }
-            }, true));
-            bar.Controls.Add(Button("导出报告…", "export", delegate
+                finally { if (!IsDisposed) { bar.Enabled = true; updateDiagnosisButtons(); } }
+            });
+            diagnoseBtn.Enabled = false;
+            bar.Controls.Add(diagnoseBtn);
+            exportDiagBtn = Button("导出报告…", "export", delegate
             {
                 if (lastDiagnosis == null) return;
                 using (var dialog = new SaveFileDialog { Filter = "JSON 文件 (*.json)|*.json", FileName = "diagnosis.json" })
@@ -617,7 +707,10 @@ namespace ElectroForge.Desktop
                         try { Json.Save(dialog.FileName, lastDiagnosis); }
                         catch (Exception error) { status.Text = error.Message; }
                     }
-            }));
+            });
+            exportDiagBtn.Enabled = false;
+            bar.Controls.Add(exportDiagBtn);
+            clearDiagnosis();
             panel.Controls.Add(bar, 0, 0);
             panel.Controls.Add(status, 0, 1);
             panel.Controls.Add(table, 0, 2);
@@ -739,7 +832,8 @@ namespace ElectroForge.Desktop
             }
         }
 
-        private string[] Ask(string title, string hint, Tuple<string, string>[] fields)
+        private string[] Ask(string title, string hint, Tuple<string, string>[] fields,
+            Func<string, string> validateFirst = null)
         {
             using (var dialog = Window(title, 590, Math.Min(570, 198 + fields.Length * 38)))
             {
@@ -755,12 +849,26 @@ namespace ElectroForge.Desktop
                     rows.Controls.Add(entry);
                     inputs.Add(entry);
                 }
-                var confirm = Button("确定", delegate { dialog.DialogResult = DialogResult.OK; }, true);
+                var message = new IconLabel { Text = hint, Icon = "info", Dock = DockStyle.Top, Height = 34,
+                    AutoSize = false, ForeColor = Theme.Muted, Font = Theme.Small };
+                var confirm = Button("确定", delegate {
+                    var error = validateFirst == null ? null : validateFirst(inputs[0].Text);
+                    if (error != null)
+                    {
+                        message.Text = error;
+                        message.ForeColor = Theme.Danger;
+                        message.Invalidate();
+                        inputs[0].AccessibleDescription = error;
+                        inputs[0].Focus();
+                        inputs[0].SelectAll();
+                        return;
+                    }
+                    dialog.DialogResult = DialogResult.OK;
+                }, true);
                 confirm.Dock = DockStyle.Bottom;
                 dialog.Controls.Add(rows);
                 dialog.Controls.Add(confirm);
-                dialog.Controls.Add(new IconLabel { Text = hint, Icon = "info", Dock = DockStyle.Top, Height = 34, AutoSize = false,
-                    ForeColor = Theme.Muted, Font = Theme.Small });
+                dialog.Controls.Add(message);
                 dialog.AcceptButton = confirm;
                 return dialog.ShowDialog(this) == DialogResult.OK ? inputs.Select(input => input.Text).ToArray() : null;
             }

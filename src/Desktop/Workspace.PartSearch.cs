@@ -10,7 +10,7 @@ namespace ElectroForge.Desktop
     internal sealed partial class Workspace
     {
         private readonly UiTextBox librarySearch = new UiTextBox { Dock = DockStyle.Top, Margin = new Padding(9, 7, 9, 0),
-            AccessibleName = "搜索元件", CueText = "型号、别名或关键词" };
+            AccessibleName = "搜索本工程与元件库", CueText = "本工程位号/数值（如 R1、1k）或元件库型号" };
         private readonly Timer searchDebounce = new Timer { Interval = 120 };
         private readonly TreeNode searchResults = new TreeNode();
         private TreeNode[] libraryRoots;
@@ -146,12 +146,25 @@ namespace ElectroForge.Desktop
                     explorer.Nodes.Clear();
                     explorer.Nodes.Add(searchResults);
                 }
+                var projectMatches = SearchCurrentProjectParts(query).ToArray();
                 var choices = SearchParts(librarySymbols.Values, query, true).ToArray();
                 searchResults.Nodes.Clear();
-                searchResults.Text = choices.Length == 0 ? "未找到匹配元件" : "搜索结果 (" + choices.Length + ")";
+                var total = projectMatches.Length + choices.Length;
+                searchResults.Text = total == 0 ? "未找到匹配对象" : "搜索结果 (" + total + ")";
+                if (projectMatches.Length > 0)
+                {
+                    var projGroup = searchResults.Nodes.Add("当前工程 (" + projectMatches.Length + ")");
+                    foreach (var part in projectMatches)
+                    {
+                        var valText = Circuit.FormatValue(part.Value, part.Kind);
+                        var node = projGroup.Nodes.Add(part.Designator + " · " + Circuit.Label(part.Kind) + " · " + valText);
+                        node.Tag = part;
+                        node.ToolTipText = "双击定位当前工程中的 " + part.Designator + "（" + valText + "）";
+                    }
+                }
                 foreach (var group in choices.GroupBy(choice => choice.Category))
                 {
-                    var category = searchResults.Nodes.Add(group.Key + " (" + group.Count() + ")");
+                    var category = searchResults.Nodes.Add("元件库 · " + group.Key + " (" + group.Count() + ")");
                     foreach (var choice in group) AddSearchNode(category, choice);
                 }
                 searchResults.Nodes.Add("在完整符号库中查找…").Tag = "search-all-symbols";
@@ -163,6 +176,39 @@ namespace ElectroForge.Desktop
                 }
             }
             finally { explorer.EndUpdate(); }
+        }
+
+        /// <summary>
+        /// UX-13: Searches parts in the active project by designator, engineering value (e.g. 1k / 1000 / 2.2k), or type label.
+        /// </summary>
+        private IEnumerable<Part> SearchCurrentProjectParts(string query)
+        {
+            if (project == null || project.Parts == null || string.IsNullOrWhiteSpace(query))
+                return Enumerable.Empty<Part>();
+            var q = query.Trim();
+            double parsedVal;
+            var hasNumericQuery = Circuit.TryParseEngineeringValue(q, out parsedVal);
+            return project.Parts
+                .Select(p =>
+                {
+                    int rank = -1;
+                    var des = p.Designator ?? "";
+                    var lbl = Circuit.Label(p.Kind) ?? "";
+                    var fmt = Circuit.FormatValue(p.Value, p.Kind) ?? "";
+                    var raw = p.Value.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
+                    if (string.Equals(des, q, StringComparison.OrdinalIgnoreCase)) rank = 0;
+                    else if (des.StartsWith(q, StringComparison.OrdinalIgnoreCase)) rank = 1;
+                    else if (hasNumericQuery && Math.Abs(p.Value - parsedVal) <= Math.Max(1e-12, Math.Abs(parsedVal) * 1e-4)) rank = 1;
+                    else if (fmt.Replace(" ", "").IndexOf(q.Replace(" ", ""), StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             raw.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0) rank = 2;
+                    else if (des.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                             lbl.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0) rank = 3;
+                    return new { Part = p, Rank = rank };
+                })
+                .Where(x => x.Rank >= 0)
+                .OrderBy(x => x.Rank)
+                .ThenBy(x => x.Part.Designator, StringComparer.OrdinalIgnoreCase)
+                .Select(x => x.Part);
         }
 
         private static void AddSearchNode(TreeNode parent, PartChoice choice)

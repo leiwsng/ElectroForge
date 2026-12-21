@@ -253,7 +253,7 @@ namespace ElectroForge.Core
                 sb.AppendLine("- **自定义外观零件数（VisualMesh）**：" + customVis);
                 sb.AppendLine("- **总质量**：" + s.TotalMassKg.ToString("0.000", inv) + " kg");
                 sb.AppendLine(string.Format(inv, "- **质心 (m)**：({0:0.000}, {1:0.000}, {2:0.000})", s.ComX, s.ComY, s.ComZ));
-                sb.AppendLine(string.Format(inv, "- **抗倾稳定裕度**：{0:0.1} mm", stab.StabilityMarginMeters * 1000.0));
+                sb.AppendLine("- **抗倾稳定裕度**：" + StabilitySummary.FormatMarginMm(stab.StabilityMarginMeters, includePositiveSign: true));
             }
             sb.AppendLine();
             sb.AppendLine("## 包含文件与 SHA-256 校验");

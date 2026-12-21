@@ -69,6 +69,7 @@ namespace ElectroForge.Desktop
         internal void SetStage(int stage)
         {
             stage = Math.Max(0, Math.Min(1, stage));
+            var previousStage = currentStage;
             if (currentStage == 1 && modelView != null && modelView.IsForgeRunMode)
             {
                 if (stage == 1) return;
@@ -76,6 +77,27 @@ namespace ElectroForge.Desktop
             }
             if (benchShell == null) { currentStage = stage; return; }
             if (stage != 0) view.CancelPlacement();
+            if (stage == 1 && project != null && (modelStale || modelView == null || project.Blocks == null))
+            {
+                try
+                {
+                    var next = Snapshot();
+                    if (next.Parts.Count == 0 && next.Blocks != null && next.Blocks.CircuitLinks == null &&
+                        next.Blocks.Instances.Count > 0)
+                    {
+                        int nets;
+                        BlockCircuitSync.SyncToProject(next.Blocks, next, out nets);
+                        ApplySchematic(next, true);
+                    }
+                    else project.Blocks = BlockCircuitSync.SyncFromProject(next);
+                    modelStale = true;
+                }
+                catch (Exception ex)
+                {
+                    ShowMessage("无法同步到 3D，原工程已保留 · " + ex.Message, true);
+                    return;
+                }
+            }
 
             var needHeavy3D = stage == 1 && (modelView == null || !modelView.IsForgeActive || modelStale ||
                 (project != null && (project.Blocks == null || project.Blocks.Instances == null || project.Blocks.Instances.Count == 0)));
@@ -124,37 +146,27 @@ namespace ElectroForge.Desktop
                     {
                         EnsureBlenderPlugin();
                         var needRender = modelStale;
-                        if (project != null)
-                        {
-                            if ((project.Blocks == null || project.Blocks.Instances == null || project.Blocks.Instances.Count == 0) &&
-                                project.Parts != null && project.Parts.Count > 0)
-                            {
-                                project.Blocks = BlockCircuitSync.SyncFromProject(ReadOnlySnapshot());
-                                needRender = true;
-                            }
-                            else if (project.Blocks != null && BlockCircuitSync.SyncParametersFromProject(project, project.Blocks))
-                            {
-                                needRender = true;
-                            }
-                        }
                         EnsureModelView();
                         if (tabs.SelectedTab != modelTab) tabs.SelectedTab = modelTab;
                         if (modelView != null)
                         {
                             if (needRender || !modelView.IsForgeActive)
                             {
-                                modelView.OpenForge3D(SafeSnapshot(), project == null || project.Blocks == null);
+                                modelView.OpenForge3D(SafeSnapshot(), false);
                                 modelStale = false;
                             }
                             else
                             {
                                 modelView.ResumeForge3D();
                             }
+                            if (previousStage == 0) modelView.SelectCircuitParts(view.SelectedItems);
                         }
                     }
                     else if (stage == 0)
                     {
                         if (tabs.SelectedIndex != 0) tabs.SelectedIndex = 0;
+                        if (previousStage == 1 && modelView != null && !loading)
+                            view.SelectItems(modelView.SelectedCircuitParts());
                     }
                     stageLoader.Visible = false;
                 }
@@ -182,9 +194,11 @@ namespace ElectroForge.Desktop
                         ? modelView.CurrentForgeBlocks
                         : (project != null ? project.Blocks : null);
                     var synced = modelView != null && modelView.HasForgeElectricalSync;
+                    var schematicSynced = modelView != null && modelView.HasForgeSchematicSync;
+                    var solveErr = modelView != null ? modelView.LastForgeElectricalError : null;
                     var runningPhys = modelView != null && modelView.IsForgeRunMode;
                     var frames = modelView != null ? modelView.ForgeRecordedFrames : 0;
-                    workflowBar.UpdateSummary(WorkflowGuide.Evaluate3D(blocks, synced, IsMuJoCoAvailable(), runningPhys, frames, dirty, !string.IsNullOrEmpty(path)));
+                    workflowBar.UpdateSummary(WorkflowGuide.Evaluate3D(blocks, synced, IsMuJoCoAvailable(), runningPhys, frames, dirty, !string.IsNullOrEmpty(path), schematicSynced, solveErr));
                 }
                 else
                 {
@@ -708,7 +722,7 @@ namespace ElectroForge.Desktop
             projectMenu.Items.Add(samples);
             projectMenu.Items.Add(new ToolStripSeparator());
             AddMenu(projectMenu.Items, "编辑工程名称与元件表", delegate { ShowDetails(0); });
-            projectMenu.Show(header, new Point(Math.Max(0, header.Width / 5), header.Height));
+            projectMenu.Show(header, header.ProjectMenuLocation);
         }
 
         // ---------- Command palette ----------
