@@ -261,6 +261,8 @@ namespace ElectroForge.Desktop
         private int selectedProbe = -1;
         private bool renderPending;
         private bool renderQueued;
+        private Dictionary<string, Tuple<string, string>> netAliases = new Dictionary<string, Tuple<string, string>>(StringComparer.OrdinalIgnoreCase);
+        internal event Action<string> NetworkLocateRequested;
 
         internal Results()
         {
@@ -294,6 +296,17 @@ namespace ElectroForge.Desktop
             table.Columns.Add("value", "仿真数值");
             table.Columns.Add("unit", "单位");
             table.Columns.Add("reading", "工程读数");
+            table.CellDoubleClick += delegate(object sender, DataGridViewCellEventArgs args)
+            {
+                if (args.RowIndex < 0 || args.RowIndex >= table.Rows.Count) return;
+                var rawName = table.Rows[args.RowIndex].Tag as string;
+                if (string.IsNullOrEmpty(rawName) || NetworkLocateRequested == null) return;
+                if (rawName.StartsWith("v(", StringComparison.OrdinalIgnoreCase) && rawName.EndsWith(")"))
+                {
+                    var net = rawName.Substring(2, rawName.Length - 3).Trim();
+                    if (!string.IsNullOrEmpty(net)) NetworkLocateRequested(net);
+                }
+            };
             var fill = new Panel { Dock = DockStyle.Fill, BackColor = Theme.Surface };
             graphs.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             graphs.RowStyles.Add(new RowStyle(SizeType.Percent, 0));
@@ -478,9 +491,10 @@ namespace ElectroForge.Desktop
             if (!busy && frozen) status.Text = "已冻结 · 电路已改动，请重新求解";
             status.AccessibleDescription = value == null || value.Warnings == null ? "" : string.Join("；", value.Warnings);
             if (value == null) return;
+            netAliases = Circuit.BuildReadableNetAliases(project);
             if (plotted)
             {
-                signals.Items.AddRange(displayedSignals.Select(signal => signal.Name + " (" + signal.Unit + ")").ToArray());
+                signals.Items.AddRange(displayedSignals.Select(signal => FormatSignalLabel(signal.Name) + " (" + signal.Unit + ")").ToArray());
                 if (signals.Items.Count > 0)
                 {
                     var output = value.Analysis == "tran" ? displayedSignals.FindIndex(s => s.Unit == "m") : -1;
@@ -506,6 +520,19 @@ namespace ElectroForge.Desktop
                     : signal.Values.Select(value => 20 * Math.Log10(Math.Max(value, 1e-30))).ToList() };
         }
 
+        private string FormatSignalLabel(string rawName)
+        {
+            if (string.IsNullOrEmpty(rawName)) return rawName;
+            if (rawName.StartsWith("v(", StringComparison.OrdinalIgnoreCase) && rawName.EndsWith(")"))
+            {
+                var net = rawName.Substring(2, rawName.Length - 3).Trim();
+                Tuple<string, string> alias;
+                if (netAliases != null && netAliases.TryGetValue(net, out alias))
+                    return "v(" + alias.Item1 + ") [" + alias.Item2 + "]";
+            }
+            return rawName;
+        }
+
         private void AddSignalRow(Signal item)
         {
             double value = item.Values[0], magnitude = Math.Abs(value);
@@ -513,8 +540,12 @@ namespace ElectroForge.Desktop
                 magnitude >= 1e-3 ? 1e-3 : magnitude >= 1e-6 ? 1e-6 : magnitude >= 1e-9 ? 1e-9 : 1;
             if (item.Unit != "A" && item.Unit != "V" && item.Unit != "W") scale = 1;
             var prefix = scale == 1e3 ? "k" : scale == 1e-3 ? "m" : scale == 1e-6 ? "µ" : scale == 1e-9 ? "n" : "";
-            table.Rows.Add(item.Name, value.ToString("G8", CultureInfo.InvariantCulture), item.Unit,
+            var rowIdx = table.Rows.Add(FormatSignalLabel(item.Name), value.ToString("G8", CultureInfo.InvariantCulture), item.Unit,
                 (value / scale).ToString("G6", CultureInfo.InvariantCulture) + " " + prefix + item.Unit);
+            var row = table.Rows[rowIdx];
+            row.Tag = item.Name;
+            if (FormatSignalLabel(item.Name) != item.Name)
+                row.Cells[0].ToolTipText = "原始网络名：" + item.Name + "（双击在原理图中高亮定位）";
         }
 
         private void ShowNotes()
@@ -776,12 +807,32 @@ namespace ElectroForge.Desktop
             }
         }
 
-        private RectangleF PlotArea()
+        private RectangleF PlotArea(float minLeft = 76f)
         {
-            var left = exportSize.Width > 0 ? 124f : 76f;
+            var left = exportSize.Width > 0 ? Math.Max(124f, minLeft) : Math.Max(76f, Math.Min(minLeft, RenderWidth * 0.35f));
             var padX = left + 32f;
             return Compact ? new RectangleF(left, 24, RenderWidth - padX, RenderHeight - 61) :
                 new RectangleF(left, 38, RenderWidth - padX, RenderHeight - 88);
+        }
+
+        private static string FormatAxisTick(double value, string unit)
+        {
+            var abs = Math.Abs(value);
+            if (abs > 0 && abs < 1e-2 && (unit == "V" || unit == "A" || unit == "W"))
+                return (value * 1e3).ToString("G4", CultureInfo.InvariantCulture) + " m" + unit;
+            return value.ToString("G4", CultureInfo.InvariantCulture) + " " + unit;
+        }
+
+        private static float MeasureAxisWidth(Graphics g, Font font, double min, double max, string unit)
+        {
+            float maxW = 0f;
+            for (var i = 0; i <= 4; i++)
+            {
+                var label = FormatAxisTick(max - (max - min) * i / 4, unit);
+                var w = Theme.Measure(label, font).Width;
+                if (w > maxW) maxW = w;
+            }
+            return maxW + 18f;
         }
 
         protected override void OnPaint(PaintEventArgs e)
@@ -790,12 +841,6 @@ namespace ElectroForge.Desktop
             var primary = signal ?? comparison;
             if (primary == null || time == null || time.Count < 2 || RenderWidth < 160 || (!scopeMode && RenderHeight < (Compact ? 74 : 110))) return;
             var g = e.Graphics;
-            var scopeAxis = scopeMode ? MeasureScopeAxis(g) : Size.Empty;
-            var area = scopeMode ? ScopePlotArea(scopeAxis) : PlotArea();
-            if (area.Width < 1 || area.Height < 1) return;
-            var verticalLabelHeight = scopeMode ? scopeAxis.Height : 18;
-            var timeTickWidth = scopeMode ? scopeAxis.Width : 92;
-            var timeTickHeight = scopeMode ? scopeAxis.Height : 16;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             double min, max, bMin, bMax;
             SignalBounds(primary, scopeMode ? signal == null ? secondaryScale : primaryScale : null, scopeMode, out min, out max);
@@ -818,6 +863,13 @@ namespace ElectroForge.Desktop
                 min = bMin = Math.Min(min, comparison.Values.Min());
                 max = bMax = Math.Max(max, comparison.Values.Max());
             }
+            var scopeAxis = scopeMode ? MeasureScopeAxis(g) : Size.Empty;
+            var measuredLeft = MeasureAxisWidth(g, Theme.Small, min, max, primary.Unit);
+            var area = scopeMode ? ScopePlotArea(scopeAxis) : PlotArea(measuredLeft);
+            if (area.Width < 1 || area.Height < 1) return;
+            var verticalLabelHeight = scopeMode ? scopeAxis.Height : 18;
+            var timeTickWidth = scopeMode ? scopeAxis.Width : 92;
+            var timeTickHeight = scopeMode ? scopeAxis.Height : 16;
             var first = AxisCoordinate(scopeMode ? ScopeStart() : time[0]);
             var last = AxisCoordinate(scopeMode ? ScopeEnd() : time[time.Count - 1]);
             if (last <= first) return;
@@ -1013,7 +1065,7 @@ namespace ElectroForge.Desktop
         private static void AxisMark(Graphics g, Font font, double min, double max, int index, float y, string unit,
             Rectangle bounds, Color color, TextFormatFlags align)
         {
-            Theme.Label(g, (max - (max - min) * index / 4).ToString("G4") + " " + unit, font, bounds, color,
+            Theme.Label(g, FormatAxisTick(max - (max - min) * index / 4, unit), font, bounds, color,
                 align | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine);
         }
 

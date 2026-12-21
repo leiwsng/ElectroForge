@@ -50,12 +50,13 @@ namespace ElectroForge.Desktop
         {
             Text = "ElectroForge · 工程启动台";
             StartPosition = FormStartPosition.CenterParent;
-            FormBorderStyle = FormBorderStyle.FixedDialog;
-            MaximizeBox = false;
+            FormBorderStyle = FormBorderStyle.Sizable;
+            MaximizeBox = true;
             MinimizeBox = false;
             ShowInTaskbar = false;
-            Width = 1100;
-            Height = 830;
+            MinimumSize = new Size(920, 700);
+            Width = 1120;
+            Height = 840;
             Font = Theme.Body;
             BackColor = Theme.AppBg;
             ForeColor = Theme.Ink;

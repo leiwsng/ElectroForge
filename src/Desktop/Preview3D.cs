@@ -58,16 +58,21 @@ namespace ElectroForge.Desktop
         private string selectedBodyId;
 
         internal event Action<MechanicalWorld> MechanicalChanged;
-        internal event Action<BlockAssembly, bool> BlocksChanged;
-        internal event Action<BlockAssembly> SyncSchematicRequested;
+        internal event Func<BlockAssembly, bool, Project, Project> BlocksChanged;
+        internal event Func<BlockAssembly, Project> SyncSchematicRequested;
+        internal void SelectCircuitParts(string[] ids) { if (forgeView != null) forgeView.SelectCircuitParts(ids); }
+        internal string[] SelectedCircuitParts() { return forgeView == null ? new string[0] : forgeView.SelectedCircuitParts(); }
         internal event Action LoadCarRequested;
         internal event Action ForgeStateChanged;
+        internal event Func<Keys, bool> GlobalShortcutRequested;
 
         internal bool IsForgeActive { get { return forgeMode && forgeView != null; } }
         internal Forge3DView ForgeView { get { return forgeView; } }
         internal bool IsForgeRunMode { get { return forgeMode && forgeView != null && forgeView.IsRunMode; } }
         internal bool IsForgeWireMode { get { return forgeMode && forgeView != null && forgeView.IsWireMode; } }
         internal bool HasForgeElectricalSync { get { return forgeView != null && forgeView.HasElectricalSync; } }
+        internal bool HasForgeSchematicSync { get { return forgeView != null && forgeView.HasSchematicSync; } }
+        internal string LastForgeElectricalError { get { return forgeView != null ? forgeView.LastElectricalError : null; } }
         internal int ForgeRecordedFrames { get { return forgeView != null ? forgeView.RecordedFrameCount : 0; } }
         internal BlockAssembly CurrentForgeBlocks { get { return forgeView != null ? forgeView.CurrentBlocks : (currentProject != null ? currentProject.Blocks : null); } }
         internal string CurrentForgeBenchmarkKey { get { return forgeView != null ? forgeView.CurrentBenchmarkKey : (currentProject != null ? currentProject.BenchmarkKey : null); } }
@@ -274,19 +279,22 @@ namespace ElectroForge.Desktop
                 if (forgeView == null)
                 {
                     forgeView = new Forge3DView();
-                    forgeView.BlocksChanged += (blocks, preserveCircuit) =>
+                    forgeView.BlocksChanged += (blocks, preserveCircuit, restore) =>
                     {
-                        if (currentProject != null) currentProject.Blocks = blocks;
-                        if (BlocksChanged != null) BlocksChanged(blocks, preserveCircuit);
+                        if (BlocksChanged != null) currentProject = BlocksChanged(blocks, preserveCircuit, restore);
+                        return currentProject;
                     };
                     forgeView.SyncSchematicRequested += blocks =>
                     {
-                        if (SyncSchematicRequested != null) SyncSchematicRequested(blocks);
+                        if (SyncSchematicRequested == null) return null;
+                        currentProject = SyncSchematicRequested(blocks);
+                        return currentProject;
                     };
                     forgeView.StateChanged += delegate
                     {
                         if (ForgeStateChanged != null) ForgeStateChanged();
                     };
+                    forgeView.GlobalShortcutRequested += keyData => GlobalShortcutRequested != null && GlobalShortcutRequested(keyData);
                     forgeView.SwitchToLegacyRequested += delegate { ShowForge3D(false); };
                     Controls.Add(forgeView);
                 }

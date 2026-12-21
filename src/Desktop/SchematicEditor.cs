@@ -265,7 +265,10 @@ namespace ElectroForge.Desktop
         private readonly Drawing drawing = new Drawing();
         private readonly Panel zoomPill = new Panel();
         private readonly ToolTip zoomTips = Theme.Tip();
-        private int wheelDelta;
+        private readonly Timer zoomTimer = new Timer { Interval = 15 };
+        private readonly System.Diagnostics.Stopwatch zoomClock = new System.Diagnostics.Stopwatch();
+        private float zoomStart, zoomTarget;
+        private PointF offsetStart, offsetTarget;
 
         public SchematicEditor()
         {
@@ -292,6 +295,9 @@ namespace ElectroForge.Desktop
             drawing.MoveItems += positions => { if (MoveItems != null) MoveItems(positions); };
             drawing.Edit += id => { if (Edit != null) Edit(id); };
             drawing.MouseWheel += ZoomWheel;
+            zoomTimer.Tick += delegate { AdvanceZoom(); };
+            drawing.MouseDown += delegate { zoomTimer.Stop(); };
+            drawing.VisibleChanged += delegate { if (!drawing.Visible) zoomTimer.Stop(); };
         }
 
         public event Action<string, string> ProbeDifference;
@@ -318,6 +324,7 @@ namespace ElectroForge.Desktop
         {
             set
             {
+                zoomTimer.Stop();
                 DisplayedProject = value;
                 drawing.ShowProject(value);
                 if (ProjectDisplayed != null) ProjectDisplayed(value);
@@ -326,17 +333,39 @@ namespace ElectroForge.Desktop
 
         public void Zoom(float amount)
         {
-            ZoomAt(drawing.ZoomFactor + amount, new Point(ClientSize.Width / 2, ClientSize.Height / 2));
+            ZoomAt(PendingZoom + amount, new Point(drawing.Width / 2, drawing.Height / 2));
         }
+
+        private float PendingZoom { get { return zoomTimer.Enabled ? zoomTarget : drawing.ZoomFactor; } }
 
         private void ZoomAt(float zoom, Point anchor)
         {
-            var previous = drawing.ZoomFactor;
-            var origin = drawing.Offset;
-            drawing.ZoomFactor = Math.Max(0.00001f, Math.Min(2.5f, zoom));
-            if (previous == drawing.ZoomFactor) return;
-            var factor = drawing.ZoomFactor / previous;
-            drawing.Offset = new PointF(anchor.X - (anchor.X - origin.X) * factor, anchor.Y - (anchor.Y - origin.Y) * factor);
+            // Compose inputs against the pending transform, not a partially painted frame.
+            var previous = PendingZoom;
+            var origin = zoomTimer.Enabled ? offsetTarget : drawing.Offset;
+            zoomTarget = Math.Max(0.00001f, Math.Min(2.5f, zoom));
+            if (previous == zoomTarget) return;
+            var factor = zoomTarget / previous;
+            offsetTarget = new PointF(anchor.X - (anchor.X - origin.X) * factor,
+                anchor.Y - (anchor.Y - origin.Y) * factor);
+            zoomStart = drawing.ZoomFactor;
+            offsetStart = drawing.Offset;
+            zoomClock.Restart();
+            zoomTimer.Start();
+            AdvanceZoom();
+        }
+
+        private void AdvanceZoom()
+        {
+            if (drawing.Capture || drawing.IsPanning) { zoomTimer.Stop(); return; }
+            // A short ease-out with an immediate first frame. Late ticks skip intermediate frames.
+            const float durationMs = 64f, firstFrameMs = 12f;
+            var remaining = Math.Max(0f, (durationMs - zoomClock.ElapsedMilliseconds) / (durationMs + firstFrameMs));
+            var weight = remaining * remaining;
+            drawing.ZoomFactor = zoomTarget + (zoomStart - zoomTarget) * weight;
+            drawing.Offset = new PointF(offsetTarget.X + (offsetStart.X - offsetTarget.X) * weight,
+                offsetTarget.Y + (offsetStart.Y - offsetTarget.Y) * weight);
+            if (remaining == 0) zoomTimer.Stop();
             drawing.Invalidate();
         }
 
@@ -347,7 +376,7 @@ namespace ElectroForge.Desktop
         internal void SelectItem(string id) { drawing.SelectItem(id); }
         internal void SelectItems(IEnumerable<string> ids) { drawing.SelectItems(ids); }
         internal void SelectAllItems() { drawing.SelectAllItems(); }
-        internal void FitAll() { drawing.FitAll(); }
+        internal void FitAll() { zoomTimer.Stop(); drawing.FitAll(); }
         internal void HighlightNetwork(string net) { drawing.HighlightNetwork(net); }
         internal void BeginPlacement(string kind, ImportedSymbol symbol, Action<PointF> commit)
         {
@@ -460,7 +489,7 @@ namespace ElectroForge.Desktop
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) zoomTips.Dispose();
+            if (disposing) { zoomTimer.Dispose(); zoomTips.Dispose(); }
             base.Dispose(disposing);
         }
 
@@ -468,13 +497,14 @@ namespace ElectroForge.Desktop
         {
             var handled = e as HandledMouseEventArgs;
             if (handled != null) handled.Handled = true;
+            ZoomByWheel(e.Delta, e.Location);
+        }
+
+        internal void ZoomByWheel(int delta, Point anchor)
+        {
             if (drawing.IsPanning || drawing.Capture) return;
-            wheelDelta += e.Delta;
-            var steps = wheelDelta / SystemInformation.MouseWheelScrollDelta;
-            wheelDelta %= SystemInformation.MouseWheelScrollDelta;
-            if (steps == 0) return;
-            var anchor = PointToClient(drawing.PointToScreen(e.Location));
-            ZoomAt(drawing.ZoomFactor * (float)Math.Pow(1.14, steps), anchor);
+            var steps = (double)delta / SystemInformation.MouseWheelScrollDelta;
+            ZoomAt(PendingZoom * (float)Math.Pow(1.14, steps), anchor);
         }
 
         private sealed class Drawing : Control
@@ -496,6 +526,8 @@ namespace ElectroForge.Desktop
             private Point? boxStart;
             private Rectangle selectionBox;
             private Dictionary<LayoutItem, PointF> dragGroup;
+            private RectangleF dragSceneBounds, previousDragBounds;
+            private SizeF labelExtent;
             private string routeSelection;
             private int routeHandle = -1;
             private List<RoutePoint> routePreview;
@@ -597,6 +629,8 @@ namespace ElectroForge.Desktop
             public Drawing()
             {
                 DoubleBuffered = true;
+                // DrawGrid fills the complete paint clip, including the empty document.
+                SetStyle(ControlStyles.Opaque, true);
                 BackColor = Theme.Canvas;
                 AccessibleName = "可拖动的电路原理图";
                 TabStop = true;
@@ -882,6 +916,15 @@ namespace ElectroForge.Desktop
                 if (e.Clicks == 2) { if (!body.Ground && !body.Junction && Edit != null) Edit(body.Id); return; }
                 moving = body;
                 dragGroup = parts.Where(item => Selection.Contains(item.Id)).ToDictionary(item => item, item => item.Center);
+                dragSceneBounds = body.Body;
+                foreach (var item in parts)
+                    dragSceneBounds = RectangleF.Union(dragSceneBounds, item.Body);
+                foreach (var wire in wires)
+                    if (wire.Route != null)
+                        foreach (var point in wire.Route)
+                            dragSceneBounds = RectangleF.Union(dragSceneBounds,
+                                new RectangleF((float)point.X, (float)point.Y, 0, 0));
+                previousDragBounds = dragSceneBounds;
                 moveStart = body.Center;
                 lastDragDx = 0f;
                 lastDragDy = 0f;
@@ -1077,10 +1120,19 @@ namespace ElectroForge.Desktop
                     {
                         lastDragDx = dx;
                         lastDragDy = dy;
+                        var bounds = dragSceneBounds;
                         foreach (var item in dragGroup)
+                        {
                             item.Key.Center = new PointF(item.Value.X + dx, item.Value.Y + dy);
+                            bounds = RectangleF.Union(bounds, item.Key.Body);
+                        }
                         routeCacheDirty = true;
-                        Invalidate();
+                        // Moving an obstacle can reroute unrelated wires and shift their labels.
+                        // Allow for ground clearance, the outer 60-unit lane and label gaps.
+                        var area = RectangleF.Union(previousDragBounds, bounds);
+                        previousDragBounds = bounds;
+                        area.Inflate(128f + labelExtent.Width, 128f + labelExtent.Height);
+                        InvalidateDocumentArea(area);
                     }
                     return;
                 }
@@ -1446,6 +1498,7 @@ namespace ElectroForge.Desktop
                         foreach (var point in routePreview ?? selected.Route)
                             g.FillRectangle(highlight.Brush, (float)point.X - 4, (float)point.Y - 4, 8, 8);
                     var placedLabels = new List<RectangleF>();
+                    labelExtent = SizeF.Empty;
                     foreach (var item in parts)
                     {
                         var box = item.Body;
@@ -1533,9 +1586,11 @@ namespace ElectroForge.Desktop
                             // hollow terminal circles clearly indicate unconnected pins, while explicit user net names still display cleanly.
                             if (count == 1 && !item.Device && !string.IsNullOrEmpty(net) && !IsAutomaticNet(net))
                             {
+                                var netSize = g.MeasureString(net, font);
+                                IncludeLabelSize(netSize);
                                 if (item.Vertical)
                                     g.DrawString(net, font, muted, terminal.X + 7, terminal.Y - 8);
-                                else g.DrawString(net, font, muted, terminal.X - g.MeasureString(net, font).Width / 2, terminal.Y + 7);
+                                else g.DrawString(net, font, muted, terminal.X - netSize.Width / 2, terminal.Y + 7);
                             }
                         }
                     }
@@ -1611,6 +1666,7 @@ namespace ElectroForge.Desktop
                             g.DrawString(netName, font, netName == highlightedNet ? highlight.Brush : muted, lx, ly);
                         }
                     }
+                    foreach (var label in placedLabels) IncludeLabelSize(label.Size);
                     if (hoverPin != null && pin == null)
                     {
                         var target = hoverPin.Item1.Pin(hoverPin.Item2);
@@ -1692,6 +1748,12 @@ namespace ElectroForge.Desktop
                 }
             }
 
+            private void IncludeLabelSize(SizeF size)
+            {
+                labelExtent.Width = Math.Max(labelExtent.Width, size.Width);
+                labelExtent.Height = Math.Max(labelExtent.Height, size.Height);
+            }
+
             private void DrawCanvasHud(Graphics g)
             {
                 if (ClientSize.Width < 340 || ClientSize.Height < 180) return;
@@ -1721,7 +1783,7 @@ namespace ElectroForge.Desktop
                 {
                     if (gridBrush != null) gridBrush.Dispose();
                     if (gridTile != null) gridTile.Dispose();
-                    gridTile = new Bitmap(major, major);
+                    gridTile = new Bitmap(major, major, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
                     using (var tile = Graphics.FromImage(gridTile))
                     using (var minorBrush = new SolidBrush(Color.FromArgb(Theme.IsLight ? 140 : 155, Theme.CanvasDot)))
                     using (var majorPen = new Pen(Theme.Blend(Theme.CanvasDot, Theme.Ink, Theme.IsLight ? 0.16f : 0.22f), 1f))
@@ -1752,7 +1814,9 @@ namespace ElectroForge.Desktop
                 var oy = Offset.Y % major;
                 if (oy < 0) oy += major;
                 gridBrush.ResetTransform();
-                gridBrush.TranslateTransform(ox, oy);
+                // A fractional TextureBrush translation makes GDI+ resample every canvas pixel.
+                // Snap only the background tile; keep the document transform subpixel-accurate.
+                gridBrush.TranslateTransform((float)Math.Round(ox), (float)Math.Round(oy));
                 g.FillRectangle(gridBrush, clip);
                 if (!Theme.IsLight && ClientSize.Width > 80 && ClientSize.Height > 80)
                 {

@@ -202,6 +202,8 @@ namespace ElectroForge.Core
                 Constraints = new List<BlockConstraint>(src.Constraints == null ? 0 : src.Constraints.Count),
                 DriveKeys = src.DriveKeys == null ? null : (string[])src.DriveKeys.Clone(),
                 MomentaryDrive = src.MomentaryDrive,
+                CircuitLinks = src.CircuitLinks == null ? null :
+                    src.CircuitLinks.ToDictionary(x => x.Key, x => (string[])x.Value.Clone()),
                 LastSimulation = null
             };
             if (src.Instances != null)

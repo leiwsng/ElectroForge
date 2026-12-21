@@ -171,6 +171,7 @@ namespace ElectroForge.Desktop
             details.TabPages.Add(properties);
             details.TabPages.Add(simulationTab);
             var diagnosisTab = new TabPage("测量与诊断") { BackColor = Theme.Surface };
+            details.Padding = new Point(12, 5);
             diagnosisTab.Controls.Add(CreateDiagnosisPanel());
             details.TabPages.Add(diagnosisTab);
             AddInstruments();
@@ -288,25 +289,38 @@ namespace ElectroForge.Desktop
             view.MoveItems += MoveOnSchematic;
             view.Edit += EditOnSchematic;
             view.InspectDevice += InspectModule;
+            results.NetworkLocateRequested += net =>
+            {
+                if (string.IsNullOrEmpty(net)) return;
+                SetStage(0);
+                view.HighlightNetwork(net);
+            };
             FormClosed += delegate { StopSimulation(); rerun.Dispose(); searchDebounce.Dispose(); };
             FormClosing += delegate(object _, FormClosingEventArgs e) { if (running || instrumentRunning || agentPanel.Running || !CanReplace()) e.Cancel = true; };
             KeyDown += async delegate(object _, KeyEventArgs e)
             {
-                if (e.KeyData == Keys.F1) { e.SuppressKeyPress = true; OpenUserGuide(); return; }
+                if (HandleGlobalShortcut(e.KeyData)) { e.SuppressKeyPress = true; return; }
                 if (running) return;
                 if (currentStage == 1 && modelView != null && modelView.HandleDriveKey(e.KeyData))
                 { e.SuppressKeyPress = true; return; }
                 if (e.KeyCode == Keys.F5 && e.Shift) { e.SuppressKeyPress = true; await Run(true, "tran"); }
                 else if (e.KeyCode == Keys.F5) { e.SuppressKeyPress = true; await RunPrimaryAction(); }
-                else if (e.Control && e.Shift && e.KeyCode == Keys.H) { e.SuppressKeyPress = true; ShowStartHub(); }
-                else if (e.Control && e.KeyCode == Keys.N) { e.SuppressKeyPress = true; Replace(Project.Create("未命名工程"), null); SetStage(0); }
-                else if (e.Control && e.KeyCode == Keys.S) { e.SuppressKeyPress = true; Save(); }
-                else if (e.Control && e.KeyCode == Keys.O) { e.SuppressKeyPress = true; Open(); }
-                else if (e.Control && e.KeyCode == Keys.K) { e.SuppressKeyPress = true; ShowCommandPalette(); }
-                else if (e.Control && e.KeyCode == Keys.J) { e.SuppressKeyPress = true; ToggleAgent(); }
-                else if (e.Control && e.KeyCode == Keys.D1) { e.SuppressKeyPress = true; SetStage(0); }
-                else if (e.Control && e.KeyCode == Keys.D2) { e.SuppressKeyPress = true; SetStage(1); }
             };
+        }
+
+        internal bool HandleGlobalShortcut(Keys keyData)
+        {
+            if (keyData == Keys.F1) { OpenUserGuide(); return true; }
+            if (running) return false;
+            if (keyData == (Keys.Control | Keys.Shift | Keys.H)) { ShowStartHub(); return true; }
+            if (keyData == (Keys.Control | Keys.N)) { Replace(Project.Create("未命名工程"), null); SetStage(0); return true; }
+            if (keyData == (Keys.Control | Keys.S)) { Save(); return true; }
+            if (keyData == (Keys.Control | Keys.O)) { Open(); return true; }
+            if (keyData == (Keys.Control | Keys.K)) { ShowCommandPalette(); return true; }
+            if (keyData == (Keys.Control | Keys.J)) { ToggleAgent(); return true; }
+            if (keyData == (Keys.Control | Keys.D1)) { SetStage(0); return true; }
+            if (keyData == (Keys.Control | Keys.D2)) { SetStage(1); return true; }
+            return false;
         }
 
         private Control Header()
@@ -661,16 +675,11 @@ namespace ElectroForge.Desktop
             snapshot.Sweep = project.Sweep;
             snapshot.AcSweep = project.AcSweep;
             snapshot.Mechanical = project.Mechanical;
-            snapshot.Blocks = modelView != null && modelView.CurrentForgeBlocks != null
-                ? modelView.CurrentForgeBlocks
-                : project.Blocks;
-            snapshot.BenchmarkKey = modelView != null && !string.IsNullOrEmpty(modelView.CurrentForgeBenchmarkKey)
-                ? modelView.CurrentForgeBenchmarkKey
-                : project.BenchmarkKey;
+            // The hidden Forge view may still belong to another project or undo revision.
+            snapshot.Blocks = project.Blocks;
+            snapshot.BenchmarkKey = project.BenchmarkKey;
             snapshot.BenchmarkRuleVersion = !string.IsNullOrEmpty(snapshot.BenchmarkKey)
-                ? (modelView != null && modelView.CurrentForgeBenchmarkRuleVersion > 0
-                    ? modelView.CurrentForgeBenchmarkRuleVersion
-                    : (project.BenchmarkRuleVersion > 0 ? project.BenchmarkRuleVersion : EngineeringBenchmarks.CurrentRuleVersion))
+                ? (project.BenchmarkRuleVersion > 0 ? project.BenchmarkRuleVersion : EngineeringBenchmarks.CurrentRuleVersion)
                 : 0;
             snapshot.PreferredAnalysis = CurrentAnalysis();
             snapshot.Environment = new Conditions { Lux = (double)light.Value, TempC = (double)temp.Value };
@@ -680,8 +689,8 @@ namespace ElectroForge.Desktop
             {
                 var source = (Part)row.Tag;
                 double value;
-                if (!double.TryParse(Cell(row, 4), NumberStyles.Float, CultureInfo.InvariantCulture, out value))
-                    throw new InvalidDataException(Cell(row, 0) + " 的数值需要使用十进制或科学计数法，例如 1000 或 1e-6。");
+                if (!Circuit.TryParseEngineeringValue(Cell(row, 4), out value))
+                    throw new InvalidDataException(Cell(row, 0) + " 的数值无效，可使用十进制、科学计数法或工程单位，例如 2.2k、2200、10u 或 1e-6。");
                 snapshot.Parts.Add(new Part { Id = source.Id, Kind = source.Kind, Designator = Cell(row, 0),
                     Positive = Circuit.Net(Cell(row, 2)), Negative = Circuit.Net(Cell(row, 3)), Value = value,
                     X = source.X, Y = source.Y, Mirrored = source.Mirrored, Rotation = source.Rotation, LibrarySymbol = source.LibrarySymbol,
@@ -712,6 +721,7 @@ namespace ElectroForge.Desktop
         private void UpdateTerminalCells(Project next)
         {
             var nets = SchematicConnections.Resolve(next);
+            var aliases = Circuit.BuildReadableNetAliases(next);
             var counts = nets.Values.GroupBy(net => net).ToDictionary(group => group.Key, group => group.Count());
             foreach (DataGridViewRow row in circuit.Rows)
                 for (var index = 0; index < 2; index++)
@@ -719,8 +729,23 @@ namespace ElectroForge.Desktop
                     var cell = row.Cells[2 + index];
                     var raw = Cell(row, 2 + index);
                     var resolved = nets[new SchematicTerminal(((Part)row.Tag).Id, index)];
-                    cell.Tag = counts[resolved] == 1 && resolved.StartsWith("n_", StringComparison.Ordinal) ? "未接" : resolved;
-                    cell.ToolTipText = "端子标签 " + raw + " · 实际网络 " + resolved + " · F2 编辑标签";
+                    Tuple<string, string> alias;
+                    var isUnconnected = counts[resolved] == 1 && resolved.StartsWith("n_", StringComparison.Ordinal);
+                    if (isUnconnected)
+                    {
+                        cell.Tag = "未接";
+                        cell.ToolTipText = "未连接端子 · 原始网络 " + resolved + " · F2 编辑标签";
+                    }
+                    else if (aliases.TryGetValue(resolved, out alias))
+                    {
+                        cell.Tag = alias.Item1;
+                        cell.ToolTipText = alias.Item1 + " (" + alias.Item2 + ") · 原始网络 " + resolved + " · F2 编辑标签";
+                    }
+                    else
+                    {
+                        cell.Tag = resolved;
+                        cell.ToolTipText = "端子标签 " + raw + " · 实际网络 " + resolved + " · F2 编辑标签";
+                    }
                 }
             circuit.Invalidate();
         }
@@ -849,6 +874,8 @@ namespace ElectroForge.Desktop
             {
                 var next = Snapshot();
                 var destination = path;
+                if (currentStage == 0 && next.Blocks != null && next.Blocks.CircuitLinks != null)
+                    next.Blocks = BlockCircuitSync.SyncFromProject(next);
                 if (destination == null)
                 {
                     using (var dialog = new SaveFileDialog { Filter = "ElectroForge 工程 (*.efproj)|*.efproj", DefaultExt = "efproj", FileName = "电路工程.efproj" })

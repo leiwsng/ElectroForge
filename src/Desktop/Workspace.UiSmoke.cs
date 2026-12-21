@@ -54,6 +54,23 @@ namespace ElectroForge.Desktop
                 note("STEP 设置后泵完成");
                 Capture(output, "01-workbench", "启动后的中文工作台（分压示例）", check, note);
 
+                var fittedZoom = view.ZoomFactor;
+                var zoomAnchor = new Point(341, 187);
+                var zoomRevision = revision;
+                view.ZoomByWheel(30, zoomAnchor);
+                check(view.ZoomFactor > fittedZoom && view.ZoomFactor < fittedZoom * 1.14f,
+                    "小幅滚轮输入立即开始缩放", null);
+                view.ZoomByWheel(90, zoomAnchor);
+                Pump(180);
+                check(Math.Abs(view.ZoomFactor - fittedZoom * 1.14f) < 0.00001f,
+                    "连续滚轮累计保持原有倍率", null);
+                view.ZoomByWheel(-120, zoomAnchor);
+                view.Zoom(0.2f);
+                view.FitAll();
+                Pump(180);
+                check(view.ZoomFactor == fittedZoom && revision == zoomRevision,
+                    "适应画布取消未完成的缩放且不修改工程", null);
+
                 // --- Component library: search, category, preview, placement -----------------
                 var libraryCount = librarySymbols.Count;
                 check(libraryCount > 100, "符号库已加载", libraryCount + " 个符号");
@@ -488,6 +505,55 @@ namespace ElectroForge.Desktop
                         Json.ToString(restored.Blocks.Wires) == beforeWires, "场地及导线随工程保存重开", null);
                 }
                 finally { if (File.Exists(arenaFile)) File.Delete(arenaFile); }
+
+                note("STEP 2D / 3D 同一工程切换与电路校核");
+                SetStage(0);
+                SetProject(CreateWorkspaceSample(Samples.Divider), null);
+                check(Snapshot().Blocks == null, "新工程不继承上一个 3D 场景", null);
+                var bridgePart = project.Parts.Single(p => p.Designator == "R1");
+                view.SelectItem(bridgePart.Id);
+                SetStage(1);
+                Pump(200);
+                check(forge.SelectedCircuitParts().Contains(bridgePart.Id), "按元件 ID 定位 3D 电阻", null);
+                var bridgeId = project.Blocks.Instances.Single(b => b.Designator == "R1").Id;
+                SetStage(0);
+                check(view.SelectedItems.Contains(bridgePart.Id), "3D 切回 2D 保留选择", null);
+                var bridgeEdit = Snapshot();
+                bridgeEdit.Parts.Single(p => p.Id == bridgePart.Id).Value = 2200;
+                ApplySchematic(bridgeEdit);
+                SetStage(1);
+                check(forge.CurrentBlocks.Instances.Single(b => b.Id == bridgeId).Params["resistanceOhm"] == 2200,
+                    "原装配保留实例并同步电阻", null);
+                forge.TriggerSyncElectrical();
+                for (int wait = 0; wait < 100 && !forge.HasElectricalSync; wait++) Pump(50);
+                check(forge.HasElectricalSync, "3D 校核同一原理图并刷新场景", null);
+
+                note("STEP 已有电路中切换工程基准、重复同步和撤销");
+                foreach (var fixture in new[] { EngineeringBenchmarks.CreateBenchClimber(),
+                    EngineeringBenchmarks.CreateBenchLift(), EngineeringBenchmarks.CreateBenchArm() })
+                {
+                    forge.LoadBenchmarkProject(fixture);
+                    var expectedIds = fixture.Parts.Select(part => part.Id).ToArray();
+                    check(project.BenchmarkKey == fixture.BenchmarkKey &&
+                        project.Parts.Select(part => part.Id).SequenceEqual(expectedIds),
+                        "基准装配携带对应电路", fixture.Name);
+                    for (int attempt = 0; attempt < 2; attempt++)
+                    {
+                        var priorRevision = revision;
+                        if (attempt == 0) HandleWorkflowStep("sync2d");
+                        else forge.TriggerSyncElectrical();
+                        for (int wait = 0; wait < 100 && !forge.HasElectricalSync; wait++) Pump(50);
+                        check(forge.HasElectricalSync && priorRevision == revision,
+                            "同步并校核成功，未重复修改电路", fixture.Name);
+                    }
+                    forge.HandleForgeShortcut(Keys.Control | Keys.Z);
+                    check(project.Parts.Any(part => part.Id == bridgePart.Id) && string.IsNullOrEmpty(project.BenchmarkKey),
+                        "撤销基准载入恢复分压电路", fixture.Name);
+                    forge.HandleForgeShortcut(Keys.Control | Keys.Y);
+                    check(project.BenchmarkKey == fixture.BenchmarkKey && project.Parts.Select(part => part.Id).SequenceEqual(expectedIds),
+                        "重做基准载入恢复原元件关联", fixture.Name);
+                    forge.HandleForgeShortcut(Keys.Control | Keys.Z);
+                }
 
                 // P0 verification: AC sweep stacked Bode (magnitude + phase) PNG export
                 var rcLowpass = Project.Create("RC 低通 1k 1uF");

@@ -287,6 +287,12 @@ namespace ElectroForge.Core
             var defKt = is775 ? 0.012 : 0.008;
             var defEff = 0.85;
             var defMaxNm = is775 ? 0.55 : 0.16;
+            if (type == "bench_motor")
+            {
+                defRa = MotorModel.WindingResistance;
+                defKe = defKt = MotorModel.TorqueConstant;
+                defEff = defGear = 1;
+            }
 
             ra = Math.Max(0.1, GetParam(inst, "armatureResistanceOhm", defRa));
             gearRatio = Math.Max(1.0, GetParam(inst, "gearRatio", defGear));
@@ -708,8 +714,9 @@ namespace ElectroForge.Core
             foreach (var d in topo.Domains)
             {
                 if (!domainEnabled[d.DomainId]) continue;
-                domNum[d.DomainId] = d.OpenCircuitVoltageV / d.InternalResistanceOhm;
-                domDen[d.DomainId] = 1.0 / d.InternalResistanceOhm + d.ShuntConductanceSiemens;
+                // An ideal supply fixes the bus voltage. Do not approximate it by a small resistor.
+                domNum[d.DomainId] = d.InternalResistanceOhm > 0 ? d.OpenCircuitVoltageV / d.InternalResistanceOhm : 0;
+                domDen[d.DomainId] = (d.InternalResistanceOhm > 0 ? 1.0 / d.InternalResistanceOhm : 0) + d.ShuntConductanceSiemens;
                 domHasActuator[d.DomainId] = false;
             }
 
@@ -800,7 +807,8 @@ namespace ElectroForge.Core
             {
                 bool hasAct;
                 if (!domNum.ContainsKey(d.DomainId)) continue;
-                var v = domDen[d.DomainId] > 1e-12 ? domNum[d.DomainId] / domDen[d.DomainId] : d.OpenCircuitVoltageV;
+                var v = d.InternalResistanceOhm > 0 && domDen[d.DomainId] > 1e-12
+                    ? domNum[d.DomainId] / domDen[d.DomainId] : d.OpenCircuitVoltageV;
                 domV[d.DomainId] = v;
                 domI[d.DomainId] = 0.0;
                 domW[d.DomainId] = 0.0;

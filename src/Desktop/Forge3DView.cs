@@ -176,6 +176,8 @@ namespace ElectroForge.Desktop
         };
         private readonly UiTextBox propMassBox = new UiTextBox { AccessibleName = "质量 (kg)", CueText = "质量 kg" };
         private readonly UiTextBox propVoltBox = new UiTextBox { AccessibleName = "电压/负载参数", CueText = "电池电压 V / 电机负载 N·m" };
+        private Label parameterCaption, resistanceCaption;
+        private readonly UiTextBox sourceResistance = new UiTextBox { AccessibleName = "电源内阻 (Ω)", Dock = DockStyle.Fill };
         private readonly UiPicker propMaterialPicker = new UiPicker { AccessibleName = "零件材料" };
         private readonly Label propSelectedLabel = new Label
         {
@@ -285,6 +287,7 @@ namespace ElectroForge.Desktop
         private sealed class EditSnapshot
         {
             public BlockAssembly Model;
+            public Project CircuitState;
             public PhotoIntakeDraft Photo;
             public bool PreserveCircuit;
         }
@@ -324,17 +327,24 @@ namespace ElectroForge.Desktop
         private string ghostReason = "";
         private string activeCategory = "全部";
 
-        internal event Action<BlockAssembly, bool> BlocksChanged;
-        internal event Action<BlockAssembly> SyncSchematicRequested;
+        internal event Func<BlockAssembly, bool, Project, Project> BlocksChanged;
+        internal event Func<BlockAssembly, Project> SyncSchematicRequested;
+        private Project linkedProject;
+        private int circuitRevision;
         internal event Action SwitchToLegacyRequested;
         internal event Action StateChanged;
+        internal event Func<Keys, bool> GlobalShortcutRequested;
 
         private bool electricalSynced;
+        private bool schematicSynced;
+        private string lastElectricalError;
         private int lastRecordedFrames;
 
         internal bool IsRunMode { get { return runMode; } }
         internal bool IsWireMode { get { return wireMode; } }
         internal bool HasElectricalSync { get { return electricalSynced; } }
+        internal bool HasSchematicSync { get { return schematicSynced; } }
+        internal string LastElectricalError { get { return lastElectricalError; } }
         internal int RecordedFrameCount { get { return liveSession != null && liveSession.RecordedFrames != null ? liveSession.RecordedFrames.Count : lastRecordedFrames; } }
         internal BlockAssembly CurrentBlocks { get { return assembly == null ? null : assembly.Copy(); } }
 
@@ -827,7 +837,27 @@ namespace ElectroForge.Desktop
         private void OnViewportPreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
         {
             if (IsTextInputFocused()) return;
-            if (e.Key == Key.F5 && Keyboard.Modifiers == System.Windows.Input.ModifierKeys.None)
+            var mods = Keyboard.Modifiers;
+            var ctrl = (mods & System.Windows.Input.ModifierKeys.Control) != 0;
+            var shift = (mods & System.Windows.Input.ModifierKeys.Shift) != 0;
+            var alt = (mods & System.Windows.Input.ModifierKeys.Alt) != 0;
+            var winKey = (Keys)KeyInterop.VirtualKeyFromKey(e.Key);
+            var fullKeyData = winKey | (ctrl ? Keys.Control : Keys.None) | (shift ? Keys.Shift : Keys.None) | (alt ? Keys.Alt : Keys.None);
+
+            // UX-05: Dispatch global shortcuts consistently regardless of 3D viewport focus.
+            if (e.Key == Key.F1 ||
+                (ctrl && !alt && (winKey == Keys.D1 || winKey == Keys.D2 || winKey == Keys.S ||
+                 winKey == Keys.O || winKey == Keys.N || winKey == Keys.K || winKey == Keys.J ||
+                 (shift && winKey == Keys.H))))
+            {
+                if (GlobalShortcutRequested != null && GlobalShortcutRequested(fullKeyData))
+                {
+                    e.Handled = true;
+                    return;
+                }
+            }
+
+            if (e.Key == Key.F5 && mods == System.Windows.Input.ModifierKeys.None)
             {
                 if (!e.IsRepeat) ToggleRunMode();
                 e.Handled = true;
@@ -835,46 +865,50 @@ namespace ElectroForge.Desktop
             }
             if (runMode)
             {
-                if (Keyboard.Modifiers == System.Windows.Input.ModifierKeys.None)
-                    e.Handled = HandleForgeShortcut((Keys)KeyInterop.VirtualKeyFromKey(e.Key));
+                if (mods == System.Windows.Input.ModifierKeys.None)
+                    e.Handled = HandleForgeShortcut(winKey);
                 return;
             }
-            var ctrl = (Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Control) != 0;
-            var selectionKey = (Keys)KeyInterop.VirtualKeyFromKey(e.Key);
-            if (SelectionShortcut(ctrl ? Keys.Control | selectionKey : selectionKey)) { e.Handled = true; return; }
+            if (SelectionShortcut(ctrl ? Keys.Control | winKey : winKey)) { e.Handled = true; return; }
             Keys k = Keys.None;
-            switch (e.Key)
+            if (ctrl && !alt)
             {
-                case Key.R: k = Keys.R; break;
-                case Key.F: k = Keys.F; break;
-                case Key.Q: k = Keys.Q; break;
-                case Key.E: k = Keys.E; break;
-                case Key.H: k = Keys.H; break;
-                case Key.M: k = Keys.M; break;
-                case Key.W: k = Keys.W; break;
-                case Key.S: k = Keys.S; break;
-                case Key.A: k = Keys.A; break;
-                case Key.D: k = Keys.D; break;
-                case Key.X:
-                case Key.Delete: k = Keys.Delete; break;
-                case Key.Space: k = Keys.Space; break;
-                case Key.P: k = Keys.P; break;
-                case Key.Escape: k = Keys.Escape; break;
-                case Key.Up: k = Keys.Up; break;
-                case Key.Down: k = Keys.Down; break;
-                case Key.Left: k = Keys.Left; break;
-                case Key.Right: k = Keys.Right; break;
-                case Key.Z: if (ctrl) k = Keys.Control | Keys.Z; break;
-                case Key.Y: if (ctrl) k = Keys.Control | Keys.Y; break;
-                case Key.D1: k = Keys.D1; break;
-                case Key.D2: k = Keys.D2; break;
-                case Key.D3: k = Keys.D3; break;
-                case Key.D4: k = Keys.D4; break;
-                case Key.D5: k = Keys.D5; break;
-                case Key.D6: k = Keys.D6; break;
-                case Key.D7: k = Keys.D7; break;
-                case Key.D8: k = Keys.D8; break;
-                case Key.D9: k = Keys.D9; break;
+                if (e.Key == Key.Z) k = Keys.Control | Keys.Z;
+                else if (e.Key == Key.Y) k = Keys.Control | Keys.Y;
+            }
+            else if (!ctrl && !alt)
+            {
+                switch (e.Key)
+                {
+                    case Key.R: k = Keys.R; break;
+                    case Key.F: k = Keys.F; break;
+                    case Key.Q: k = Keys.Q; break;
+                    case Key.E: k = Keys.E; break;
+                    case Key.H: k = Keys.H; break;
+                    case Key.M: k = Keys.M; break;
+                    case Key.W: k = Keys.W; break;
+                    case Key.S: k = Keys.S; break;
+                    case Key.A: k = Keys.A; break;
+                    case Key.D: k = Keys.D; break;
+                    case Key.X:
+                    case Key.Delete: k = Keys.Delete; break;
+                    case Key.Space: k = Keys.Space; break;
+                    case Key.P: k = Keys.P; break;
+                    case Key.Escape: k = Keys.Escape; break;
+                    case Key.Up: k = Keys.Up; break;
+                    case Key.Down: k = Keys.Down; break;
+                    case Key.Left: k = Keys.Left; break;
+                    case Key.Right: k = Keys.Right; break;
+                    case Key.D1: k = Keys.D1; break;
+                    case Key.D2: k = Keys.D2; break;
+                    case Key.D3: k = Keys.D3; break;
+                    case Key.D4: k = Keys.D4; break;
+                    case Key.D5: k = Keys.D5; break;
+                    case Key.D6: k = Keys.D6; break;
+                    case Key.D7: k = Keys.D7; break;
+                    case Key.D8: k = Keys.D8; break;
+                    case Key.D9: k = Keys.D9; break;
+                }
             }
             if (k != Keys.None && HandleForgeShortcut(k))
             {
@@ -1599,9 +1633,12 @@ namespace ElectroForge.Desktop
             propBox.Controls.Add(Caption("质量覆盖 (kg)"));
             propMassBox.Dock = DockStyle.Fill;
             propBox.Controls.Add(propMassBox);
-            propBox.Controls.Add(Caption("电压 (V) / 电机负载转矩 (N·m)"));
+            propBox.Controls.Add(parameterCaption = Caption("电气参数 / 负载转矩"));
             propVoltBox.Dock = DockStyle.Fill;
             propBox.Controls.Add(propVoltBox);
+            propBox.Controls.Add(resistanceCaption = Caption("电源内阻 (Ω)"));
+            propBox.Controls.Add(sourceResistance);
+            resistanceCaption.Visible = sourceResistance.Visible = false;
             propBox.Controls.Add(Caption("工程材料"));
             foreach (var mat in MaterialCatalog.All)
                 propMaterialPicker.Items.Add(mat.Id + " · " + mat.Name);
@@ -1765,11 +1802,11 @@ namespace ElectroForge.Desktop
                     int offsetX = assembly.Instances.Count == 0 ? 0 : (assembly.Instances.Max(b => b.X + BlockAssembly.EffectiveSize(b)[0]) + 2);
                     string[] importedIds;
                     var merged = BlockTransform.ImportInto(assembly, compProj, offsetX, 0, 0, out importedIds);
-                    PushUndo(true);
+                    PushUndo();
                     assembly = merged;
                     selectedBlocks.Clear();
                     foreach (var id in importedIds) selectedBlocks.Add(id);
-                    CommitAndRefresh(false, true);
+                    if (!CommitAndRefresh(false)) return;
                     statusLabel.Text = "已导入组件 " + info.Name + "（" + importedIds.Length + " 块积木，偏移 X=" + offsetX + "），可按 G 移动或 Ctrl+Z 撤销";
                 }
                 catch (Exception ex) { System.Windows.Forms.MessageBox.Show(this, "导入失败（原工程未修改）：" + ex.Message, "导入组件失败"); }
@@ -2044,13 +2081,30 @@ namespace ElectroForge.Desktop
             var def = BlockCatalog.Get(b.Type);
             var props = MechanicalPhysicsCalculator.ComputeProperties(b, assembly.GridMeters);
             var inv = CultureInfo.InvariantCulture;
-            propSelectedLabel.Text = "已选：" + (string.IsNullOrWhiteSpace(b.Label) ? def.Name : b.Label) +
+            propSelectedLabel.Text = "正在编辑：" + (string.IsNullOrWhiteSpace(b.Label) ? def.Name : b.Label) +
                 " · 惯量 (" + props.Ixx.ToString("0.0E0", inv) + ", " + props.Iyy.ToString("0.0E0", inv) + ", " + props.Izz.ToString("0.0E0", inv) + ")";
+            propSelectedLabel.ForeColor = Theme.Accent;
             propMassBox.Text = props.MassKg.ToString("0.####", inv);
+            var key = BlockCircuitSync.ElectricalParameter(b.Type);
+            parameterCaption.Text = key == "resistanceOhm" ? "电阻 (Ω)" : key == "capacitanceF" ? "电容 (F)" :
+                key == "inductanceH" ? "电感 (H)" : key == "closed" ? "开关 (0 断开 / 1 闭合)" :
+                key == "damping" ? "电机阻尼 (N·m·s/rad)" :
+                key == "voltageV" ? "电源电压 (V)" : key == "valueSI" ? "电路参数 (" + Circuit.Unit(b.Type.Substring(10)) + ")" :
+                "控制参数 / 负载转矩 (N·m)";
+            propVoltBox.AccessibleName = propVoltBox.CueText = parameterCaption.Text;
+            resistanceCaption.Visible = sourceResistance.Visible = key == "voltageV";
             if (b.Type.StartsWith("battery_", StringComparison.OrdinalIgnoreCase) || string.Equals(b.Type, "bench_source", StringComparison.OrdinalIgnoreCase))
             {
                 var defV = b.Type.Equals("battery_3s", StringComparison.OrdinalIgnoreCase) ? 11.1 : (b.Type.Equals("battery_2s", StringComparison.OrdinalIgnoreCase) ? 7.4 : 5.0);
-                propVoltBox.Text = MechanicalPhysicsCalculator.GetParam(b, "voltageV", defV).ToString("0.##", inv);
+                propVoltBox.Text = MechanicalPhysicsCalculator.GetParam(b, "voltageV", defV).ToString("R", inv);
+                var defR = b.Type == "battery_3s" ? 0.3 : b.Type == "battery_2s" ? 0.25 : 0;
+                sourceResistance.Text = MechanicalPhysicsCalculator.GetParam(b, "internalResistanceOhm", defR).ToString("R", inv);
+            }
+            else if (key != null)
+            {
+                var fallback = key == "damping" ? MotorModel.DefaultDamping :
+                    key == "capacitanceF" ? 1e-6 : key == "inductanceH" ? 1e-3 : key == "resistanceOhm" ? 1000 : 1;
+                propVoltBox.Text = MechanicalPhysicsCalculator.GetParam(b, key, fallback).ToString("R", inv);
             }
             else if (string.Equals(b.Type, "ctrl_pwm", StringComparison.OrdinalIgnoreCase))
             {
@@ -2101,11 +2155,26 @@ namespace ElectroForge.Desktop
                 if (double.TryParse((propMassBox.Text ?? "").Trim(), NumberStyles.Float, inv, out massVal) && massVal > 0)
                     assembly.SetBlockParam(b.Id, "massKg", massVal);
                 double auxVal;
-                if (double.TryParse((propVoltBox.Text ?? "").Trim(), NumberStyles.Float, inv, out auxVal) && auxVal >= 0)
+                var key = BlockCircuitSync.ElectricalParameter(b.Type);
+                if (key != null)
                 {
-                    if (b.Type.StartsWith("battery_", StringComparison.OrdinalIgnoreCase) || string.Equals(b.Type, "bench_source", StringComparison.OrdinalIgnoreCase))
-                        assembly.SetBlockParam(b.Id, "voltageV", auxVal);
-                    else if (string.Equals(b.Type, "ctrl_pwm", StringComparison.OrdinalIgnoreCase))
+                    if (!double.TryParse(propVoltBox.Text, NumberStyles.Float, inv, out auxVal) || !Circuit.Finite(auxVal) ||
+                        (key == "closed" && auxVal != 0 && auxVal != 1) ||
+                        ((key == "resistanceOhm" || key == "capacitanceF" || key == "inductanceH") && auxVal <= 0))
+                        throw new InvalidDataException(parameterCaption.Text + " 数值无效。");
+                    if (key == "voltageV")
+                    {
+                        double ohms;
+                        var min = b.Type == "bench_source" ? 0 : 0.01;
+                        if (!double.TryParse(sourceResistance.Text, NumberStyles.Float, inv, out ohms) || !Circuit.Finite(ohms) || ohms < min)
+                            throw new InvalidDataException("电源内阻须为有限数，最小值为 " + min + " Ω。");
+                        assembly.SetBlockParam(b.Id, "internalResistanceOhm", ohms);
+                    }
+                    assembly.SetBlockParam(b.Id, key, auxVal);
+                }
+                else if (double.TryParse((propVoltBox.Text ?? "").Trim(), NumberStyles.Float, inv, out auxVal) && auxVal >= 0)
+                {
+                    if (string.Equals(b.Type, "ctrl_pwm", StringComparison.OrdinalIgnoreCase))
                         assembly.SetBlockParam(b.Id, "dutyCycle", Math.Max(0.0, Math.Min(1.0, auxVal)));
                     else if (string.Equals(b.Type, "ctrl_pid", StringComparison.OrdinalIgnoreCase))
                         assembly.SetBlockParam(b.Id, "kp", auxVal);
@@ -2141,7 +2210,7 @@ namespace ElectroForge.Desktop
             }
             catch (Exception ex)
             {
-                undoStack.Pop();
+                assembly = undoStack.Pop().Model;
                 UpdateUndoButtons();
                 statusLabel.Text = "参数应用失败：" + ex.Message;
             }
@@ -2150,12 +2219,15 @@ namespace ElectroForge.Desktop
         private void ShowTemplateMenu(Control anchor)
         {
             var menu = Theme.Menu();
-            menu.Items.Add("模块化电动小车（阶段一验收：独立电机+轴+轴承+轮+旋转副）", null, delegate { LoadTemplateAssembly(BlockAssembly.DemoModularCar(), "模块化电动小车（独立电机/轴/轴承/轮与显式旋转副）"); });
-            menu.Items.Add("双驱差速小车（65mm 集成轮 + 万向轮）", null, delegate { LoadTemplateAssembly(BlockAssembly.DemoCar(), "双驱差速小车（10 块积木，5 根导线）"); });
-            menu.Items.Add("PID 测距定距闭环小车（3D 测距 + PID + H 桥 + 挡墙）", null, delegate { LoadTemplateAssembly(BlockAssembly.DemoPidClosedLoopCar(), "PID 测距定距闭环小车（无需手操油门，自动控距）"); });
-            menu.Items.Add("四驱越野越障小车（4×90mm 轮 + TB6612 + IMU）", null, delegate { LoadTemplateAssembly(BlockAssembly.Demo4wdOffroad(), "四驱越野小车（含 TB6612 驱动板与 IMU，已自动接线）"); });
-            menu.Items.Add("电动丝杆升降台（60mm 推杆 + 平台）", null, delegate { LoadTemplateAssembly(BlockAssembly.DemoLiftPlatform(), "电动丝杆升降台（含 60mm 推杆，已自动接线）"); });
-            menu.Items.Add("桌面双舵机机械臂（2×MG996R + 控制板）", null, delegate { LoadTemplateAssembly(BlockAssembly.DemoServoArm(), "桌面双舵机机械臂（含控制板与双舵机，已自动接线）"); });
+            var headerItem = new ToolStripMenuItem("以下模板将替换当前装配与关联电路（支持 Ctrl+Z 撤销）") { Enabled = false };
+            menu.Items.Add(headerItem);
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("模块化电动小车（阶段一验收：独立电机+轴+轴承+轮+旋转副）", null, delegate { LoadTemplateAssembly(BlockAssembly.DemoModularCar(), "模块化电动小车（独立电机/轴/轴承/轮与显式旋转副）", null, true); });
+            menu.Items.Add("双驱差速小车（65mm 集成轮 + 万向轮）", null, delegate { LoadTemplateAssembly(BlockAssembly.DemoCar(), "双驱差速小车（10 块积木，5 根导线）", null, true); });
+            menu.Items.Add("PID 测距定距闭环小车（3D 测距 + PID + H 桥 + 挡墙）", null, delegate { LoadTemplateAssembly(BlockAssembly.DemoPidClosedLoopCar(), "PID 测距定距闭环小车（无需手操油门，自动控距）", null, true); });
+            menu.Items.Add("四驱越野越障小车（4×90mm 轮 + TB6612 + IMU）", null, delegate { LoadTemplateAssembly(BlockAssembly.Demo4wdOffroad(), "四驱越野小车（含 TB6612 驱动板与 IMU，已自动接线）", null, true); });
+            menu.Items.Add("电动丝杆升降台（60mm 推杆 + 平台）", null, delegate { LoadTemplateAssembly(BlockAssembly.DemoLiftPlatform(), "电动丝杆升降台（含 60mm 推杆，已自动接线）", null, true); });
+            menu.Items.Add("桌面双舵机机械臂（2×MG996R + 控制板）", null, delegate { LoadTemplateAssembly(BlockAssembly.DemoServoArm(), "桌面双舵机机械臂（含控制板与双舵机，已自动接线）", null, true); });
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("工程基准 1：差速驱动爬坡试验台（12° 坡 + 500g 载荷）", null, delegate { LoadBenchmarkProject(EngineeringBenchmarks.CreateBenchClimber()); });
             menu.Items.Add("工程基准 2：电动丝杆升降台（500g 举升 + 限位）", null, delegate { LoadBenchmarkProject(EngineeringBenchmarks.CreateBenchLift()); });
@@ -2165,8 +2237,19 @@ namespace ElectroForge.Desktop
             menu.Show(anchor, new System.Drawing.Point(0, anchor.Height));
         }
 
-        private void LoadTemplateAssembly(BlockAssembly next, string desc, PhotoIntakeDraft photo = null)
+        private void LoadTemplateAssembly(BlockAssembly next, string desc, PhotoIntakeDraft photo = null, bool confirmReplace = false)
         {
+            if (confirmReplace && assembly != null && assembly.Instances != null && assembly.Instances.Count > 0)
+            {
+                var answer = System.Windows.Forms.MessageBox.Show(this,
+                    "载入预制机构「" + desc + "」将替换当前的 3D 装配与关联的 2D 电路。\n\n" +
+                    "• 替换后支持按 Ctrl+Z 撤销恢复原装配与原电路\n" +
+                    "• 不会自动覆盖磁盘上已保存的工程文件\n\n是否继续替换？",
+                    "替换当前装配确认",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Question);
+                if (answer != DialogResult.Yes) return;
+            }
             if (runMode) ToggleRunMode();
             PushUndo();
             var prevEnv = assembly != null ? assembly.Environment : null;
@@ -2178,12 +2261,12 @@ namespace ElectroForge.Desktop
             deleteMode = false;
             ClearGhost();
             UpdateModeButtonText();
-            electricalSynced = false;
+            ClearElectricalResults();
+            ClearPropertySelectionUi();
             lastRecordedFrames = 0;
-            wireCurrents.Clear();
             SyncArenaPickerFromEnvironment();
             CommitAndRefresh(true);
-            statusLabel.Text = "已载入" + desc + " · 可按 W 调整接线、点「同步原理图」或按 F5 运行物理";
+            statusLabel.Text = "已载入" + desc + "（支持 Ctrl+Z 撤销）· 可按 W 调整接线、点「同步原理图」或按 F5 运行物理";
             NotifyStateChanged();
         }
 
@@ -2324,7 +2407,7 @@ namespace ElectroForge.Desktop
                     inspectorWires.Add(w);
                     double amps;
                     var currentNote = wireCurrents != null && wireCurrents.TryGetValue(w.Id, out amps)
-                        ? " (" + amps.ToString("0.00", CultureInfo.InvariantCulture) + "A)"
+                        ? " (≈" + amps.ToString("G5", CultureInfo.InvariantCulture) + " A)"
                         : "";
                     wireListBox.Items.Add(FormatPinLabel(fb, w.FromTerminal) + " ──▶ " + FormatPinLabel(tb, w.ToTerminal) + currentNote);
                 }
@@ -2659,17 +2742,20 @@ namespace ElectroForge.Desktop
 
         public void Render(Project project)
         {
+            var sameProject = linkedProject != null && project != null && linkedProject.Id == project.Id;
+            linkedProject = project;
             var nextName = project == null || string.IsNullOrWhiteSpace(project.Name) ? "electroforge_machine" : project.Name;
             var nextBenchKey = EngineeringBenchmarks.ResolveBenchmarkKey(project);
             var incoming = project != null && project.Blocks != null ? project.Blocks : null;
             var fp = ComputeBlocksFingerprint(nextName, nextBenchKey, incoming ?? BlockAssembly.Create());
-            if (hasRenderedOnce && !runMode && transformDraft == null && string.Equals(fp, lastRenderedFingerprint, StringComparison.Ordinal))
+            if (sameProject && hasRenderedOnce && !runMode && transformDraft == null && string.Equals(fp, lastRenderedFingerprint, StringComparison.Ordinal))
             {
                 return;
             }
             if (transformDraft != null) FinishTransform(false);
             selectedBlocks.Clear();
             if (runMode) ToggleRunMode();
+            if (!sameProject) ResetProjectContext();
             projectName = nextName;
             benchmarkKey = nextBenchKey;
             benchmarkRuleVersion = !string.IsNullOrEmpty(benchmarkKey) ? EngineeringBenchmarks.ResolveRuleVersion(project) : 0;
@@ -2678,17 +2764,57 @@ namespace ElectroForge.Desktop
                 !project.Blocks.Instances.Select(b => b.Id).Intersect(assembly.Instances.Select(b => b.Id)).Any()))
                 lastPhotoDraft = null;
             assembly = incoming != null ? incoming.Copy() : BlockAssembly.Create();
+            ClearElectricalResults();
+            ClearPropertySelectionUi();
             SyncArenaPickerFromEnvironment();
             undoStack.Clear();
             redoStack.Clear();
             UpdateUndoButtons();
             RefreshRunComparisonPanel();
             RebuildScene(true);
+            if (!sameProject)
+            {
+                statusLabel.Text = assembly.Instances.Count == 0
+                    ? "空白 3D 场地已就绪 · 选择左侧零件放置，或从「预制机构」载入示例"
+                    : "已载入工程「" + projectName + "」· 积木 " + assembly.Instances.Count + " 块";
+                NotifyStateChanged();
+            }
+        }
+
+        private void ResetProjectContext()
+        {
+            lastRecordedFrames = 0;
+            currentRunMetrics = null;
+            previousRunMetrics = null;
+            selectedInspectorBlockId = null;
+            wireMode = false;
+            wireStartBlockId = null;
+            pendingAiBaseFingerprint = null;
+            lastInspectionReport = null;
+            lastInspectionIssues.Clear();
+            if (inspectionListBox != null) inspectionListBox.Items.Clear();
+            if (inspectionSummaryLabel != null)
+                inspectionSummaryLabel.Text = "点击「装配体检」检查连接、供电与稳定性";
+            if (telemetryChart != null) telemetryChart.Bind(null, -1);
+            if (locatePowerIssueBtn != null) locatePowerIssueBtn.Visible = false;
+            ResetDriveInputs();
+        }
+
+        private void ClearPropertySelectionUi()
+        {
+            selectedInspectorBlockId = null;
+            propSelectedLabel.Text = "正在编辑：未选中零件（点击 3D 零件或装配树后编辑）";
+            propSelectedLabel.ForeColor = Theme.Muted;
+            propMassBox.Text = "";
+            propVoltBox.Text = "";
+            sourceResistance.Text = "";
+            resistanceCaption.Visible = sourceResistance.Visible = false;
+            UpdateSelectedBlockVisualStatus(null);
         }
 
         private void PushUndo(bool preserveCircuit = false)
         {
-            undoStack.Push(new EditSnapshot { Model = assembly.Copy(), Photo = lastPhotoDraft, PreserveCircuit = preserveCircuit });
+            undoStack.Push(new EditSnapshot { Model = assembly.Copy(), CircuitState = linkedProject, Photo = lastPhotoDraft, PreserveCircuit = preserveCircuit });
             redoStack.Clear();
             UpdateUndoButtons();
         }
@@ -2700,12 +2826,18 @@ namespace ElectroForge.Desktop
         {
             if (runMode || source.Count == 0) return;
             var edit = source.Pop();
-            destination.Push(new EditSnapshot { Model = assembly.Copy(), Photo = lastPhotoDraft, PreserveCircuit = edit.PreserveCircuit });
+            destination.Push(new EditSnapshot { Model = assembly.Copy(), CircuitState = linkedProject, Photo = lastPhotoDraft, PreserveCircuit = edit.PreserveCircuit });
             assembly = edit.Model;
             lastPhotoDraft = edit.Photo;
             SyncArenaPickerFromEnvironment();
             UpdateUndoButtons();
-            CommitAndRefresh(false, edit.PreserveCircuit);
+            if (!CommitAndRefresh(false, edit.PreserveCircuit, edit.CircuitState, true))
+            {
+                source.Push(edit);
+                lastPhotoDraft = destination.Pop().Photo;
+                UpdateUndoButtons();
+                return;
+            }
             statusLabel.Text = (source == undoStack ? "已撤销" : "已重做") + (edit.PreserveCircuit ? "沙盒设置" : "装配编辑");
         }
 
@@ -2803,30 +2935,69 @@ namespace ElectroForge.Desktop
 
         // ==================== Sync, Export & Live MuJoCo Run ====================
 
-        private async void SyncAndSolveElectrical()
+        private void SyncAndSolveElectrical()
         {
-            if (assembly.Instances.Count == 0) return;
+            if (assembly.Instances.Count == 0) { statusLabel.Text = "装配为空，请先放置电气元件。"; return; }
+            if (!syncBtn.Enabled) { statusLabel.Text = "正在校核当前电路，请稍候。"; return; }
+            ClearElectricalResults();
             syncBtn.Enabled = false;
-            statusLabel.Text = "正在同步到二维原理图并调用真实 ngspice 计算三维导线电流…";
+            NotifyStateChanged();
+            statusLabel.Text = "正在用当前原理图进行 ngspice 直流工作点校核…";
             try
             {
-                if (SyncSchematicRequested != null) SyncSchematicRequested(assembly.Copy());
                 var snapshot = assembly.Copy();
-                var report = await Task.Run(() => BlockCircuitSync.SolveElectrical(snapshot, new SpiceSolver(SpiceSolver.Find())));
+                var schematic = SyncSchematicRequested == null ? null : SyncSchematicRequested(snapshot);
+                AcceptCircuitState(schematic);
+                schematicSynced = schematic != null;
+                var version = circuitRevision;
+                Task.Run(() => BlockCircuitSync.SolveElectrical(snapshot, new SpiceSolver(SpiceSolver.Find()), schematic))
+                    .ContinueWith(task =>
+                    {
+                        if (IsDisposed || !IsHandleCreated) return;
+                        try { BeginInvoke(new Action(() => FinishElectricalSolve(task, version))); }
+                        catch (InvalidOperationException) { if (!IsDisposed && IsHandleCreated) throw; }
+                    });
+            }
+            catch (Exception ex)
+            {
+                syncBtn.Enabled = true;
+                statusLabel.Text = "同步求解失败：" + ex.Message;
+                NotifyStateChanged();
+            }
+        }
+
+        private void FinishElectricalSolve(Task<BlockElectricalReport> task, int version)
+        {
+            try
+            {
+                if (version != circuitRevision) return;
+                var report = task.GetAwaiter().GetResult();
                 if (report.Solved)
                 {
-                    electricalSynced = true;
                     wireCurrents = report.WireCurrentsAmps ?? new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
                     RebuildScene(false);
+                    electricalSynced = true;
+                    schematicSynced = true;
+                    lastElectricalError = null;
                     var maxI = wireCurrents.Count == 0 ? 0 : wireCurrents.Values.Max();
-                    statusLabel.Text = "同步与真实 ngspice 求解完成：" + report.PartCount + " 元件 / " + report.NetCount +
-                        " 网络 · 供电 " + report.SuppliedWatts.ToString("0.00", CultureInfo.InvariantCulture) +
-                        " W · 最大导线电流 " + maxI.ToString("0.000", CultureInfo.InvariantCulture) + " A";
+                    statusLabel.Text = "ngspice 直流校核完成：" + report.PartCount + " 元件 / " + report.NetCount +
+                        " 网络 · 供电 " + report.SuppliedWatts.ToString("G6", CultureInfo.InvariantCulture) +
+                        " W · 最大导线电流估计 " + maxI.ToString("G5", CultureInfo.InvariantCulture) + " A";
                 }
                 else
                 {
-                    electricalSynced = true;
-                    statusLabel.Text = "已同步原理图，但 ngspice 未求解：" + report.Error;
+                    electricalSynced = false;
+                    schematicSynced = true;
+                    string focusBlockId;
+                    var msg3d = BlockCircuitSync.FormatErrorFor3D(assembly, linkedProject, report.Error, out focusBlockId);
+                    lastElectricalError = msg3d;
+                    if (!string.IsNullOrEmpty(focusBlockId))
+                    {
+                        selectedBlocks.Clear();
+                        selectedBlocks.Add(focusBlockId);
+                        DrawSelection();
+                    }
+                    statusLabel.Text = "✓ 原理图已同步 · ⚠ 电气校核未通过：" + msg3d;
                 }
             }
             catch (Exception ex) { statusLabel.Text = "同步求解失败：" + ex.Message; }
@@ -3116,13 +3287,17 @@ namespace ElectroForge.Desktop
                     : (" · " + driveKeys[4] + " 归零");
                 if (locatePowerIssueBtn != null)
                     locatePowerIssueBtn.Visible = !string.IsNullOrEmpty(frame.PowerWarning);
+                var hasMotorActuator = assembly != null && assembly.Instances != null &&
+                    assembly.Instances.Any(b => b != null && BlockCatalog.Get(b.Type).Actuated);
+                var powerSummary = hasMotorActuator
+                    ? (" · Vbus=" + frame.BusVolts.ToString("0.00", inv) + "V · I=" + frame.TotalCurrentAmps.ToString("0.00", inv) + "A")
+                    : " · 执行器=0（机电耦合不适用）";
                 statusLabel.Text = "MuJoCo " + liveSession.VersionString +
                     " · t=" + frame.TimeSeconds.ToString("0.00", inv) +
                     "s · X=" + p0.X.ToString("0.00", inv) +
                     "m · v=" + frame.SpeedMps.ToString("0.00", inv) +
-                    "m/s · Vbus=" + frame.BusVolts.ToString("0.00", inv) +
-                    "V · I=" + frame.TotalCurrentAmps.ToString("0.00", inv) +
-                    "A · 俯仰 " + frame.PitchDeg.ToString("+0.0;-0.0;0.0", inv) +
+                    "m/s" + powerSummary +
+                    " · 俯仰 " + frame.PitchDeg.ToString("+0.0;-0.0;0.0", inv) +
                     "° · 接触 " + frame.ContactCount + warnSuffix;
             }
             catch (Exception ex)
@@ -3201,6 +3376,27 @@ namespace ElectroForge.Desktop
                 if (report.HasPowerConflict)
                 {
                     msg = "检测到供电冲突或未支持的拓扑，已拒绝求解：\n" + report.Error;
+                }
+                else if (string.Equals(report.Applicability, "no_motor_load", StringComparison.OrdinalIgnoreCase))
+                {
+                    msg = "机电联合校核：不适用（当前工程包含 0 个电机执行器支路，无可比对的驱动支路）\n\n" +
+                          "• 机械耦合：不适用\n" +
+                          "• 机电支路偏差：不适用（未参与计算）\n\n" +
+                          "说明：此项校核仅比对闭合的电机驱动支路。\n" +
+                          "若需查看纯电路的真实电压、电流与功率，请点击「同步 2D 并电气校核」或在 2D 原理图按 F5 求解。";
+                }
+                else if (string.Equals(report.Applicability, "open_or_unpowered", StringComparison.OrdinalIgnoreCase))
+                {
+                    var branchText = "";
+                    if (report.BranchComparisons != null && report.BranchComparisons.Count > 0)
+                    {
+                        var lines = report.BranchComparisons.Select(c =>
+                            "• " + c.BlockLabel + " [" + c.Status + "]: 耦合 0.000 A vs ngspice 0.000 A");
+                        branchText = "\n\n电机支路状态：\n" + string.Join("\n", lines);
+                    }
+                    msg = "机电联合校核：当前无闭合通电的电机驱动支路（可能断线或电源开关未合闸）\n" +
+                          "实时耦合电流：0.000 A · ngspice 稳态电流：0.000 A\n" +
+                          "带载支路偏差：不适用（请先闭合供电回路后再比对带载电流）" + branchText;
                 }
                 else if (report.NgspiceSolved)
                 {
@@ -3566,12 +3762,57 @@ namespace ElectroForge.Desktop
 
         // ==================== Scene Rendering ====================
 
-        private void CommitAndRefresh(bool focusCamera, bool preserveCircuit = false)
+        private void ClearElectricalResults()
+        {
+            circuitRevision++;
+            electricalSynced = false;
+            schematicSynced = false;
+            lastElectricalError = null;
+            wireCurrents.Clear();
+        }
+
+        private void AcceptCircuitState(Project next)
+        {
+            if (next == null || next.Blocks == null) return;
+            linkedProject = next;
+            benchmarkKey = EngineeringBenchmarks.ResolveBenchmarkKey(next);
+            benchmarkRuleVersion = string.IsNullOrEmpty(benchmarkKey) ? 0 : EngineeringBenchmarks.ResolveRuleVersion(next);
+            assembly.CircuitLinks = next.Blocks.CircuitLinks;
+            var byId = next.Blocks.Instances.ToDictionary(b => b.Id);
+            foreach (var block in assembly.Instances)
+            {
+                BlockInstance committed;
+                if (byId.TryGetValue(block.Id, out committed)) block.Designator = committed.Designator;
+            }
+        }
+
+        private bool CommitAndRefresh(bool focusCamera, bool preserveCircuit = false, Project restore = null,
+            bool fromHistory = false)
         {
             lastRecordedFrames = 0;
             highlightedIssueTerminals.Clear();
-            if (BlocksChanged != null) BlocksChanged(assembly.Copy(), preserveCircuit);
+            if (BlocksChanged != null)
+            {
+                Project next;
+                try { next = BlocksChanged(assembly.Copy(), preserveCircuit, restore); }
+                catch (InvalidDataException error)
+                {
+                    if (linkedProject == null || linkedProject.Blocks == null) throw;
+                    assembly = linkedProject.Blocks.Copy();
+                    AcceptCircuitState(linkedProject);
+                    if (!fromHistory && undoStack.Count > 0) undoStack.Pop();
+                    ClearElectricalResults();
+                    SyncArenaPickerFromEnvironment();
+                    UpdateUndoButtons();
+                    RebuildScene(false);
+                    BeginInvoke(new Action(() => statusLabel.Text = "同步失败，已恢复原装配 · " + error.Message));
+                    return false;
+                }
+                AcceptCircuitState(next);
+            }
+            if (!preserveCircuit) ClearElectricalResults();
             RebuildScene(focusCamera);
+            return true;
         }
 
         private void RebuildScene(bool focusCamera)
@@ -4136,13 +4377,14 @@ namespace ElectroForge.Desktop
 
                 var marginText = assembly.Instances.Count == 0
                     ? "—"
-                    : (stab.StabilityMarginMeters >= 0 ? "+" : "") + (stab.StabilityMarginMeters * 1000.0).ToString("0.1", inv) + " mm";
+                    : StabilitySummary.FormatMarginMm(stab.StabilityMarginMeters, includePositiveSign: true);
 
                 summaryLabel.Text =
                     "积木：" + s.BlockCount + " 块 · 导线：" + s.WireCount + " 根\n" +
                     "总质量：" + s.TotalMassKg.ToString("0.000", inv) + " kg\n" +
                     "质心 (m)：(" + s.ComX.ToString("0.000", inv) + ", " + s.ComY.ToString("0.000", inv) + ", " + s.ComZ.ToString("0.000", inv) + ")\n" +
-                    "刚体组：" + s.RigidBodyCount + " · 关节：" + s.JointCount + " · 执行器：" + s.ActuatorCount + "\n" +
+                    "刚体组：" + s.RigidBodyCount + " · 关节：" + s.JointCount + " · 执行器：" + s.ActuatorCount +
+                    (s.ActuatorCount > 0 ? "（通电 " + s.PoweredActuatorCount + "）" : "") + "\n" +
                     "抗倾稳定裕度：" + marginText;
 
                 arenaInfoLabel.Text =

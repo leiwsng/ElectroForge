@@ -163,7 +163,7 @@ flowchart LR
 ./build.ps1 -NgspiceRoot ./third_party/ngspice/Spice64
 
 # 3. 打包开箱即用的便携发布 ZIP 与 SHA256SUMS.txt
-./scripts/package-release.ps1 -Version 0.3.1 -NgspiceRoot ./third_party/ngspice/Spice64
+./scripts/package-release.ps1 -Version 0.3.2 -NgspiceRoot ./third_party/ngspice/Spice64
 
 # 4. 可选：运行 MCP、回环模型与 LLM 幻觉回滚 E2E 回归
 npm.cmd --prefix mcp ci

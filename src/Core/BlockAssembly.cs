@@ -28,6 +28,9 @@ namespace ElectroForge.Core
         [DataMember(Name = "lastSimulation", EmitDefaultValue = false, Order = 8)] public BlockSimulationReport LastSimulation { get; set; }
         [DataMember(Name = "driveKeys", EmitDefaultValue = false, Order = 9)] public string[] DriveKeys { get; set; }
         [DataMember(Name = "momentaryDrive", EmitDefaultValue = false, Order = 10)] public bool MomentaryDrive { get; set; }
+        // One block may own several electrical parts (e.g. a battery and its series resistance).
+        [DataMember(Name = "circuitLinks", EmitDefaultValue = false, Order = 11)]
+        public Dictionary<string, string[]> CircuitLinks { get; set; }
 
         public static BlockAssembly Create()
         {
@@ -345,6 +348,17 @@ namespace ElectroForge.Core
 
             var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var seenCells = new HashSet<string>();
+            if (CircuitLinks != null)
+            {
+                var parts = new HashSet<Guid>();
+                foreach (var link in CircuitLinks)
+                {
+                    Guid id;
+                    if (!Guid.TryParse(link.Key, out id) || link.Value == null || link.Value.Length == 0 ||
+                        link.Value.Length > 4 || link.Value.Any(value => !Guid.TryParse(value, out id) || !parts.Add(id)))
+                        throw new InvalidDataException("2D / 3D 元件关联无效或重复。");
+                }
+            }
             foreach (var i in Instances)
             {
                 Guid g;
@@ -463,7 +477,7 @@ namespace ElectroForge.Core
                 structural.Any(s => string.Equals(s.Id, c.ChildBlockId, StringComparison.OrdinalIgnoreCase)));
             summary.RigidBodyCount = clusters.Count + articulated.Count;
             summary.JointCount = articulated.Count + activeStructJoints;
-            summary.ActuatorCount = articulated.Count(a => BlockCatalog.Get(a.Type).Actuated);
+            summary.ActuatorCount = Instances.Count(b => BlockCatalog.Get(b.Type).Actuated);
 
             double mx = 0, my = 0, mz = 0, totalM = 0;
             foreach (var b in Instances)
@@ -489,6 +503,8 @@ namespace ElectroForge.Core
             summary.PowerDomains = topo.Domains;
             summary.PowerBranches = topo.Branches;
             summary.PowerIssues = topo.Issues;
+            summary.PoweredActuatorCount = topo.Branches == null ? 0
+                : topo.Branches.Count(b => b != null && BlockPowerTopology.IsMotorLoad(b.BlockType) && b.Status == PowerConnectionStatus.Closed);
             foreach (var issue in topo.Issues)
             {
                 if (!string.IsNullOrWhiteSpace(issue.Message) && !summary.Warnings.Contains(issue.Message))
@@ -1088,6 +1104,13 @@ namespace ElectroForge.Core
             string jointName = null;
 
             sb.AppendLine(indent + "<body name=\"" + name + "\" pos=\"" + f(cx - parentOx) + " " + f(cy - parentOy) + " " + f(cz - parentOz) + "\">");
+            if (d.Kind == "rotor")
+            {
+                var j = f(MotorModel.RotorInertia);
+                sb.AppendLine(indent + "  <inertial pos=\"0 0 0\" mass=\"" +
+                    f(MechanicalPhysicsCalculator.GetParam(a, "massKg", d.MassKg)) +
+                    "\" diaginertia=\"" + j + " " + j + " " + j + "\"/>");
+            }
             if (!isLocked)
             {
                 var dofIdx = nextDof;
@@ -1162,9 +1185,10 @@ namespace ElectroForge.Core
                 {
                     jointName = name + "_axle";
                     var damp = explicitCst != null ? Math.Max(0.0, explicitCst.Damping) : 0.015;
+                    if (d.Kind == "rotor") damp = MechanicalPhysicsCalculator.GetParam(a, "damping", MotorModel.DefaultDamping);
                     var lim = explicitCst != null && explicitCst.HasLimits ? (" range=\"" + f(explicitCst.LowerLimit) + " " + f(explicitCst.UpperLimit) + "\"") : "";
                     sb.AppendLine(indent + "  <joint name=\"" + jointName + "\" type=\"hinge\" axis=\"" + axStr +
-                        "\" damping=\"" + f(damp) + "\"" + stiffAttr + flAttr + lim + "/>");
+                        "\" damping=\"" + f(damp) + "\"" + (d.Kind == "rotor" ? " armature=\"0\"" : "") + stiffAttr + flAttr + lim + "/>");
                     var coupledMotor = !d.Actuated && d.Kind == "wheel" ? FindCoupledDriveMotor(a, cluster) : null;
                     if (d.Actuated || coupledMotor != null)
                     {
@@ -1226,7 +1250,7 @@ namespace ElectroForge.Core
                 sb.AppendLine(indent + "<geom name=\"" + name + "_col\" type=\"sphere\" size=\"" +
                     f(r) + "\" mass=\"" + f(props.MassKg) + "\" condim=\"4\" friction=\"0.4 0.005 0.001\" rgba=\"" + d.Rgba + "\"/>");
             }
-            else if (d.Kind == "wheel" || d.Kind == "gear")
+            else if (d.Kind == "wheel" || d.Kind == "gear" || d.Kind == "rotor")
             {
                 // MuJoCo cylinder axis is local +Z; rotate local +Z to align with rotated wheel/gear axle (local +Y).
                 var axis = BlockOrientation.RotateVector(a.Orient, d.AxisX, d.AxisY, d.AxisZ);
@@ -1884,6 +1908,7 @@ namespace ElectroForge.Core
         [DataMember(Name = "rigidBodyCount")] public int RigidBodyCount { get; set; }
         [DataMember(Name = "jointCount")] public int JointCount { get; set; }
         [DataMember(Name = "actuatorCount")] public int ActuatorCount { get; set; }
+        [DataMember(Name = "poweredActuatorCount", EmitDefaultValue = false)] public int PoweredActuatorCount { get; set; }
         [DataMember(Name = "wireCount")] public int WireCount { get; set; }
         [DataMember(Name = "totalMassKg")] public double TotalMassKg { get; set; }
         [DataMember(Name = "comX")] public double ComX { get; set; }
@@ -1915,6 +1940,20 @@ namespace ElectroForge.Core
         [DataMember(Name = "isComInsideSupport", Order = 5)] public bool IsComInsideSupport { get; set; }
         [DataMember(Name = "stabilityMarginMeters", Order = 6)] public double StabilityMarginMeters { get; set; }
         [DataMember(Name = "tipOverRiskWarning", Order = 7)] public string TipOverRiskWarning { get; set; }
+
+        public static string FormatMarginMm(double marginMeters, bool includePositiveSign = false)
+        {
+            return FormatMillimeters(marginMeters * 1000.0, includePositiveSign);
+        }
+
+        public static string FormatMillimeters(double marginMm, bool includePositiveSign = false)
+        {
+            if (double.IsNaN(marginMm) || double.IsInfinity(marginMm)) return "—";
+            var rounded = Math.Round(marginMm, 1, MidpointRounding.AwayFromZero);
+            if (rounded == 0.0) rounded = 0.0;
+            var format = includePositiveSign ? "+0.0;-0.0;0.0" : "0.0";
+            return rounded.ToString(format, CultureInfo.InvariantCulture) + " mm";
+        }
     }
 
     /// <summary>The 24 proper cube rotations (det = +1) for discrete grid block orientation.</summary>
@@ -2415,13 +2454,14 @@ namespace ElectroForge.Core
         public string[] Terminals;
         public MechanicalPort[] Ports;
 
-        public bool IsArticulated { get { return Kind == "wheel" || Kind == "caster" || Kind == "hinge" || Kind == "stepper" || Kind == "linear" || Kind == "gear" || Kind == "spring" || Kind == "rail"; } }
+        public bool IsArticulated { get { return Kind == "wheel" || Kind == "rotor" || Kind == "caster" || Kind == "hinge" || Kind == "stepper" || Kind == "linear" || Kind == "gear" || Kind == "spring" || Kind == "rail"; } }
     }
 
     public static class BlockCatalog
     {
         private static readonly Dictionary<string, BlockDefinition> defs = new[]
         {
+            new BlockDefinition { Type = "bench_motor", Name = "直流电机实验转子", Category = "驱动与关节", Kind = "rotor", DefaultMaterialId = MaterialCatalog.Steel45, SizeX = 1, SizeY = 1, SizeZ = 1, MassKg = 0.032, RadiusMeters = 0.008, WidthMeters = 0.016, GearRatio = 1, AxisY = 1, Actuated = true, Terminals = new[] { "M+", "M-" }, Rgba = "0.78 0.44 0.12 1" },
             // 结构件
             new BlockDefinition { Type = "cube_alu", Name = "铝方块 20mm", Category = "结构件", Kind = "structure", DefaultMaterialId = MaterialCatalog.Aluminum6061, SizeX = 1, SizeY = 1, SizeZ = 1, MassKg = 0.022, Rgba = "0.70 0.73 0.78 1" },
             new BlockDefinition { Type = "beam_2020", Name = "2020 铝型材 100mm", Category = "结构件", Kind = "structure", DefaultMaterialId = MaterialCatalog.Aluminum6061, SizeX = 5, SizeY = 1, SizeZ = 1, MassKg = 0.050, Rgba = "0.58 0.62 0.68 1" },
@@ -2486,6 +2526,14 @@ namespace ElectroForge.Core
             new BlockDefinition { Type = "ctrl_script", Name = "脚本/状态机控制块", Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic, SizeX = 2, SizeY = 1, SizeZ = 1, MassKg = 0.007, Terminals = new[] { "IN1", "IN2", "IN3", "OUT", "OUT2" }, Rgba = "0.36 0.44 0.78 1" }
         }.ToDictionary(d => d.Type, StringComparer.OrdinalIgnoreCase);
 
+        // Schematic-only symbols keep their real pins without impersonating a motor, source or resistor.
+        private static readonly Dictionary<string, BlockDefinition> symbols = Circuit.Kinds.ToDictionary(
+            kind => "schematic_" + kind, kind => new BlockDefinition {
+                Type = "schematic_" + kind, Name = Circuit.Label(kind) + "（电路模型）",
+                Category = "电气与控制", Kind = "electrical", DefaultMaterialId = MaterialCatalog.AbsPlastic,
+                SizeX = 2, SizeY = 2, SizeZ = 1, MassKg = 0.01, Terminals = Circuit.PinNames(kind),
+                Rgba = "0.23 0.49 0.62 1" }, StringComparer.OrdinalIgnoreCase);
+
         public static void RegisterCustom(BlockDefinition definition)
         {
             if (definition == null || string.IsNullOrWhiteSpace(definition.Type))
@@ -2498,7 +2546,7 @@ namespace ElectroForge.Core
         public static bool TryGet(string type, out BlockDefinition def)
         {
             def = null;
-            return type != null && defs.TryGetValue(type, out def);
+            return type != null && (defs.TryGetValue(type, out def) || symbols.TryGetValue(type, out def));
         }
 
         public static BlockDefinition Get(string type)

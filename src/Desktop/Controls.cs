@@ -850,6 +850,7 @@ namespace ElectroForge.Desktop
         private readonly Rectangle[] stageRects = new Rectangle[2];
         private Rectangle hubBtnRect;
         private Rectangle projectPillRect;
+        internal Point ProjectMenuLocation { get { return new Point(projectPillRect.Left, projectPillRect.Bottom); } }
         private Rectangle themeBtnRect;
         private Rectangle commandBtnRect;
         private Rectangle runBtnRect;

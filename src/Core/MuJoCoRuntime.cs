@@ -623,6 +623,9 @@ namespace ElectroForge.Core
         [DataMember(Name = "branchComparisons", EmitDefaultValue = false)] public List<NgspiceBranchComparison> BranchComparisons { get; set; }
         [DataMember(Name = "maxBranchAbsDiffAmps", EmitDefaultValue = false)] public double MaxBranchAbsDiffAmps { get; set; }
         [DataMember(Name = "maxBranchRelativeDiff", EmitDefaultValue = false)] public double MaxBranchRelativeDiff { get; set; }
+        [DataMember(Name = "hasMotorLoad", EmitDefaultValue = false)] public bool HasMotorLoad { get; set; }
+        [DataMember(Name = "closedMotorBranchCount", EmitDefaultValue = false)] public int ClosedMotorBranchCount { get; set; }
+        [DataMember(Name = "applicability", EmitDefaultValue = false)] public string Applicability { get; set; }
     }
 
     /// <summary>
@@ -968,6 +971,7 @@ namespace ElectroForge.Core
                     var errIssue = report.PowerIssues.FirstOrDefault(i => string.Equals(i.Severity, "error", StringComparison.OrdinalIgnoreCase))
                         ?? report.PowerIssues.FirstOrDefault();
                     report.NgspiceSolved = false;
+                    report.Applicability = "power_conflict";
                     report.Error = errIssue != null ? errIssue.Message : "检测到供电拓扑冲突或未支持的多电源拓扑，已停止求解。";
                     return report;
                 }
@@ -1014,12 +1018,14 @@ namespace ElectroForge.Core
                 // Collect active closed domains that power at least one closed motor/linear branch
                 var closedDomains = new HashSet<int>();
                 var closedMotorBranches = new List<MotorBranchTopology>();
+                var totalMotorLoads = 0;
                 if (evalTopo != null && evalTopo.Branches != null)
                 {
                     foreach (var b in evalTopo.Branches)
                     {
                         if (b == null) continue;
                         if (!BlockPowerTopology.IsMotorLoad(b.BlockType)) continue;
+                        totalMotorLoads++;
                         if (b.Status == PowerConnectionStatus.Closed && b.DomainId >= 0)
                         {
                             closedDomains.Add(b.DomainId);
@@ -1027,16 +1033,29 @@ namespace ElectroForge.Core
                         }
                     }
                 }
+                report.HasMotorLoad = totalMotorLoads > 0;
+                report.ClosedMotorBranchCount = closedMotorBranches.Count;
 
                 var ngBranchCurrentByBlock = new Dictionary<string, double>(StringComparer.OrdinalIgnoreCase);
-                if (closedDomains.Count == 0)
+                if (totalMotorLoads == 0)
                 {
+                    report.Applicability = "no_motor_load";
+                    report.NgspiceSolved = false;
+                    report.NgspiceSuppliedWatts = 0.0;
+                    report.NgspiceBatteryCurrentAmps = 0.0;
+                    report.Error = "当前 3D 装配不包含电机执行器支路，机电耦合校核不适用；纯电路直流结果请使用「同步 2D 并电气校核」或切换到 2D 原理图按 F5 求解。";
+                    return report;
+                }
+                else if (closedDomains.Count == 0)
+                {
+                    report.Applicability = "open_or_unpowered";
                     report.NgspiceSolved = true;
                     report.NgspiceSuppliedWatts = 0.0;
                     report.NgspiceBatteryCurrentAmps = 0.0;
                 }
                 else
                 {
+                    report.Applicability = "applicable";
                     var stallProj = Project.Create("Forge3D Fixed-Parameter DC Stall Verification");
                     var domPosNet = new Dictionary<int, string>();
                     var domGndNet = new Dictionary<int, string>();
@@ -1054,8 +1073,9 @@ namespace ElectroForge.Core
                         if (domIndex > 0)
                             stallProj.Add(Circuit.Resistor, gndNet, "0", 1e9);
 
-                        stallProj.Add(Circuit.Battery, emfNet, gndNet, dom.OpenCircuitVoltageV);
-                        stallProj.Add(Circuit.Resistor, emfNet, posNet, dom.InternalResistanceOhm);
+                        stallProj.Add(Circuit.Battery, dom.InternalResistanceOhm > 0 ? emfNet : posNet, gndNet, dom.OpenCircuitVoltageV);
+                        if (dom.InternalResistanceOhm > 0)
+                            stallProj.Add(Circuit.Resistor, emfNet, posNet, dom.InternalResistanceOhm);
                         if (dom.ShuntConductanceSiemens > 1e-12)
                             stallProj.Add(Circuit.Resistor, posNet, gndNet, 1.0 / dom.ShuntConductanceSiemens);
 

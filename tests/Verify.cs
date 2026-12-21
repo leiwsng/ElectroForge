@@ -110,6 +110,7 @@ internal static class Verify
         VerifyLinearDrives(solver);
         VerifyComponentLibrary(solver);
         VerifyLogicAndPower(solver);
+        VerifyCircuitBridge(solver);
         VerifyCanvasModel(solver);
         VerifyStatisticalAndDigital(solver);
 
@@ -165,7 +166,126 @@ internal static class Verify
         VerifyPhaseDEngineeringAssistant(solver);
         VerifyPhaseEPhotoTwinAndDiagnosis();
         VerifyLibNgspiceAndControlLayer(solver);
+        VerifyUx01StabilityMarginFormatting();
+        VerifyUsabilityImprovements(solver);
         return 0;
+    }
+
+    private static void VerifyUsabilityImprovements(ISolver solver)
+    {
+        // UX-02: Pure resistor bench (no motor load) must report Applicability = no_motor_load, not 0.00% match
+        var bench = BlockAssembly.Create();
+        var vSrc = bench.PlaceOnGrid("bench_source", 0, 0, 0);
+        var rLoad = bench.PlaceOnGrid("bench_resistor", 3, 0, 0);
+        bench.SetBlockParam(vSrc.Id, "voltageV", 5.0);
+        bench.SetBlockParam(vSrc.Id, "internalResistanceOhm", 0.0);
+        bench.SetBlockParam(rLoad.Id, "resistanceOhm", 2200.0);
+        bench.Wire(vSrc.Id, "+", rLoad.Id, "1");
+        bench.Wire(vSrc.Id, "-", rLoad.Id, "2");
+        var pureReport = MuJoCoSession.VerifyWithNgspice(bench, solver);
+        if (pureReport.NgspiceSolved || pureReport.HasMotorLoad ||
+            !string.Equals(pureReport.Applicability, "no_motor_load", StringComparison.Ordinal))
+            throw new Exception("UX-02 pure resistor circuit must report no_motor_load instead of NgspiceSolved=true.");
+
+        // UX-03: Modular car summary ActuatorCount must match InspectPreSimulation (2)
+        var modCar = BlockAssembly.DemoModularCar();
+        var modSum = modCar.Summarize();
+        var modInsp = modCar.InspectPreSimulation(true);
+        if (modSum.ActuatorCount != 2 || modSum.ActuatorCount != modInsp.ActuatorCount)
+            throw new Exception("UX-03 DemoModularCar ActuatorCount mismatch: summary=" + modSum.ActuatorCount + ", inspect=" + modInsp.ActuatorCount);
+
+        // UX-06: Single wire must NOT mark wire3d Done; split schematicSynced vs electricalSynced
+        var partialBench = BlockAssembly.Create();
+        var pv = partialBench.PlaceOnGrid("bench_source", 0, 0, 0);
+        var pr = partialBench.PlaceOnGrid("bench_resistor", 3, 0, 0);
+        partialBench.Wire(pv.Id, "+", pr.Id, "1");
+        var wfPartial = WorkflowGuide.Evaluate3D(partialBench, false, true, false, 0, true, false, true, "R1 的 2 号端子未连接");
+        var wireStep = wfPartial.Steps.First(s => s.Id == "wire3d");
+        var syncStep = wfPartial.Steps.First(s => s.Id == "sync2d");
+        if (wireStep.Status == WorkflowStepStatus.Done || !wireStep.Detail.Contains("未闭合"))
+            throw new Exception("UX-06 single-wire bench must not be marked Done: " + wireStep.Status + " / " + wireStep.Detail);
+        if (!syncStep.Detail.Contains("已同步") || !syncStep.Detail.Contains("未通过"))
+            throw new Exception("UX-06 synced-but-failed state must distinguish sync from solve: " + syncStep.Detail);
+
+        // UX-07 & UX-08: 3D error translation & visible ground symbol on 3D->2D sync
+        var syncedProj = Project.Create("UX08 Bench");
+        int nets;
+        BlockCircuitSync.SyncToProject(bench, syncedProj, out nets);
+        if (syncedProj.Grounds == null || syncedProj.Grounds.Count == 0)
+            throw new Exception("UX-08 3D->2D sync must emit a visible GroundSymbol on reference net 0.");
+        string focusBlock;
+        var err3d = BlockCircuitSync.FormatErrorFor3D(bench, syncedProj, "R1 的 − 端子未连接（请拖动导线吸附至该引脚圆点）。", out focusBlock);
+        if (!err3d.Contains("2 号端子") || !err3d.Contains("按 W") || focusBlock != rLoad.Id)
+            throw new Exception("UX-07 3D error translation failed: " + err3d + " focus=" + focusBlock);
+
+        // UX-09: Engineering unit parser
+        double parsed;
+        if (!Circuit.TryParseEngineeringValue("2.2k", out parsed) || Math.Abs(parsed - 2200.0) > 1e-9)
+            throw new Exception("UX-09 failed to parse '2.2k'");
+        if (!Circuit.TryParseEngineeringValue("10u", out parsed) || Math.Abs(parsed - 1e-5) > 1e-12)
+            throw new Exception("UX-09 failed to parse '10u'");
+        if (!Circuit.TryParseEngineeringValue("1M", out parsed) || Math.Abs(parsed - 1e6) > 1e-6)
+            throw new Exception("UX-09 failed to parse '1M'");
+        if (!Circuit.TryParseEngineeringValue("100m", out parsed) || Math.Abs(parsed - 0.1) > 1e-12)
+            throw new Exception("UX-09 failed to parse '100m'");
+        if (Circuit.TryParseEngineeringValue("abc", out parsed) || Circuit.TryParseEngineeringValue("", out parsed))
+            throw new Exception("UX-09 must reject invalid values");
+
+        // UX-11: Readable net aliases for internal n_... nets
+        var autoProj = Project.Create("UX11 AutoNet");
+        autoProj.Add(Circuit.Voltage, "n_888dcdfd5aaf1234", "0", 5.0);
+        autoProj.Add(Circuit.Resistor, "n_888dcdfd5aaf1234", "0", 1000.0);
+        var aliases = Circuit.BuildReadableNetAliases(autoProj);
+        if (!aliases.ContainsKey("n_888dcdfd5aaf1234") || aliases["n_888dcdfd5aaf1234"].Item1 != "N1")
+            throw new Exception("UX-11 readable net alias missing for auto-generated net.");
+
+        Console.WriteLine("UX-02/03/06/07/08/09/11 Core Usability Regressions: OK");
+    }
+
+    private static void VerifyUx01StabilityMarginFormatting()
+    {
+        var car = BlockAssembly.DemoModularCar();
+        var carStab = car.ComputeStability();
+        var carInsp = car.InspectPreSimulation(true);
+        var carText = StabilitySummary.FormatMarginMm(carStab.StabilityMarginMeters, includePositiveSign: true);
+        if (carText != "+29.5 mm")
+            throw new Exception("UX-01 DemoModularCar margin mismatch: expected '+29.5 mm', got '" + carText + "'");
+        var carInspText = StabilitySummary.FormatMarginMm(carInsp.StabilityMarginMeters, includePositiveSign: true);
+        if (carInspText != carText)
+            throw new Exception("UX-01 DemoCar summary vs inspection margin mismatch: " + carText + " vs " + carInspText);
+
+        var plate = BlockAssembly.Create();
+        plate.Place("plate_100", 0, 0, 0);
+        var plateStab = plate.ComputeStability();
+        var plateText = StabilitySummary.FormatMarginMm(plateStab.StabilityMarginMeters, includePositiveSign: true);
+        if (plateText != "+50.0 mm")
+            throw new Exception("UX-01 single plate_100 margin mismatch: expected '+50.0 mm', got '" + plateText + "'");
+
+        if (StabilitySummary.FormatMarginMm(0.0, true) != "0.0 mm")
+            throw new Exception("UX-01 zero margin must format as '0.0 mm'");
+        if (StabilitySummary.FormatMarginMm(-0.00001, true) != "0.0 mm")
+            throw new Exception("UX-01 tiny negative margin rounding to zero must format as '0.0 mm'");
+        if (StabilitySummary.FormatMarginMm(-0.01234, true) != "-12.3 mm")
+            throw new Exception("UX-01 negative margin mismatch: " + StabilitySummary.FormatMarginMm(-0.01234, true));
+        if (StabilitySummary.FormatMillimeters(29.47, true) != "+29.5 mm")
+            throw new Exception("UX-01 DraftReview mm formatting mismatch");
+
+        var prevCulture = System.Threading.Thread.CurrentThread.CurrentCulture;
+        try
+        {
+            System.Threading.Thread.CurrentThread.CurrentCulture = CultureInfo.GetCultureInfo("de-DE");
+            if (StabilitySummary.FormatMarginMm(carStab.StabilityMarginMeters, true) != "+29.5 mm" ||
+                StabilitySummary.FormatMarginMm(plateStab.StabilityMarginMeters, true) != "+50.0 mm" ||
+                StabilitySummary.FormatMarginMm(-0.01234, true) != "-12.3 mm" ||
+                StabilitySummary.FormatMarginMm(0.0, true) != "0.0 mm")
+                throw new Exception("UX-01 stability margin formatting must remain invariant under de-DE culture.");
+        }
+        finally
+        {
+            System.Threading.Thread.CurrentThread.CurrentCulture = prevCulture;
+        }
+
+        Console.WriteLine("UX-01 Stability Margin Formatting (car=+29.5 mm, plate_100=+50.0 mm, zero/neg/de-DE): OK");
     }
 
     private static void VerifyPhaseEPhotoTwinAndDiagnosis()
@@ -738,6 +858,128 @@ internal static class Verify
         if (sourceEdge < 0 || outputEdge <= sourceEdge || capture.Time[outputEdge] < 0.00068 || capture.Time[outputEdge] > 0.00071)
             throw new Exception("Logic capture lost the RC threshold crossing.");
         Console.WriteLine("Monte Carlo and logic threshold capture: OK");
+    }
+
+    private static void VerifyCircuitBridge(ISolver solver)
+    {
+        var p = Samples.CreateWired(Samples.Divider);
+        var a = p.Blocks = BlockCircuitSync.SyncFromProject(p);
+        var r = p.Parts.Single(x => x.Designator == "R1");
+        var rb = a.Instances.Single(x => x.Designator == "R1");
+        var identity = r.Id;
+        var wires = Json.ToString(p.Wires);
+        var original = Json.ToString(p);
+        var foreign = EngineeringBenchmarks.CreateBenchClimber().Blocks;
+        ExpectInvalid(() => {
+            int ignored;
+            BlockCircuitSync.SyncToProject(foreign, p, out ignored);
+        }, "Foreign assembly links");
+        if (Json.ToString(p) != original) throw new Exception("Foreign sync changed the original circuit before rejecting it");
+        int n;
+        a.SetBlockParam(rb.Id, "resistanceOhm", 2000);
+        BlockCircuitSync.SyncToProject(a, p, out n);
+        if (p.Parts.Count != 3 || !p.Parts.Any(x => x.Id == identity && x.Value == 2000 && x.X == 260) ||
+            Json.ToString(p.Wires) != wires || p.Junctions.Count != 1)
+            throw new Exception("3D edit must preserve the original divider, part IDs, layout, junctions and routes");
+        Near(PowerReport.Calculate(p, solver).SuppliedWatts, 25.0 / 3000, 1e-8, "Bridge 3D to 2D divider W");
+        var supply = a.Instances.Single(x => x.Designator == "V1");
+        double volts, ohms;
+        BlockPowerTopology.ResolveSourceParams(supply, out volts, out ohms);
+        Near(ohms, 0, 0, "Bridge ideal supply resistance");
+        a.SetBlockParam(supply.Id, "internalResistanceOhm", 10);
+        BlockCircuitSync.SyncToProject(a, p, out n);
+        if (p.Parts.Count != 4 || p.Parts.Single(x => x.Id == identity).Value != 2000)
+            throw new Exception("Internal resistance must not replace a divider resistor");
+        Near(PowerReport.Calculate(p, solver).SuppliedWatts, 25.0 / 3010, 1e-8, "Bridge series resistance W");
+        p.Parts.Single(x => x.Id == a.CircuitLinks[supply.Id][1]).Value = 20;
+        BlockCircuitSync.SyncParametersFromProject(p, a);
+        Near(supply.Params["internalResistanceOhm"], 20, 0, "Bridge linked series resistance");
+        a.SetBlockParam(supply.Id, "internalResistanceOhm", 0);
+        BlockCircuitSync.SyncToProject(a, p, out n);
+        if (Json.ToString(p.Wires) != wires || p.Parts.Count != 3) throw new Exception("Restoring ideal supply changed external wiring");
+        var broken = SchematicConnections.Disconnect(p, new SchematicTerminal(identity, 0));
+        if (BlockCircuitSync.SyncFromProject(broken).Wires.Count != 2) throw new Exception("2D disconnect left stale 3D wire");
+        var removed = SchematicConnections.RemoveItem(p, identity);
+        if (BlockCircuitSync.SyncFromProject(removed).Instances.Any(x => x.Id == rb.Id)) throw new Exception("Stale 3D resistor after 2D delete");
+        var added = a.Copy();
+        var extra = added.PlaceOnGrid("bench_resistor", 16, 0, 1);
+        added.SetBlockParam(extra.Id, "resistanceOhm", 470);
+        BlockCircuitSync.SyncToProject(added, p, out n);
+        var extraPart = p.Parts.Single(x => x.Id == added.CircuitLinks[extra.Id][0]);
+        Near(extraPart.Value, 470, 0, "Bridge unconnected 3D resistor");
+        added.Wire(extra.Id, "1", rb.Id, "1");
+        BlockCircuitSync.SyncToProject(added, p, out n);
+        var joined = SchematicConnections.Resolve(p);
+        if (joined[new SchematicTerminal(extraPart.Id, 0)] != joined[new SchematicTerminal(identity, 0)])
+            throw new Exception("Missing 3D to 2D terminal connection");
+        added.Remove(extra.Id);
+        BlockCircuitSync.SyncToProject(added, p, out n);
+        if (p.Parts.Count != 3 || Json.ToString(p.Wires) != wires) throw new Exception("3D delete corrupted the original graph");
+        p = ProjectStore.Copy(p);
+        r = p.Parts.Single(x => x.Id == identity);
+        r.Designator = "R17"; r.Value = 3000;
+        p.AddUnconnected(Circuit.Capacitor, 1e-9);
+        var updated = p.Blocks = BlockCircuitSync.SyncFromProject(p);
+        var kept = updated.Instances.Single(x => x.Id == rb.Id);
+        if (kept.Designator != "R17" || kept.Params["resistanceOhm"] != 3000 ||
+            !updated.Instances.Any(x => x.Designator == "C1") || updated.Wires.Count != 3)
+            throw new Exception("2D edits must retain 3D identity and propagate added unconnected components");
+        updated.Wires.Clear();
+        BlockCircuitSync.SyncToProject(updated, p, out n);
+        if (SchematicConnections.Resolve(p).Where(x => p.Parts.Any(y => y.Id == x.Key.Id))
+            .Select(x => x.Value).Distinct().Count() != 8) throw new Exception("Last 3D disconnect left stale 2D nets");
+        for (int i = 0; i < 26; i++) p.AddUnconnected(Circuit.Resistor, 100);
+        if (BlockCircuitSync.SyncFromProject(p).Instances.Count(x => x.Designator != null) != p.Parts.Count)
+            throw new Exception("2D projection silently truncated the circuit");
+        var op = Project.Create("四端子");
+        var gain = op.Add(Circuit.Vcvs, "out", "0", 2, "in", "0");
+        op.Add(Circuit.Voltage, "in", "0", 3);
+        op.Add(Circuit.Resistor, "out", "0", 1000);
+        op.Blocks = BlockCircuitSync.SyncFromProject(op);
+        var block = op.Blocks.Instances.Single(x => x.Designator == gain.Designator);
+        if (BlockCatalog.Get(block.Type).Terminals.Length != 4 || op.Blocks.Wires.Count != 5)
+            throw new Exception("Bridge lost control pins");
+        BlockCircuitSync.SyncToProject(op.Blocks, op, out n);
+        if (op.Parts[0].Kind != Circuit.Vcvs || op.Parts[0].ControlPositive != "in")
+            throw new Exception("Controlled source was substituted");
+
+        var drive = Project.Create("机电桥接");
+        drive.Add(Circuit.Voltage, "vcc", "0", 5);
+        var sw = drive.Add(Circuit.ManualSwitch, "vcc", "drive", 1);
+        var motor = drive.Add(Circuit.DcMotor, "drive", "0", MotorModel.DefaultDamping);
+        drive.Stop = 1; drive.Step = 0.001;
+        drive.Blocks = BlockCircuitSync.SyncFromProject(drive);
+        var plan = drive.Blocks.CompilePlan("bridge_drive");
+        double bus, current, torque, electric, mechanical, speed;
+        new LumpedBusCoupler().StepCoupling(drive.Blocks, plan, 1, 0, true, new double[64], new double[plan.Actuators.Count],
+            out bus, out current, out torque, out electric, out mechanical, out speed);
+        Near(bus, 5, 1e-8, "Bridge ideal motor bus V");
+        Near(current, 5.0 / MotorModel.WindingResistance, 1e-8, "Bridge stalled winding A");
+        if (!(current > 0) || !(torque > 0)) throw new Exception("Closed 2D switch did not power the motor");
+        if (MuJoCoRuntime.Probe().Available)
+        {
+            var spin = MuJoCoSession.RunCoupledScenario(drive.Blocks, 1, 1, 0, true);
+            var rpm = Signal(solver.Run(drive, "tran"), MotorModel.SignalName("speed", motor.Designator)).Values.Last();
+            var speed2d = rpm * 2 * Math.PI / 60;
+            // ngspice models the closed switch as 10 milliohms; the power graph uses an ideal contact.
+            Near(speed2d, 0.025 * 5 / (0.0001 * 4.01 + 0.025 * 0.025), 0.01, "Bridge ngspice rotor rad/s");
+            Near(spin.Branches.Single().FinalWheelRadPerSec, speed2d, 0.2, "Bridge MuJoCo rotor rad/s");
+        }
+        sw.Value = 0;
+        drive.Blocks = BlockCircuitSync.SyncFromProject(drive);
+        if (BlockPowerTopology.Analyze(drive.Blocks, true).Branches.Any(x => x.Status == PowerConnectionStatus.Closed))
+            throw new Exception("Open 2D switch still powered the motor");
+        var car = Project.Create("3D native");
+        car.Blocks = BlockAssembly.DemoCar();
+        BlockCircuitSync.SyncToProject(car.Blocks, car, out n);
+        var carNets = SchematicConnections.Resolve(car);
+        var carCopy = ProjectStore.Copy(car);
+        carCopy.Blocks = BlockCircuitSync.SyncFromProject(carCopy);
+        if (Json.ToString(carCopy.Blocks.Wires) != Json.ToString(car.Blocks.Wires))
+            throw new Exception("Round trip must preserve native car wiring");
+        var wire = car.Wires.First(w => carNets[w.From] != "0" && !carNets[w.From].Contains("_emf_"));
+        var cut = SchematicConnections.Resolve(SchematicConnections.RemoveWire(car, wire.Id));
+        if (cut[wire.From] == cut[wire.To]) throw new Exception("Removed native car wire is still connected");
     }
 
     private static void VerifyCanvasModel(ISolver solver)

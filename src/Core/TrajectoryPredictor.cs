@@ -155,7 +155,7 @@ namespace ElectroForge.Core
                 ? string.Format(inv, "⚠ 车体碰撞包络在 {0:0.00} s 处触碰障碍 #{1}（已截断安全轨迹 · 碰撞点 ({2:0.000}, {3:0.000}) m）",
                     firstColTime, firstColObsIdx + 1, firstColX, firstColY)
                 : (obstacles.Count > 0 && !double.IsInfinity(globalMinClearance)
-                    ? string.Format(inv, "✓ 全程车体包络无碰撞 · 最小障碍净距 {0:0.1} mm", globalMinClearance * 1000.0)
+                    ? string.Format(inv, "✓ 全程车体包络无碰撞 · 最小障碍净距 {0:0.0} mm", globalMinClearance * 1000.0)
                     : "✓ 无障碍碰撞风险（空场地）");
 
             return new TrajectoryPredictionReport
